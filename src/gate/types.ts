@@ -169,4 +169,28 @@ export type GateComparisonPlan = {
   estimateMs?: number | undefined;
   /** Measured base capture, after the run. */
   baseCaptureMs?: number | undefined;
+  /** mode "none" because the only reachable baseline is stale (checks configuration changed). */
+  stale?: true | undefined;
 };
+
+/**
+ * What the gate could not judge. `not-covered`: no captured state renders
+ * the changed surface, so no finding is attributable to the change.
+ * `unjudged`: some checked flow has no usable comparison, so its open
+ * findings are not gated. `unjudgedFlows` is the same on both: a run can be
+ * both not covered and missing a baseline.
+ */
+export type GateVerdict =
+  | {
+      kind: "unjudged";
+      reason: string;
+      line: string;
+      unjudgedFlows: string[];
+    }
+  | {
+      kind: "not-covered";
+      reason: string;
+      line: string;
+      files: string[];
+      unjudgedFlows: string[];
+    };

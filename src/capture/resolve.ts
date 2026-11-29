@@ -4,6 +4,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { dirtyMatchers } from "../baseline/dirty-policy.js";
 import { IdiomError } from "../errors.js";
+import { SAFE_ID, SAFE_ID_RULE, suggestSafeId } from "../flows/state-ids.js";
 import { type Flow, isWebFlow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
 import { isStagingDirectoryName } from "./staging.js";
@@ -17,14 +18,17 @@ import type {
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 function assertSafeUnique(values: string[], kind: string): void {
   const seen = new Set<string>();
   for (const value of values) {
     if (!SAFE_ID.test(value)) {
       throw new IdiomError(
-        `${kind} id ${JSON.stringify(value)} is path-unsafe; use letters, numbers, dot, underscore, or dash`,
+        `${kind} id ${JSON.stringify(value)} is path-unsafe; ${SAFE_ID_RULE}${
+          kind === "state"
+            ? `\nFix: idiom upgrade (renames ${value} to ${suggestSafeId(value, new Set(values))})`
+            : ""
+        }`,
       );
     }
     if (seen.has(value)) {

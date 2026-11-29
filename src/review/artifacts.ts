@@ -94,6 +94,8 @@ type StoredMetadata = {
     group?: string;
     /** Ancestors of a `from` state, nearest first. */
     from?: string[];
+    /** Ids the state had before an `idiom upgrade` rename. */
+    formerIds?: string[];
   };
   viewport: { name: string; width: number; height: number };
   colorScheme?: ColorScheme;
@@ -204,6 +206,11 @@ function metadata(value: unknown, path: string): StoredMetadata {
       !(
         Array.isArray(item.state.from) &&
         item.state.from.every((id) => typeof id === "string" && id !== "")
+      )) ||
+    (item.state.formerIds !== undefined &&
+      !(
+        Array.isArray(item.state.formerIds) &&
+        item.state.formerIds.every((id) => typeof id === "string" && id !== "")
       )) ||
     typeof item.viewport?.name !== "string" ||
     typeof item.viewport.width !== "number" ||
@@ -829,6 +836,9 @@ export async function loadCaptureRun(options: {
         : { from: record.state.from[0] }),
       flow: record.flow.id,
       state: record.state.id,
+      ...(record.state.formerIds === undefined
+        ? {}
+        : { formerStates: [...record.state.formerIds] }),
       ...(record.state.siblingGroup !== undefined
         ? { siblings: `sibling:${record.state.siblingGroup}` }
         : record.state.group !== undefined
@@ -1026,6 +1036,18 @@ export async function loadCaptureRun(options: {
       )
     )
       tuple.failure = { ...tuple.failure, hostDeferred: true };
+    if (
+      tuple.failure !== undefined &&
+      runRecord?.budgetTuples?.some(
+        (coordinate) =>
+          captureTupleKey(coordinate) ===
+          captureTupleKey({
+            ...tuple,
+            colorScheme: tuple.colorScheme ?? "light",
+          }),
+      )
+    )
+      tuple.failure = { ...tuple.failure, budgetDeferred: true };
   }
   return {
     tuples,

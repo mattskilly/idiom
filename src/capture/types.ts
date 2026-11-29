@@ -148,7 +148,8 @@ export type TupleFailureStage =
   | "axe"
   | "screenshot"
   | "console"
-  | "state-budget";
+  | "state-budget"
+  | "run-budget";
 
 export type TimeoutDiagnostic = {
   kind: "navigation" | "readiness";
@@ -184,6 +185,23 @@ export type TupleFailure = {
 };
 
 export type TupleResult = TupleCapture | TupleFailure;
+
+type Spilled = import("./spill.js").Spilled;
+type ParkedCapture = Omit<TupleCapture, "dom" | "screenshot"> & {
+  dom: string | Spilled;
+  screenshot: Buffer | Spilled;
+};
+type ParkedFailure = Omit<TupleFailure, "dom" | "screenshot"> & {
+  dom?: string | Spilled | undefined;
+  screenshot?: Buffer | Spilled | undefined;
+};
+
+/**
+ * A tuple result capture retains until its run ends: the screenshot, DOM and
+ * axe results may be parked on disk (`./spill.ts`) once the tuple settles.
+ * `axe` stays `unknown`; test it with `isSpilled` before reading.
+ */
+export type RetainedResult = ParkedCapture | ParkedFailure;
 
 export type FilmstripRequest = CaptureTupleSelection & {
   identity: import("../checks/filmstrip-schema.js").FilmstripIdentity;

@@ -118,6 +118,12 @@ export const runRecordSchema = z
       )
       .optional(),
     deferredTuples: z.array(coordinateSchema).optional(),
+    /** `check --changed`'s run budget: tuples it stopped before their state started. */
+    budgetTuples: z.array(coordinateSchema).optional(),
+    budget: z
+      .object({ ms: z.number().nonnegative(), reached: z.boolean() })
+      .strict()
+      .optional(),
     captureSettingsIdentity: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
@@ -233,6 +239,7 @@ export const runRecordSchema = z
       });
     subset(record.retries ?? [], record.selected, "retry");
     subset(record.deferredTuples ?? [], record.selected, "deferred");
+    subset(record.budgetTuples ?? [], record.selected, "budget");
     subset(
       record.retries?.filter((retry) => retry.phase === "probe") ?? [],
       record.probe.intended,

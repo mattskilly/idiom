@@ -592,9 +592,11 @@ export function renderReport(options: {
       );
       if (findings.length === 0) {
         lines.push(
-          tuple.failure?.hostDeferred
-            ? "Review deferred for this coordinate."
-            : "No findings.",
+          tuple.failure?.budgetDeferred
+            ? "Review deferred: budget reached before this state."
+            : tuple.failure?.hostDeferred
+              ? "Review deferred for this coordinate."
+              : "No findings.",
           "",
         );
         continue;

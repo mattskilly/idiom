@@ -36,6 +36,13 @@ test("real gate -> escalation -> explicit guidance/commit -> revalidation -> no 
       `${await readFile(join(f.directory, ".gitignore"), "utf8")}\n.ab/\n`,
     );
     await f.commit();
+    // A judged flow: with no baseline the gate is unjudged and never asks.
+    await exec(process.execPath, [cli, "baseline", "record", "site"], {
+      cwd: f.directory,
+      env: { ...process.env, IDIOM_UPDATE_CHECK: "0" },
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    await f.commit();
     await f.write(
       "app/r0/page.tsx",
       "export default function Page() { return <main>Changed UI</main>; }\n",

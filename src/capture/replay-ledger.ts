@@ -1,4 +1,5 @@
 import type { ActionTimeline } from "../checks/types.js";
+import { NOT_COMPLETED_ANY_STATE } from "./probe-budget.js";
 
 /** One web step's held replays, as the state that ran them recorded them. */
 export type ReplayEntry = {
@@ -153,7 +154,7 @@ export function createReplayLedger(): ReplayLedger {
         if (chosen === undefined) {
           finals.set(
             id,
-            `not completed in any state that shows it (tried ${[...attempts].join(", ")})`,
+            `${NOT_COMPLETED_ANY_STATE} (tried ${[...attempts].join(", ")})`,
           );
           continue;
         }

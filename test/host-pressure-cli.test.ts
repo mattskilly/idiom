@@ -244,7 +244,9 @@ test.each([
       expect(code, stderr).toBe(policy === "warn" ? 0 : 3);
       expect(stderr.includes("Warning: host busy")).toBe(policy === "warn");
       const json = JSON.parse(stdout);
-      expect(json.verdict).toBe("deferred");
+      // No stored capture shows the change yet: the gate's not-covered
+      // verdict replaces "deferred" in JSON; timedOutTuples stays.
+      expect(json.verdict).toBe(gate ? "not-covered" : "deferred");
       expect(json.timedOutTuples).toEqual(
         expect.arrayContaining([
           { flow: "site", state: "s0", viewport: "wide", colorScheme: "light" },

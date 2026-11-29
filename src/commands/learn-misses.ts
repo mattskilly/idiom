@@ -11,6 +11,7 @@ import {
   readLearnedLog,
   summarizeStatuses,
 } from "../learn/misses.js";
+import { renderSilence } from "../learn/silence.js";
 import type { BrowserLaunch } from "../learn/target.js";
 import { validateProject } from "../validation.js";
 import { atomicWrite } from "./learn.js";
@@ -102,7 +103,11 @@ export function renderLearnList(
         entry.import === undefined
           ? ""
           : `  import ${entry.import.name}#${entry.import.row}${entry.import.surface === undefined ? "" : `  surface ${entry.import.surface}`}${entry.import.checks.length === 0 ? "" : `  checks ${entry.import.checks.join(", ")}`}`;
-      return `${entry.id}  ${label}  ${entry.flow}/${entry.state} (${stateSegment(status)})  ${entry.kind}${imported}  ${JSON.stringify(entry.observation)}${harvestedFrom(entry)}`;
+      const why =
+        status.status === "open" && entry.silence !== undefined
+          ? `\n    ${renderSilence(entry.silence)}`
+          : "";
+      return `${entry.id}  ${label}  ${entry.flow}/${entry.state} (${stateSegment(status)})  ${entry.kind}${imported}  ${JSON.stringify(entry.observation)}${harvestedFrom(entry)}${why}`;
     }),
     result.importName === undefined
       ? humanFoundLine(result.summary, now)

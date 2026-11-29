@@ -68,6 +68,9 @@ export const doctorReportContract = z.looseObject({
         lastSeen: z.string(),
         runs: z.number(),
         ticket: z.string().optional(),
+        verdict: z.string().optional(),
+        /** Low probe coverage: recorded for doctor, never failed a run. */
+        advisory: z.boolean().optional(),
       }),
     )
     .optional(),

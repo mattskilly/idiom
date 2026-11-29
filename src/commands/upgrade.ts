@@ -15,6 +15,10 @@ import {
   type ProjectFileOutcome,
 } from "../migrations/run.js";
 import {
+  type StateIdRenameOutcome,
+  setupStateIdRenames,
+} from "../migrations/state-ids.js";
+import {
   findOptionalProjectDirectory,
   resolveProjectArgument,
 } from "../project.js";
@@ -54,6 +58,8 @@ export async function upgradeCommand(
     },
     { formats: dependencies.projectFileFormats },
   );
+  // Before the gate's wiring, so a first baseline under --yes sees safe ids.
+  const stateIds = await setupStateIdRenames({ ...options, projectDirectory });
   let firstBaseline: FirstBaselineOutcome | undefined;
   const autobuild = await setupAutobuild({
     ...options,
@@ -111,6 +117,7 @@ export async function upgradeCommand(
     baselineAdvance,
     ...(firstBaseline === undefined ? {} : { firstBaseline }),
     projectFiles,
+    stateIds,
   };
 }
 function renderVersion(value: UpgradeReport["previous"]): string {
@@ -166,6 +173,7 @@ export function upgradeHintLine(
   const offered =
     report.autobuild?.kind === "available-noninteractive" ||
     report.baselineAdvance?.kind === "available-noninteractive" ||
+    report.stateIds?.kind === "available-noninteractive" ||
     briefInstruction.some((outcome) => outcome.kind === "available");
   return offered ? UPGRADE_HINT_LINE : undefined;
 }
@@ -200,10 +208,30 @@ export function renderUpgrade(report: UpgradeReport): string {
       lines.push(advance.diff);
     if (advance.kind === "manual") lines.push(advance.reason, advance.addition);
   }
+  lines.push(...stateIdLines(report.stateIds));
   for (const conflict of report.discoveryConflicts)
     lines.push(`protected: ${conflict.path} — ${conflict.reason}`);
   lines.push(...renderProjectFiles(report));
   return lines.join("\n");
+}
+/** The state-id rename section; nothing when every id is safe. */
+export function stateIdLines(
+  outcome: StateIdRenameOutcome | undefined,
+): string[] {
+  if (outcome === undefined || outcome.kind === "none") return [];
+  const renames = outcome.renames
+    .map((item) => `${item.from} → ${item.to} in ${item.flow}`)
+    .join(", ");
+  const lines = [
+    `State ids: ${outcome.kind}${renames === "" ? "" : ` (${renames})`}`,
+  ];
+  if (outcome.kind === "manual") lines.push(outcome.reason);
+  else if (outcome.kind === "applied")
+    lines.push(
+      `Renamed in ${outcome.files.join(", ")}. Commit the renamed files.`,
+    );
+  else lines.push(outcome.diff);
+  return lines;
 }
 function projectFileLine(
   file: ProjectFileOutcome,

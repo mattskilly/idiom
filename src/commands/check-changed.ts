@@ -11,6 +11,7 @@ import {
 } from "../baseline/base.js";
 import { resolveRunBaseline } from "../baseline/compare.js";
 import { checksConfigHash } from "../baseline/config-hash.js";
+import { BASE_BUDGET_SHARE, RunBudget } from "../capture/run-budget.js";
 import { resolveCaptureScope } from "../capture/scope.js";
 import { collectChanges } from "../changed/git.js";
 import {
@@ -42,6 +43,22 @@ export type ChangedCheckOptions = Omit<CheckOptions, "flow"> & {
    * the default mode resolves and, when needed, captures the base itself.
    */
   comparisonFor?: ((flow: string) => SettledComparison) | undefined;
+  /**
+   * Enforce a wall-clock budget (`idiom check --changed --budget`): once it
+   * runs out no new state starts, and the states it never reached are
+   * deferred, never passing. `ms` defaults to `checks.gate.budgetMs`. Unset
+   * (the gate, MCP, watch), nothing is enforced.
+   */
+  budget?: { ms?: number | undefined } | undefined;
+};
+/** A state the run budget never reached. */
+export type NotReachedState = { flow: string; state: string };
+export type ChangedBudget = {
+  budgetMs: number;
+  elapsedMs: number;
+  /** True when the budget ran out before every selected state was checked. */
+  reached: boolean;
+  notReached: NotReachedState[];
 };
 export type ChangedCheckEntry =
   | { flow: string; status: "not-checked"; reason: string }
@@ -55,6 +72,8 @@ export type ChangedCheckResult = {
   selection: ChangedSelection;
   checks: ChangedCheckEntry[];
   checkedStates: number;
+  /** Present when the run enforced a budget (`--budget`, or the CLI default). */
+  budget?: ChangedBudget | undefined;
   /** The divergence line, once: every flow in a project yields the same. */
   findingNameWarning?: string | undefined;
 };
@@ -86,6 +105,16 @@ export async function checkChanged(
       "--all, --baseline, --since-baseline and --baseline-file are mutually exclusive",
     );
   const validated = await validateProject(options);
+  const budgetClock =
+    options.dependencies?.capture?.monotonicNow ?? (() => performance.now());
+  const runBudget =
+    options.budget === undefined
+      ? undefined
+      : new RunBudget(
+          options.budget.ms ?? resolveGateConfig(validated.project).budgetMs,
+          budgetClock,
+        );
+  const budgetStarted = budgetClock();
   const recording = await beginCheckRecording({
     ...options,
     flow: options.flow ?? "changed",
@@ -174,8 +203,11 @@ export async function checkChanged(
     changed: _changed,
     flow: _flow,
     comparisonFor,
+    budget: _budget,
     ...checkOptions
   } = options;
+  /** States of flows the budget skipped before they started. */
+  const skippedByBudget: NotReachedState[] = [];
   // Default mode judges findings against the build's base: present there,
   // a finding is pre-existing, whatever the recorded baseline says.
   const baseMode =
@@ -206,17 +238,33 @@ export async function checkChanged(
       continue;
     }
     options.dependencies?.capture?.signal?.throwIfAborted();
+    // A spent budget starts no new flow: its states are listed, not passed.
+    if (runBudget?.expired()) {
+      checks.push({
+        flow: flow.id,
+        status: "not-checked",
+        reason: "budget reached before this flow started",
+      });
+      for (const state of selection.selected)
+        if (state.flow === flow.id)
+          skippedByBudget.push({ flow: state.flow, state: state.state });
+      continue;
+    }
     const settled = !baseMode
       ? undefined
       : comparisonFor !== undefined
         ? comparisonFor(flow.id)
         : await changedBaseComparison(options, validated, flow, scope, {
             base: changes.resolvedBase,
+            runBudget,
           });
     const checked = await checkWithReview({
       ...checkOptions,
       flow: flow.id,
       scope,
+      ...(runBudget === undefined
+        ? {}
+        : { runBudget: { budget: runBudget, exemptFirstState: true } }),
       bootstrapBaseline: false,
       recordAgentCheck: false,
       ...(settled?.comparison === undefined
@@ -247,11 +295,33 @@ export async function checkChanged(
         colorScheme: "light",
       });
   }
+  // A flow the budget skipped is a coverage gap: never acknowledged as checked.
+  for (const state of skippedByBudget)
+    combined.failedTuples.push({
+      state: state.state,
+      viewport: "unknown",
+      colorScheme: "light",
+    });
   await completeCheckRecording(
     recording,
     combined,
     options.dependencies?.capture?.signal,
   );
+  const notReached = [
+    ...new Map(
+      [
+        ...checks.flatMap((entry) =>
+          entry.status === "checked"
+            ? (entry.summary.budgetTuples ?? []).map((tuple) => ({
+                flow: entry.flow,
+                state: tuple.state,
+              }))
+            : [],
+        ),
+        ...skippedByBudget,
+      ].map((state) => [`${state.flow}\0${state.state}`, state]),
+    ).values(),
+  ];
   const findingNameWarning = checks
     .map((entry) =>
       entry.status === "checked" ? entry.summary.findingNameWarning : undefined,
@@ -261,17 +331,36 @@ export async function checkChanged(
     selection,
     checks,
     checkedStates,
+    ...(runBudget === undefined
+      ? {}
+      : {
+          budget: {
+            budgetMs: runBudget.ms,
+            elapsedMs: Math.max(0, Math.round(budgetClock() - budgetStarted)),
+            reached: notReached.length > 0,
+            notReached,
+          },
+        }),
     ...(findingNameWarning === undefined ? {} : { findingNameWarning }),
   };
 }
 
-/** `check --changed` has no budget: it captures the base whenever needed. */
+const RESERVED_FOR_HEAD =
+  "base capture skipped: budget reserved for the changed states";
+
+/**
+ * The base comparison `check --changed` judges findings against. Without a
+ * budget it captures the base whenever needed. With one, the changed states
+ * come first: the base capture gets at most `BASE_BUDGET_SHARE` of the
+ * budget, and none starts when less than that share is left (stored records
+ * still apply).
+ */
 async function changedBaseComparison(
   options: ChangedCheckOptions,
   validated: ValidationResult,
   flow: Flow,
   scope: NonNullable<CheckOptions["scope"]>,
-  { base }: { base: string },
+  { base, runBudget }: { base: string; runBudget?: RunBudget | undefined },
 ): Promise<SettledComparison> {
   const resolution = await resolveBaseComparison({
     validated,
@@ -288,26 +377,43 @@ async function changedBaseComparison(
     })),
     nonUi: resolveGateConfig(validated.project).nonUi,
   });
-  return settleBaseComparison({
+  const reserved =
+    runBudget !== undefined &&
+    runBudget.remainingMs() < BASE_BUDGET_SHARE * runBudget.ms;
+  const share = reserved ? undefined : runBudget?.share(BASE_BUDGET_SHARE);
+  const settled = await settleBaseComparison({
     resolution,
     flow: flow.id,
     configHash: checksConfigHash(validated.project.checks),
-    capture: () =>
-      captureBaseRecord({
-        base,
-        flow: flow.id,
-        project: options.project,
-        cwd: options.cwd,
-        scope: missingScope(resolution.missing),
-        prod: options.prod,
-        probeBudgetMs: options.probeBudgetMs,
-        probeDisabled: options.probeDisabled,
-        probeRegions: options.probeRegions,
-        cachePath: resolution.cachePath,
-        dependencies: options.dependencies,
-      }),
+    ...(reserved ? { skipped: RESERVED_FOR_HEAD } : {}),
+    capture: reserved
+      ? undefined
+      : () =>
+          captureBaseRecord({
+            base,
+            flow: flow.id,
+            project: options.project,
+            cwd: options.cwd,
+            scope: missingScope(resolution.missing),
+            prod: options.prod,
+            probeBudgetMs: options.probeBudgetMs,
+            probeDisabled: options.probeDisabled,
+            probeRegions: options.probeRegions,
+            ...(share === undefined
+              ? {}
+              : { runBudget: { budget: share, exemptFirstState: false } }),
+            cachePath: resolution.cachePath,
+            dependencies: options.dependencies,
+          }),
     signal: options.dependencies?.capture?.signal,
   });
+  // A stored fallback already notes the skip; an unavailable one says it too.
+  return reserved && settled.unavailable !== undefined
+    ? {
+        ...settled,
+        unavailable: `${RESERVED_FOR_HEAD}; ${settled.unavailable}`,
+      }
+    : settled;
 }
 
 export function renderChangedSelection(

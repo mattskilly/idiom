@@ -1,4 +1,23 @@
+import { isProbeLossReason } from "../capture/probe-budget.js";
 import type { CheckTuple, ProbeArtifact } from "../checks/types.js";
+
+/**
+ * How many in-scope candidates the probe reached, and on how many routes.
+ * Rows left out deliberately (gate-unchanged, outside the changed surface,
+ * repeated-row samples, maxControls, unavailable) are out of scope; only
+ * rows lost to time or budget count against reach.
+ */
+export type ProbeReach = {
+  reached: number;
+  candidates: number;
+  /** Distinct states with at least one in-scope candidate reached. */
+  routesProbed: number;
+  /** Distinct states with in-scope candidates, or that timed out with none. */
+  routes: number;
+};
+
+/** Below this share of candidates reached, the coverage line warns. */
+export const PROBE_REACH_WARNING = 0.25;
 
 export type ProbeStateCoverage = {
   state: string;
@@ -41,6 +60,8 @@ export type ProbeCoverage = {
   notReachedShare: number;
   /** Present when notReachedShare > 0.10. */
   warning?: string | undefined;
+  /** In-scope reach across the probed states (absent in older coverage). */
+  reach?: ProbeReach | undefined;
 };
 
 /** More than this share of not-reached candidates warns. */
@@ -83,6 +104,9 @@ export function computeProbeCoverage(options: {
     | undefined;
 }): ProbeCoverage | undefined {
   const states: ProbeStateCoverage[] = [];
+  const reach = { reached: 0, candidates: 0 };
+  /** Per state id: whether any in-scope row was reached. */
+  const routes = new Map<string, boolean>();
   for (const tuple of options.tuples) {
     const intended = options.intended?.some(
       (value) =>
@@ -115,6 +139,14 @@ export function computeProbeCoverage(options: {
     };
     const reasons = new Map<string, number>();
     for (const result of probe.results) {
+      const lost =
+        result.status === "not-reached" &&
+        isProbeLossReason(result.skipped ?? "");
+      if (result.status !== "not-reached" || lost) {
+        reach.candidates += 1;
+        if (!lost) reach.reached += 1;
+        routes.set(tuple.state, (routes.get(tuple.state) ?? false) || !lost);
+      }
       if (result.status === "not-reached") {
         entry.notReached += 1;
         const reason = normalizeReason(result.skipped ?? "") || "unknown";
@@ -153,6 +185,9 @@ export function computeProbeCoverage(options: {
         ...(topDismissal === undefined ? {} : { topNotReached: topDismissal }),
       };
     }
+    // A state that timed out with no evidence is a route never probed.
+    if (noStateEvidence(entry) && !routes.has(tuple.state))
+      routes.set(tuple.state, false);
     states.push(entry);
   }
   if (states.length === 0) return undefined;
@@ -187,6 +222,11 @@ export function computeProbeCoverage(options: {
     states,
     totals: withDismissal,
     notReachedShare,
+    reach: {
+      ...reach,
+      routesProbed: [...routes.values()].filter(Boolean).length,
+      routes: routes.size,
+    },
   };
   const budgetStates = states.filter((entry) => !noStateEvidence(entry));
   const budgetNotReached = budgetStates.reduce(
@@ -219,16 +259,76 @@ function dismissalPhrase(
   return `; dismissal: ${tested} tested, ${notReached} not reached${top === undefined ? "" : ` ("${top.reason}" ×${top.count})`}`;
 }
 
-/** The header, one line per probed state, then the warning when present. */
+/** Reach summed over several flows. */
+export function sumProbeReach(
+  reaches: ReadonlyArray<ProbeReach | undefined>,
+): ProbeReach | undefined {
+  const present = reaches.filter(
+    (reach): reach is ProbeReach => reach !== undefined,
+  );
+  if (present.length === 0) return undefined;
+  return present.reduce((sum, reach) => ({
+    reached: sum.reached + reach.reached,
+    candidates: sum.candidates + reach.candidates,
+    routesProbed: sum.routesProbed + reach.routesProbed,
+    routes: sum.routes + reach.routes,
+  }));
+}
+
+/** Whether reach is low enough to warn (and, unattended, record). */
+export function probeReachLow(reach: ProbeReach): boolean {
+  if (reach.routes > 0 && reach.routesProbed === 0) return true;
+  return (
+    reach.candidates > 0 &&
+    reach.reached / reach.candidates < PROBE_REACH_WARNING
+  );
+}
+
+/**
+ * `probe coverage: N% of candidates reached (R of C routes probed at least
+ * once)`, prefixed `warning: ` below 25%. N is floored, so 99.6% reads 99.
+ */
+export function probeReachLine(reach: ProbeReach): {
+  line: string;
+  warning: boolean;
+} {
+  // No candidates reads 100%, unless every route timed out unprobed.
+  const percent =
+    reach.candidates === 0
+      ? reach.routes > 0 && reach.routesProbed === 0
+        ? 0
+        : 100
+      : // Integer arithmetic: 29/100 * 100 is 28.999… in floating point.
+        Math.floor((reach.reached * 100) / reach.candidates);
+  const warning = probeReachLow(reach);
+  return {
+    line: `${warning ? "warning: " : ""}probe coverage: ${percent}% of candidates reached (${reach.routesProbed} of ${reach.routes} routes probed at least once)`,
+    warning,
+  };
+}
+
+/**
+ * The reach line, the header, one line per probed state, then the warning
+ * when present.
+ */
 export function probeCoverageLines(
   coverage: ProbeCoverage,
   stateLabels?: Record<string, string> | undefined,
-): { header: string; states: string[]; warning?: string | undefined } {
+): {
+  line?: string | undefined;
+  header: string;
+  states: string[];
+  warning?: string | undefined;
+} {
   const { totals } = coverage;
   const seen = new Map<string, number>();
   for (const entry of coverage.states)
     seen.set(entry.state, (seen.get(entry.state) ?? 0) + 1);
   return {
+    line:
+      coverage.reach === undefined
+        ? undefined
+        : probeReachLine(coverage.reach).line,
     header: `Probe coverage (${targetPhrase(coverage.flowBudgetMs)}): ${totals.completed} completed, ${totals.timedOut} timed out, ${totals.notReached} not reached of ${totals.candidates} candidates${totals.dismissalTested === undefined ? "" : dismissalPhrase(totals.dismissalTested, totals.dismissalNotReached ?? 0)}`,
     states: coverage.states.map((entry) => {
       const name = stateLabels?.[entry.state] ?? entry.state;

@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import { renderDoctorReport } from "../src/commands/doctor.js";
 import { RunFailure, UnattendedFailure } from "../src/errors.js";
 import {
+  breakingConditions,
   type Condition,
   clearedScopes,
   conditionLine,
@@ -14,9 +15,15 @@ import {
   fromBaseline,
   fromBrokenCoverage,
   fromGateComparison,
+  fromProbeCoverage,
   fromRunFailure,
+  probeCleared,
 } from "../src/unattended/condition.js";
-import { conditionMarker, reportConditions } from "../src/unattended/file.js";
+import {
+  ADVISORY_NOT_FILED,
+  conditionMarker,
+  reportConditions,
+} from "../src/unattended/file.js";
 import {
   conditionStorePath,
   openConditions,
@@ -538,4 +545,82 @@ test("doctor lists each open condition with its ticket and history", () => {
       steps: [{ id: "node", status: "pass", ms: 1 }],
     }),
   ).toContain("No open conditions from unattended runs.");
+});
+
+test("low probe reach is an advisory condition: recorded and listed, never filed or breaking", async () => {
+  const low = { reached: 2, candidates: 10, routesProbed: 1, routes: 4 };
+  const ok = { reached: 3, candidates: 10, routesProbed: 4, routes: 4 };
+  const probe = fromProbeCoverage({
+    mode: "gate",
+    flow: "checkout",
+    reach: low,
+  }) as Condition;
+  expect(probe).toMatchObject({
+    key: "probe:checkout",
+    cause: "probe",
+    advisory: true,
+    flows: ["checkout"],
+  });
+  expect(conditionLine(probe)).toBe(
+    "idiom gate: probe: checkout: probe coverage: 20% of candidates reached (1 of 4 routes probed at least once) — fix: re-run on an idle host, or raise checks.probe.flowBudgetMs (or --probe-budget <ms>)",
+  );
+  expect(
+    fromProbeCoverage({ mode: "gate", flow: "checkout", reach: ok }),
+  ).toBeUndefined();
+  expect(
+    fromProbeCoverage({ mode: "gate", flow: "checkout", reach: undefined }),
+  ).toBeUndefined();
+  expect(probeCleared({ flow: "checkout", reach: low })).toEqual([]);
+  expect(probeCleared({ flow: "checkout", reach: ok })).toEqual([
+    { key: "probe:checkout" },
+  ]);
+  const app = fromRunFailure(serverTimeout(), {
+    mode: "gate",
+    flow: "checkout",
+  }) as Condition;
+  expect(breakingConditions([probe, app])).toEqual([app]);
+
+  const project = await temporary();
+  const { tracker, tickets } = memoryTracker();
+  const report = await reportConditions({
+    mode: "gate",
+    projectDirectory: project,
+    observed: [probe],
+    cleared: [],
+    tracker,
+    now: new Date(Date.UTC(2026, 10, 1)),
+  });
+  expect(tickets).toHaveLength(0);
+  expect(report.outcomes).toEqual([
+    { key: "probe:checkout", kind: "skipped", message: ADVISORY_NOT_FILED },
+  ]);
+  expect(report.conditions).toEqual([
+    {
+      key: "probe:checkout",
+      cause: "probe",
+      line: conditionLine(probe),
+      advisory: true,
+    },
+  ]);
+  expect(breakingConditions(report.conditions)).toEqual([]);
+  const stored = await openConditions(report.storePath);
+  expect(stored).toMatchObject([
+    { key: "probe:checkout", cause: "probe", advisory: true },
+  ]);
+  const text = renderDoctorReport({
+    ok: true,
+    steps: [{ id: "node", status: "pass", ms: 1 }],
+    conditions: stored,
+  });
+  expect(text).toContain(`  ${conditionLine(probe)} (advisory)`);
+  // A later run at 25% or more clears it.
+  await reportConditions({
+    mode: "gate",
+    projectDirectory: project,
+    observed: [],
+    cleared: probeCleared({ flow: "checkout", reach: ok }),
+    tracker,
+    now: new Date(Date.UTC(2026, 10, 2)),
+  });
+  expect(await openConditions(report.storePath)).toEqual([]);
 });

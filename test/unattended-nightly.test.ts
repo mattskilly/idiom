@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.js";
 import { baselineRecordCommand } from "../src/commands/baseline.js";
 import { checkWithReview } from "../src/commands/check.js";
+import { renderDoctorReport } from "../src/commands/doctor.js";
 import { RunFailure } from "../src/errors.js";
 import { conditionStorePath, openConditions } from "../src/unattended/store.js";
 import {
@@ -173,7 +174,9 @@ test("nightly never fails quietly: a broken expectation, an expired baseline and
     expect(down.errLines).toEqual([
       "idiom nightly: app-start: studio: server failed to start: http://127.0.0.1:3107/ did not answer within 30s — fix: raise server.startupTimeoutMs, or check server.readyUrl; diagnose with idiom doctor studio",
     ]);
-    expect(down.out).toContain("studio: not checked");
+    expect(down.out.split("\n")[0]).toMatch(
+      /^not checked: studio \(server-timeout: server failed to start/,
+    );
   }
   tickets = (await ab.store()).tickets;
   expect(tickets.map((ticket) => ticket.title)).toEqual([
@@ -214,4 +217,164 @@ test("nightly never fails quietly: a broken expectation, an expired baseline and
     /Cleared: \d{4}-\d{2}-\d{2} by idiom nightly/,
   );
   expect(tickets[2]?.state).toBe("Inbox");
+}, 120_000);
+
+/** studio is baselined (optionally with a new mismatch later); booking has no baseline. */
+async function twoFlowProject(options: { newFinding: boolean }) {
+  const { project } = await baselineProject();
+  directories.push(project);
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  await writeFile(
+    join(project, ".idiom/flows/booking.json"),
+    JSON.stringify({
+      id: "booking",
+      title: "Booking",
+      intent: [],
+      setup: [],
+      states: [
+        {
+          id: "editor",
+          description: "Editor",
+          url: "/",
+          expect: { selectorPresent: ["#required"] },
+        },
+      ],
+    }),
+  );
+  const sha = await commit(project, "flows");
+  await storedBaselineRun(project, "initial", sha);
+  await baselineRecordCommand({ project, flow: "studio", from: "initial" });
+  await commit(project, "baseline");
+  await storedBaselineRun(
+    project,
+    "later",
+    sha,
+    options.newFinding ? [{ mismatches: [missing()] }] : undefined,
+  );
+  const bin = await mkdtemp(join(tmpdir(), "idiom-unattended-ab-"));
+  directories.push(bin);
+  const ab = await fakeAbBin(bin);
+  const environment: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...ab.environment,
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+  delete environment.IDIOM_UNATTENDED_TRACKER;
+  const fromLater = {
+    environment,
+    check: (options: Parameters<typeof checkWithReview>[0]) =>
+      checkWithReview({ ...options, from: "later" }),
+  };
+  return { project, ab, environment, fromLater };
+}
+
+test("a requested flow that was not checked leads the output, is listed in --json, exits 2, and stays open in doctor", async () => {
+  const { project, ab, fromLater } = await twoFlowProject({
+    newFinding: true,
+  });
+  const runs = [];
+  for (let index = 0; index < 2; index += 1)
+    runs.push(
+      await idiom(
+        project,
+        ["nightly", "booking", "studio", "--json"],
+        fromLater,
+      ),
+    );
+  for (const result of runs) {
+    expect(result.code, result.err).toBe(2);
+    const json = JSON.parse(result.out);
+    expect(json.unchecked).toEqual([
+      {
+        flow: "booking",
+        cause: "baseline-missing",
+        detail: expect.stringContaining('no recorded baseline for "booking"'),
+      },
+    ]);
+    expect(json.flows).toContainEqual(
+      expect.objectContaining({
+        flow: "studio",
+        status: "checked",
+        newFindings: 1,
+      }),
+    );
+  }
+  // The checked flow's finding still filed, once.
+  expect(JSON.parse(runs[0]?.out ?? "{}").outcomes).toEqual([
+    expect.objectContaining({ kind: "created" }),
+  ]);
+  expect(
+    (await ab.store()).tickets.filter(
+      (ticket) => !ticket.labels.includes("idiom-condition"),
+    ),
+  ).toHaveLength(1);
+
+  const text = await idiom(
+    project,
+    ["nightly", "booking", "studio"],
+    fromLater,
+  );
+  expect(text.code).toBe(2);
+  const lines = text.out.split("\n");
+  expect(lines[0]).toMatch(
+    /^not checked: booking \(baseline-missing: no recorded baseline for "booking" /,
+  );
+  expect(lines[1]).toBe("studio: 1 new finding(s)");
+  expect(text.out).not.toContain("booking: not checked");
+
+  // Repeated skips stay visible as an open condition.
+  const open = await openConditions(
+    await conditionStorePath({ projectDirectory: project }),
+  );
+  expect(open).toContainEqual(
+    expect.objectContaining({ key: "baseline:booking", runs: 3 }),
+  );
+  const rendered = renderDoctorReport({
+    flow: "booking",
+    ok: true,
+    steps: [{ id: "config", status: "pass", ms: 1 }],
+    conditions: open,
+  });
+  expect(rendered).toMatch(/Open conditions \(\d+\):/);
+  expect(rendered).toMatch(/seen 3× since/);
+}, 120_000);
+
+test("every requested flow checked: no not-checked line, unchecked is empty, exit 0", async () => {
+  const { project, fromLater } = await twoFlowProject({
+    newFinding: false,
+  });
+  // booking exists but is not requested, so every requested flow is checked.
+  const json = await idiom(project, ["nightly", "studio", "--json"], fromLater);
+  expect(json.code, json.err).toBe(0);
+  expect(JSON.parse(json.out).unchecked).toEqual([]);
+  const text = await idiom(project, ["nightly", "studio"], fromLater);
+  expect(text.code, text.err).toBe(0);
+  expect(text.out.split("\n")[0]).toBe("studio: 0 new finding(s)");
+  expect(text.out).not.toContain("not checked");
+}, 120_000);
+
+test("a flow refused for a cause that is not a condition still exits 2 and leads the output", async () => {
+  const { project, fromLater } = await twoFlowProject({
+    newFinding: false,
+  });
+  const result = await idiom(project, ["nightly", "booking", "studio"], {
+    ...fromLater,
+    check: async (options) => {
+      if (options.flow === "booking")
+        throw new RunFailure({
+          stage: "preflight",
+          cause: "invalid-config",
+          headline: "config invalid: booking.json: states[0].url is required",
+          hint: "run idiom validate <flow> and fix the reported file",
+        });
+      return fromLater.check(options);
+    },
+  });
+  expect(result.code, result.err).toBe(2);
+  expect(result.out.split("\n")[0]).toBe(
+    "not checked: booking (invalid-config: config invalid: booking.json: states[0].url is required)",
+  );
+  expect(result.errLines[0]).toBe(
+    "nightly: 1 flow(s) not checked: booking (invalid-config)",
+  );
 }, 120_000);

@@ -1,16 +1,17 @@
 import { buildSemanticProfile } from "../verify/profile.js";
 import { ran, verify } from "./shared.js";
-import type {
-  CheckTuple,
-  DeterministicCheck,
-  FindingCandidate,
+import {
+  type CheckTuple,
+  type DeterministicCheck,
+  type FindingCandidate,
+  isDeferredFailure,
 } from "./types.js";
 
 export const missingStateCheck: DeterministicCheck = {
   id: "missing-state",
   run({ tuple }) {
     const candidates: FindingCandidate[] = [];
-    if (tuple.failure !== undefined && tuple.failure.hostDeferred !== true) {
+    if (tuple.failure !== undefined && !isDeferredFailure(tuple.failure)) {
       candidates.push({
         category: this.id,
         severity: "blocker",

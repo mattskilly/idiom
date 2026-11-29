@@ -34,7 +34,7 @@ import type { Coordinate } from "../capture/scope.js";
 import type { ProbeArtifact } from "../checks/types.js";
 import { IdiomError } from "../errors.js";
 import type { Flow } from "../schemas/flow.js";
-import { STATE_BUDGET_STAGE } from "./record.js";
+import { RUN_BUDGET_STAGE, STATE_BUDGET_STAGE } from "./record.js";
 
 /** An interrupted capture a baseline can continue from. */
 export type ResumableRun = { directory: string; record: RunRecord };
@@ -223,7 +223,11 @@ export async function resumePlan(
       join(directory, relative, "metadata.json"),
     )) as StoredMetadata | undefined;
     if (metadata === undefined) continue;
-    if (metadata.failure?.stage === STATE_BUDGET_STAGE) continue;
+    if (
+      metadata.failure?.stage === STATE_BUDGET_STAGE ||
+      metadata.failure?.stage === RUN_BUDGET_STAGE
+    )
+      continue;
     kept.add(key);
   }
   const bases = new Map(

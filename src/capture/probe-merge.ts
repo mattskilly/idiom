@@ -5,6 +5,7 @@ import type {
 } from "../checks/types.js";
 import { mergeExplanations } from "./explanations.js";
 import type { ProbeCandidate } from "./probe.js";
+import { assignedStateIncomplete } from "./probe-budget.js";
 import { identityKeys, type ProbeLedger } from "./probe-ledger.js";
 import type { ReplayCopy, ReplayLedger } from "./replay-ledger.js";
 import {
@@ -68,7 +69,7 @@ export function mergePlannedProbe(options: {
         allocation?.reason ??
         (allocation?.state === state
           ? (artifact.reason ?? "control missing after assigned state replay")
-          : `assigned state ${allocation?.state ?? "unavailable"} did not complete`);
+          : assignedStateIncomplete(allocation?.state ?? "unavailable"));
       position = artifact.results.length;
       artifact.results.push(missing(candidate, reason));
       partial();
@@ -84,7 +85,7 @@ export function mergePlannedProbe(options: {
         partial();
         artifact.results[position] = missing(
           candidate,
-          final ?? `assigned state ${allocation.state} did not complete`,
+          final ?? assignedStateIncomplete(allocation.state),
         );
       }
       continue;

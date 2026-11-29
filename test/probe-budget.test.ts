@@ -93,3 +93,27 @@ test("the deadline constructor still rejects non-positive and non-finite duratio
       "deadline duration must be finite and positive",
     );
 });
+
+test("limit shortens a live deadline, never lengthens it, and is inert after abort", () => {
+  let now = 0;
+  const deadline = new Deadline("state", 100, () => "fixture", {
+    now: () => now,
+  });
+  try {
+    // Later than the current end: ignored.
+    deadline.limit(500);
+    now = 99;
+    expect(() => deadline.check()).not.toThrow();
+    now = 50;
+    deadline.limit(10);
+    now = 59;
+    expect(() => deadline.check()).not.toThrow();
+    now = 60;
+    expect(() => deadline.check()).toThrow(DeadlineExpired);
+    // After expiry neither limit nor extend revives it.
+    deadline.limit(1000);
+    expect(() => deadline.check()).toThrow(DeadlineExpired);
+  } finally {
+    deadline.dispose();
+  }
+});

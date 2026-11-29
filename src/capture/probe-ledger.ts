@@ -1,5 +1,9 @@
 import type { ExplanationRecord, ProbeResult } from "../checks/types.js";
 import type { ProbeCandidate } from "./probe.js";
+import {
+  NESTED_NOT_REACHED_ANY_STATE,
+  NOT_COMPLETED_ANY_STATE,
+} from "./probe-budget.js";
 
 /** What identifies one control across the states of a flow. */
 export type ControlIdentityParts = {
@@ -363,8 +367,8 @@ export function createProbeLedger(): ProbeLedger {
           finals.set(
             id,
             entries.has(id)
-              ? "nested items not reached in any state that shows it"
-              : `not completed in any state that shows it (tried ${[...new Set([...offers.keys(), ...tried])].join(", ")})`,
+              ? NESTED_NOT_REACHED_ANY_STATE
+              : `${NOT_COMPLETED_ANY_STATE} (tried ${[...new Set([...offers.keys(), ...tried])].join(", ")})`,
           );
           continue;
         }

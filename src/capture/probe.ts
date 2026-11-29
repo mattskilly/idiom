@@ -64,7 +64,15 @@ import {
 } from "./loading.js";
 import { menuInventory, triggerBox } from "./menu-inventory.js";
 import { MotionCollector, mergeMotion } from "./motion.js";
-import { FLOW_PROBE_EXHAUSTED } from "./probe-budget.js";
+import {
+  CAPTURE_LIFETIME_EXPIRED,
+  FLOW_PROBE_EXHAUSTED,
+  FLOW_SHARE_EXPIRED,
+  HELD_REPLAY_RESERVE,
+  NESTED_MENU_BUDGET,
+  PROBE_STOPPED_EARLY,
+  STATE_BUDGET_EXPIRED,
+} from "./probe-budget.js";
 import {
   identityKeys,
   ORDINARY_PRIORITY,
@@ -76,6 +84,7 @@ import {
   clickNetworkEffect,
   type InitiatedRequest,
 } from "./probe-network.js";
+import { orderByValue, repeatedIn } from "./probe-order.js";
 import { MAX_RECLICKS, reclickLimitReason, testReclick } from "./reclick.js";
 import { markNearSurface, type SurfaceMatchToken } from "./rendered-surface.js";
 import type { ReplayLedger } from "./replay-ledger.js";
@@ -339,14 +348,9 @@ function checkCandidate(candidate: Candidate, names: Map<string, number>) {
 /** Landmarks whose controls are shared chrome, probed after a state's own. */
 const chromeRegion = /^(?:banner|navigation|toolbar|menubar|contentinfo)\b/;
 
+/** Nested items outside a planned flow: singletons before repeated rows. */
 function individualsFirst(candidates: Candidate[]): Candidate[] {
-  const action = (candidate: Candidate) =>
-    `${candidate.role}|${candidate.name}|${candidate.region}`;
-  const counts = new Map<string, number>();
-  for (const candidate of candidates)
-    counts.set(action(candidate), (counts.get(action(candidate)) ?? 0) + 1);
-  const repeated = (candidate: Candidate) =>
-    candidate.repeated || (counts.get(action(candidate)) ?? 0) >= 3;
+  const repeated = repeatedIn(candidates, { groups: false });
   return [...candidates].sort(
     (a, b) => Number(repeated(a)) - Number(repeated(b)),
   );
@@ -2991,10 +2995,10 @@ export async function probeControls(
   // With no flow target the state deadline only expires as the capture
   // lifetime ends; name that limit, not a budget.
   const budgetReason = options.unbounded
-    ? "capture.maxMinutes"
+    ? CAPTURE_LIFETIME_EXPIRED
     : options.flowBudget
-      ? "flow budget share"
-      : "state budget";
+      ? FLOW_SHARE_EXPIRED
+      : STATE_BUDGET_EXPIRED;
   // A full replay runs on its own budget, never inside the next control's.
   const restoreBudgetMs = Math.max(controlTimeoutMs, 15000);
   // Nested menu items share one small budget so they cannot starve the
@@ -3004,7 +3008,7 @@ export async function probeControls(
     options.unbounded
       ? Number.POSITIVE_INFINITY
       : options.flowBudget
-        ? 0.25 * options.flowBudget.shareMs()
+        ? 0.25 * options.flowBudget.grantMs()
         : Math.min(15000, 0.25 * stateTimeoutMs);
   let nestedUsed = 0;
   let current: Page | undefined = options.page;
@@ -4555,6 +4559,8 @@ export async function probeControls(
       if (error instanceof DeadlineExpired) throw error;
     }
     const region = options.region;
+    /** Controls the change touches: probed first (see probe-order.ts). */
+    const changed = new Set<Candidate>();
     if (region?.reference) {
       const reference = region.reference;
       const names = new Map<string, number>();
@@ -4571,6 +4577,11 @@ export async function probeControls(
           candidate.unavailable = gateUnchangedReason(
             region.runId ?? "the reference run",
           );
+        else if (
+          candidate.fingerprint !== undefined &&
+          reference.get(key) !== candidate.fingerprint
+        )
+          changed.add(candidate);
       }
     }
     if (region?.surface) {
@@ -4588,7 +4599,8 @@ export async function probeControls(
         // change, so the probe stays unscoped and says so.
         if (marked.matched > 0)
           for (const [index, candidate] of candidates.entries())
-            if (!candidate.unavailable && marked.near[index] !== true) {
+            if (marked.near[index] === true) changed.add(candidate);
+            else if (!candidate.unavailable) {
               candidate.unavailable = gateOutsideSurfaceReason(scope.label);
               outside++;
             }
@@ -4692,19 +4704,27 @@ export async function probeControls(
         else own.push(candidate);
       }
       ledger.seen(partition, keys, stateId);
-      // Individual actions before repeated rows within each priority group.
+      // Value order (probe-order.ts) within each group: changed, primary,
+      // check candidates, ordinary, then repeated rows.
+      const value = {
+        changed: (candidate: Candidate) => changed.has(candidate),
+        priority: (candidate: Candidate) =>
+          ledger.priority(partition, candidate),
+      };
       ordered = [
-        ...planned.sort(
-          (a, b) =>
-            ledger.priority(partition, a) - ledger.priority(partition, b) ||
-            Number(!ledger.allocation(partition, keyOf.get(a) ?? a.path)?.own) -
-              Number(
-                !ledger.allocation(partition, keyOf.get(b) ?? b.path)?.own,
-              ),
-        ),
-        ...individualsFirst(own),
-        ...individualsFirst(chrome),
-        ...individualsFirst(earlier),
+        ...orderByValue(planned, {
+          ...value,
+          tiebreak: (candidate) =>
+            Number(
+              !ledger.allocation(
+                partition,
+                keyOf.get(candidate) ?? candidate.path,
+              )?.own,
+            ),
+        }),
+        ...orderByValue(own, value),
+        ...orderByValue(chrome, value),
+        ...orderByValue(earlier, value),
       ];
     }
     if (!ledger)
@@ -4775,7 +4795,7 @@ export async function probeControls(
     const heldReserveMs =
       options.heldReplay && !options.unbounded
         ? Math.min(
-            0.3 * stateTimeoutMs,
+            0.3 * (options.flowBudget?.grantMs() ?? stateTimeoutMs),
             2 *
               (3 * options.heldReplay.delayMs +
                 controlTimeoutMs +
@@ -4788,19 +4808,44 @@ export async function probeControls(
       heldReserveMs > 0 &&
       (heldQueue.length > 0 || (options.heldReplay?.steps.length ?? 0) > 0) &&
       state.remaining() < heldReserveMs;
+    const preSkipOf = (candidate: Candidate) =>
+      candidate.intentReason ??
+      (destructive.test(candidate.name) ? "destructive name" : undefined);
+    /** Top-level probe attempts started; pre-skipped controls are not. */
+    let topLevelAttempts = 0;
+    let yielded = false;
     for (const candidate of queue) {
       state.check();
       if (reserved()) {
         for (const rest of queue.slice(queue.indexOf(candidate)))
-          if (!handled.has(rest)) notReached(rest, "held replay reserve");
+          if (!handled.has(rest)) notReached(rest, HELD_REPLAY_RESERVE);
         break;
+      }
+      const preSkip = preSkipOf(candidate);
+      // Under a tight flow budget a state yields after its first control
+      // until every state has had one; later rounds requeue what it left.
+      // Pre-skipped controls cost nothing and are still recorded.
+      if (
+        !preSkip &&
+        !yielded &&
+        topLevelAttempts > 0 &&
+        options.flowBudget &&
+        !options.flowBudget.mayContinue(
+          queue
+            .slice(queue.indexOf(candidate))
+            .filter((other) => !handled.has(other) && !preSkipOf(other)).length,
+          Math.max(0, clock() - stateStarted),
+        )
+      )
+        yielded = true;
+      if (yielded && !preSkip) {
+        if (!handled.has(candidate))
+          notReached(candidate, FLOW_PROBE_EXHAUSTED);
+        continue;
       }
       // Top-level controls of a rank go before nested items of that rank.
       if (ledger?.planned(partition))
         await drain(ledger.priority(partition, candidate));
-      const preSkip =
-        candidate.intentReason ??
-        (destructive.test(candidate.name) ? "destructive name" : undefined);
       if (preSkip === "destructive name" && safety)
         safety.skipped.destructive += 1;
       if (preSkip) {
@@ -4835,6 +4880,8 @@ export async function probeControls(
       const parentKey = keyOf.get(candidate) ?? candidate.path;
       if (ledger?.planned(partition))
         ledger.attempt(partition, parentKey, stateId);
+      topLevelAttempts += 1;
+      const attemptStarted = clock();
       const outcome = await runAttempt(
         candidate,
         "observe",
@@ -5037,6 +5084,11 @@ export async function probeControls(
           };
         },
       );
+      if (topLevelAttempts === 1)
+        options.flowBudget?.firstSettled(
+          Math.max(0, clock() - stateStarted),
+          Math.max(0, clock() - attemptStarted),
+        );
       const suspect = snapSuspect;
       snapSuspect = undefined;
       if (
@@ -5164,7 +5216,7 @@ export async function probeControls(
           ? controlTimeoutMs
           : nestedBudgetMs() - nestedUsed;
         if (remaining < 1) {
-          notReached(item, "nested-menu budget", parentName);
+          notReached(item, NESTED_MENU_BUDGET, parentName);
           nestedComplete = false;
           nestedStarved = true;
           return;
@@ -5650,7 +5702,7 @@ export async function probeControls(
       retire();
       progress("state timed-out");
     } else {
-      const reason = `probe stopped early: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+      const reason = `${PROBE_STOPPED_EARLY}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
       markPartial(reason);
       if (activeCandidate && !handled.has(activeCandidate))
         publish(activeCandidate, {

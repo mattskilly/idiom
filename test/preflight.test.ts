@@ -6,7 +6,7 @@ import { run } from "../src/cli.js";
 import { baselineRecordCommand } from "../src/commands/baseline.js";
 import { checkCommand } from "../src/commands/check.js";
 import { RUN_FAILURE_EXIT_CODE, RunFailure } from "../src/errors.js";
-import { preflightRun } from "../src/preflight.js";
+import { preflightRun, treeDirtyFailure } from "../src/preflight.js";
 import { validateProject } from "../src/validation.js";
 import { baselineProject, commit } from "./baseline-support.js";
 
@@ -185,8 +185,34 @@ test("baseline record refuses a dirty tree before capture, without --all", async
   expect(failure.headline).toBe(
     "baseline refused: tree dirty: page.html (commit or stash)",
   );
-  expect(failure.hint).not.toContain("--all");
+  expect(failure.hint).toBe(
+    'commit or stash the listed paths, or, for files the app does not consume, add ["page.html"] to baselines.ignoreDirty in .idiom/project.json',
+  );
   expect(spies.snapshotSource).not.toHaveBeenCalled();
+});
+
+test("the dirty-tree hint suggests at most the five listed paths for ignoreDirty", () => {
+  const paths = ["a", "b", "c", "d", "e", "f", "g"].map(
+    (name) => `${name}.toml`,
+  );
+  const failure = treeDirtyFailure(paths, false);
+  expect(failure.headline).toBe(
+    "baseline refused: tree dirty: a.toml, b.toml, c.toml, d.toml, e.toml (+2 more) (commit or stash)",
+  );
+  expect(failure.hint).toContain(
+    'add ["a.toml","b.toml","c.toml","d.toml","e.toml"] to baselines.ignoreDirty',
+  );
+});
+
+test("the dirty-tree hint leaves glob-like paths out of the ignoreDirty suggestion", () => {
+  expect(
+    treeDirtyFailure(["build/[id].toml", "autobuild.toml"], false).hint,
+  ).toBe(
+    'commit or stash the listed paths, or, for files the app does not consume, add ["autobuild.toml"] to baselines.ignoreDirty in .idiom/project.json',
+  );
+  expect(treeDirtyFailure(["a*.toml"], true).hint).toBe(
+    "commit or stash the listed paths, or pass --all to inspect without recording a baseline",
+  );
 });
 
 test("the CLI prints the refusal first, exits 2, and adds JSON with --json", async () => {
@@ -205,7 +231,7 @@ test("the CLI prints the refusal first, exits 2, and adds JSON with --json", asy
   const lines = stderr.join("").split("\n");
   expect(lines[0]).toMatch(/^baseline refused: tree dirty: page\.html /);
   expect(lines).toContain(
-    "Fix: commit or stash the listed paths, or pass --all to inspect without recording a baseline",
+    'Fix: commit or stash the listed paths, or, for files the app does not consume, add ["page.html"] to baselines.ignoreDirty in .idiom/project.json, or pass --all to inspect without recording a baseline',
   );
   const json = JSON.parse(stdout.join(""));
   expect(json).toEqual({
@@ -214,7 +240,7 @@ test("the CLI prints the refusal first, exits 2, and adds JSON with --json", asy
     failure: {
       stage: "preflight",
       cause: "tree-dirty",
-      hint: "commit or stash the listed paths, or pass --all to inspect without recording a baseline",
+      hint: 'commit or stash the listed paths, or, for files the app does not consume, add ["page.html"] to baselines.ignoreDirty in .idiom/project.json, or pass --all to inspect without recording a baseline',
       message: lines[0],
       paths: ["page.html"],
     },

@@ -26,9 +26,13 @@ export function appliedDecisions(options: {
   );
   const applied = new Map<string, AppliedDecision>();
   for (const finding of options.occurrences) {
-    const lineage = options.catalog.lineages.find((candidate) =>
-      candidate.fingerprints.includes(finding.fingerprint),
-    );
+    const lineage =
+      options.catalog.lineages.find((candidate) =>
+        candidate.fingerprints.includes(finding.fingerprint),
+      ) ??
+      options.catalog.lineages.find((candidate) =>
+        candidate.ids.includes(finding.id),
+      );
     const target = lineage ?? {
       id: finding.id,
       ids: [finding.id],

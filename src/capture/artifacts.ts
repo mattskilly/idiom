@@ -24,10 +24,12 @@ import {
   RunLifecycle,
 } from "./run-lifecycle.js";
 import type { RunRecord } from "./run-record.js";
+import { axeJson, isSpilled, payloadBytes, writePayload } from "./spill.js";
 import { stagingDirectoryPrefix } from "./staging.js";
 import type {
   MetadataUrl,
   ProductionBuild,
+  RetainedResult,
   SelectedColorScheme,
   SelectedViewport,
   SourceIdentity,
@@ -48,7 +50,7 @@ export type ArtifactTuple = {
   colorSchemeAxis?: boolean | undefined;
   metadataUrl?: MetadataUrl | undefined;
   resolutionFailure?: string | undefined;
-  result?: TupleResult | undefined;
+  result?: RetainedResult | undefined;
   runtimeVersion?: string | undefined;
   /** Labels of combinations collapsed into this one as layout-identical. */
   equivalentCombinations?: string[] | undefined;
@@ -163,7 +165,7 @@ export async function createArtifactWorkspace(options: {
   }
 }
 
-function consoleJsonl(result: TupleResult): string {
+function consoleJsonl(result: Pick<TupleResult, "console">): string {
   if (result.console.length === 0) return "";
   return `${result.console.map((record) => JSON.stringify(record)).join("\n")}\n`;
 }
@@ -218,7 +220,10 @@ async function appScreenshot(
   stagingDirectory: string,
   tuple: ArtifactTuple,
 ): Promise<Buffer | undefined> {
-  if (tuple.layoutRepresentative === undefined) return tuple.result?.screenshot;
+  if (tuple.layoutRepresentative === undefined) {
+    const own = tuple.result?.screenshot;
+    return own === undefined ? undefined : Buffer.from(await payloadBytes(own));
+  }
   try {
     return await readFile(
       join(
@@ -256,14 +261,16 @@ export async function writeTupleArtifacts(options: {
       result.screenshot !== undefined &&
       tuple.layoutRepresentative === undefined
     ) {
-      await writeFile(join(directory, "screenshot.png"), result.screenshot);
+      await writePayload(join(directory, "screenshot.png"), result.screenshot);
     }
     if (result.dom !== undefined) {
-      await writeFile(join(directory, "dom.html"), result.dom);
+      await writePayload(join(directory, "dom.html"), result.dom);
     }
     await writeFile(join(directory, "console.jsonl"), consoleJsonl(result));
     if (result.axe !== undefined) {
-      await writeFile(join(directory, "axe.json"), json(result.axe));
+      const axe = join(directory, "axe.json");
+      if (isSpilled(result.axe)) await writePayload(axe, result.axe);
+      else await writeFile(axe, axeJson(result.axe));
     }
     if (result.observations?.version === 2 && result.observations.motion) {
       const ids = new Map(
@@ -378,6 +385,9 @@ export async function writeTupleArtifacts(options: {
         ? {}
         : { siblingGroup: tuple.state.siblingGroup }),
       ...(tuple.state.group === undefined ? {} : { group: tuple.state.group }),
+      ...(tuple.state.formerIds === undefined
+        ? {}
+        : { formerIds: tuple.state.formerIds }),
     },
     ...(combination === undefined
       ? {}

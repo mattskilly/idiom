@@ -1,4 +1,9 @@
 import type { ExpectationMismatch } from "../capture/types.js";
+import {
+  type ProbeReach,
+  probeReachLine,
+  probeReachLow,
+} from "../coverage/probe.js";
 import { IdiomError, RunFailure } from "../errors.js";
 
 /**
@@ -9,7 +14,15 @@ import { IdiomError, RunFailure } from "../errors.js";
  */
 export type UnattendedMode = "nightly" | "gate" | "verify" | "watch";
 
-export type ConditionCause = "app-start" | "baseline" | "expectation";
+export type ConditionCause =
+  | "app-start"
+  | "baseline"
+  | "expectation"
+  | "coverage"
+  | "probe";
+
+/** A gate verdict a condition explains: recorded and ticketed, exit 3 not 2. */
+export type ConditionVerdict = "unjudged" | "not-covered";
 
 export type Condition = {
   /** The cause's identity across runs: `app-start`, `baseline:<flow>`, `expectation:<flow>/<state>`. */
@@ -29,6 +42,13 @@ export type Condition = {
   detail?: string[] | undefined;
   /** Expectation conditions: the `viewport/scheme` coordinates that broke. */
   coordinates?: string[] | undefined;
+  /** Set when the condition is a gate verdict rather than a setup break. */
+  verdict?: ConditionVerdict | undefined;
+  /**
+   * Recorded for `idiom doctor` and nightly output only: never changes the
+   * exit code and is never filed as a ticket.
+   */
+  advisory?: true | undefined;
 };
 
 /**
@@ -48,8 +68,57 @@ export function baselineKey(flow: string): string {
 export function expectationKey(flow: string, state: string): string {
   return `expectation:${flow}/${state}`;
 }
+export function coverageKey(): string {
+  return "coverage";
+}
+export function probeKey(flow: string): string {
+  return `probe:${flow}`;
+}
 
-function oneLine(text: string): string {
+/** The conditions that fail a run: neither gate verdicts nor advisory. */
+export function breakingConditions<
+  T extends { verdict?: unknown; advisory?: boolean | undefined },
+>(conditions: readonly T[]): T[] {
+  return conditions.filter(
+    (condition) =>
+      condition.verdict === undefined && condition.advisory !== true,
+  );
+}
+
+/**
+ * The probe reached under 25% of its candidates on a flow: an advisory
+ * condition. A busy host is the usual cause, so it never fails the run.
+ */
+export function fromProbeCoverage(options: {
+  mode: UnattendedMode;
+  flow: string;
+  reach: ProbeReach | undefined;
+}): Condition | undefined {
+  const { reach } = options;
+  if (reach === undefined || !probeReachLow(reach)) return undefined;
+  return {
+    key: probeKey(options.flow),
+    cause: "probe",
+    mode: options.mode,
+    flows: [options.flow],
+    subcause: "probe-coverage-low",
+    advisory: true,
+    what: probeReachLine(reach).line.replace(/^warning: /, ""),
+    fix: "re-run on an idle host, or raise checks.probe.flowBudgetMs (or --probe-budget <ms>)",
+  };
+}
+
+/** A flow whose probe reached 25% or more clears its probe condition. */
+export function probeCleared(options: {
+  flow: string;
+  reach: ProbeReach | undefined;
+}): ClearedScope[] {
+  if (options.reach === undefined || probeReachLow(options.reach)) return [];
+  return [{ key: probeKey(options.flow) }];
+}
+
+/** Collapse a multi-line message onto one line. */
+export function oneLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
 }
 
@@ -73,7 +142,9 @@ export function conditionTitle(condition: Condition): string {
       ? "run"
       : condition.cause === "baseline"
         ? "compare"
-        : "review";
+        : condition.cause === "probe"
+          ? "probe"
+          : "review";
   const what = oneLine(condition.what);
   return `Idiom cannot ${verb} ${subject(condition)}: ${what.length > 80 ? `${what.slice(0, 77)}…` : what}`;
 }
@@ -195,14 +266,55 @@ export function fromBaseline(options: {
 /** The gate found no comparison at all: no baseline and no base capture. */
 export function fromGateComparison(options: {
   flow: string;
-  comparison: { mode: string; base: string } | undefined;
+  comparison:
+    | { mode: string; base: string; stale?: boolean | undefined }
+    | undefined;
+  /** The gate did not judge this flow: say so, and point at advance. */
+  verdict?: "unjudged" | undefined;
 }): Condition | undefined {
   if (options.comparison?.mode !== "none") return undefined;
-  return baselineMissing({
+  const base = options.comparison.base.slice(0, 12);
+  const condition = baselineMissing({
     mode: "gate",
     flow: options.flow,
-    what: `no baseline reachable from base ${options.comparison.base.slice(0, 12)} and no base capture`,
+    what: options.comparison.stale
+      ? `the baseline reachable from base ${base} is stale (checks configuration changed) and there is no base capture`
+      : `no baseline reachable from base ${base} and no base capture`,
   });
+  return options.verdict === undefined
+    ? condition
+    : markUnjudged(condition, options.flow);
+}
+
+/** A baseline condition for a flow the gate did not judge. */
+export function markUnjudged(condition: Condition, flow: string): Condition {
+  return {
+    ...condition,
+    verdict: "unjudged",
+    what: `${condition.what}; gate verdict unjudged (open findings not gated)`,
+    fix: `idiom baseline advance ${flow}, or wire the autobuild-baseline finalize step so baselines stay current`,
+  };
+}
+
+/** The gate's changed surface renders in no captured state. */
+export function fromCoverageGap(options: {
+  mode: UnattendedMode;
+  flows: string[];
+  files: string[];
+  tokens: string[];
+}): Condition {
+  const tokens = `${options.tokens.slice(0, 6).join(" ")}${options.tokens.length > 6 ? " …" : ""}`;
+  return {
+    key: coverageKey(),
+    cause: "coverage",
+    mode: options.mode,
+    flows: [...options.flows],
+    subcause: "surface-not-covered",
+    verdict: "not-covered",
+    what: `no captured state renders the changed surface of ${options.files.join(", ")}${tokens ? ` (${tokens})` : ""}; gate verdict not covered`,
+    fix: "add a state that shows it, or capture the states without one",
+    detail: options.files.map((file) => `file: ${file}`),
+  };
 }
 
 /** A captured coordinate whose declared expectation no longer matches. */

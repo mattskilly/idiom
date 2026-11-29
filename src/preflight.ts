@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { sourceStatus } from "./capture/resolve.js";
 import { IdiomError, RunFailure } from "./errors.js";
+import { assertSafeIds } from "./flows/state-ids.js";
 import { preflightFindingNameRegistry } from "./review/names.js";
 import { isWebFlow } from "./schemas/flow.js";
 import { productionConfigExample } from "./schemas/project.js";
@@ -15,11 +16,14 @@ export async function validateForRun(options: {
   flow?: string | undefined;
   cwd?: string | undefined;
 }): Promise<ValidationResult> {
+  let result: ValidationResult;
   try {
-    return await validateProject(options);
+    result = await validateProject(options);
   } catch (error) {
     throw invalidConfig(error);
   }
+  await assertSafeIds(result);
+  return result;
 }
 
 /** Any configuration error as the one-line preflight refusal. */
@@ -54,8 +58,20 @@ export function treeDirtyFailure(
     cause: "tree-dirty",
     paths,
     headline: `baseline refused: tree dirty: ${listed}${more} (commit or stash${allHint ? ", or pass --all" : ""})`,
-    hint: `commit or stash the listed paths${allHint ? ", or pass --all to inspect without recording a baseline" : ""}`,
+    hint: `commit or stash the listed paths${ignoreDirtyClause(paths)}${allHint ? ", or pass --all to inspect without recording a baseline" : ""}`,
   });
+}
+
+/**
+ * The `baselines.ignoreDirty` remedy for the listed paths. A path with glob
+ * metacharacters is left out: ignoreDirty has no escape syntax.
+ */
+function ignoreDirtyClause(paths: string[]): string {
+  const suggested = paths
+    .slice(0, LISTED_DIRTY_PATHS)
+    .filter((path) => !/[*?[\]{}]/.test(path));
+  if (suggested.length === 0) return "";
+  return `, or, for files the app does not consume, add ${JSON.stringify(suggested)} to baselines.ignoreDirty in .idiom/project.json`;
 }
 
 /**

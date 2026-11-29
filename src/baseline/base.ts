@@ -358,7 +358,11 @@ export function comparisonWithoutCapture(
 /** A captured base layered over what the resolution already had. */
 export function comparisonWithCapture(
   resolution: BaseResolution,
-  captured: { record?: BaselineRecord | undefined; failedTupleKeys: string[] },
+  captured: {
+    record?: BaselineRecord | undefined;
+    failedTupleKeys: string[];
+    budgetShareReached?: boolean | undefined;
+  },
   configHash: string,
 ): BaseComparison {
   const layers = [
@@ -393,7 +397,7 @@ export function comparisonWithCapture(
       ...resolution.notes,
       ...(captured.failedTupleKeys.length
         ? [
-            `base capture failed for ${captured.failedTupleKeys.join(", ")}${fellBack.length ? `; judged ${fellBack.join(", ")} against baseline ${resolution.fallback?.record.commit.slice(0, 12)}` : ""}`,
+            `base capture failed for ${captured.failedTupleKeys.join(", ")}${captured.budgetShareReached ? " (budget share reached)" : ""}${fellBack.length ? `; judged ${fellBack.join(", ")} against baseline ${resolution.fallback?.record.commit.slice(0, 12)}` : ""}`,
           ]
         : []),
     ],
@@ -418,6 +422,11 @@ export type BaseCaptureOptions = {
   prod?: boolean | undefined;
   probeBudgetMs?: number | undefined;
   probeDisabled?: boolean | undefined;
+  /**
+   * `check --changed`: the base capture's share of the run budget. Tuples it
+   * cuts are failed base tuples: never cached, judged by the fallback.
+   */
+  runBudget?: import("../capture/run-budget.js").CaptureRunBudget | undefined;
   probeRegions?: ReadonlyMap<string, ProbeRegion> | undefined;
   /** Written with the captured record; omitted, nothing is cached. */
   cachePath?: string | undefined;
@@ -427,6 +436,8 @@ export type BaseCaptureResult = {
   /** Undefined when the base declares none of the scope (all new). */
   record?: BaselineRecord | undefined;
   failedTupleKeys: string[];
+  /** The run budget's share ran out before some base tuples started. */
+  budgetShareReached?: boolean | undefined;
   ms: number;
 };
 
@@ -519,6 +530,9 @@ async function captureFlowAtBase(
       ? {}
       : { probeBudgetMs: options.probeBudgetMs }),
     ...(options.probeDisabled ? { probeDisabled: true } : {}),
+    ...(options.runBudget === undefined
+      ? {}
+      : { runBudget: options.runBudget }),
     ...(entry.probeRegions === undefined
       ? {}
       : { probeRegions: entry.probeRegions }),
@@ -531,11 +545,14 @@ async function captureFlowAtBase(
       },
     },
   });
-  return buildBaselineRecord({
+  const built = await buildBaselineRecord({
     validated,
     flow,
     runDirectory: result.runDirectory,
   });
+  return (result.scope?.budgetTuples?.length ?? 0) > 0
+    ? { ...built, budgetShareReached: true }
+    : built;
 }
 
 /**
@@ -639,11 +656,13 @@ export async function captureBaseRecord(
 
 export type SettledComparison = {
   comparison?: BaseComparison | undefined;
-  /** Why no record applies: the check gates open findings. */
+  /** Why no record applies: the check gates open findings (the gate does not). */
   unavailable?: string | undefined;
   /** The base capture was skipped or failed; printed by the gate. */
   warning?: string | undefined;
   captureMs?: number | undefined;
+  /** No comparison because the only reachable baseline is stale (the gate refuses it). */
+  stale?: true | undefined;
 };
 
 /** The no-capture outcome when the base was not (or could not be) captured. */
@@ -651,14 +670,29 @@ export function fallbackComparison(
   resolution: BaseResolution,
   why: string,
   flow: string,
+  options: {
+    /** The gate: refuse a fallback recorded under other checks configuration. */
+    configHash?: string | undefined;
+  } = {},
 ): SettledComparison {
   const comparison = comparisonWithoutCapture(resolution);
   const base = resolution.base.slice(0, 12);
   if (comparison === undefined || comparison.source !== "fallback") {
-    const unavailable = `no baseline reachable from base ${base}; gating open findings`;
+    const unavailable = `no baseline reachable from base ${base}; ${options.configHash === undefined ? "gating open findings" : "open findings are not gated"}`;
     return {
       unavailable,
       warning: `warning: ${why}; ${unavailable} — run idiom baseline advance ${flow}`,
+    };
+  }
+  if (
+    options.configHash !== undefined &&
+    comparison.record.configHash !== options.configHash
+  ) {
+    const unavailable = `baseline ${comparison.record.commit.slice(0, 12)} is stale (checks configuration changed since it was recorded) and there is no base capture; open findings are not gated`;
+    return {
+      unavailable,
+      warning: `warning: ${why}; ${unavailable} — run idiom baseline advance ${flow}`,
+      stale: true,
     };
   }
   const warning = `warning: ${why}; comparing with baseline ${comparison.record.commit.slice(0, 12)}, ${comparison.behindBase} commit(s) behind base ${base} — findings already at the base may be counted as new; run idiom baseline advance ${flow}`;
@@ -681,8 +715,13 @@ export async function settleBaseComparison(options: {
   /** Why there is no capture function (the gate's budget). */
   skipped?: string | undefined;
   signal?: AbortSignal | undefined;
+  /** The gate: a stale fallback leaves the flow with no comparison. */
+  refuseStaleFallback?: boolean | undefined;
 }): Promise<SettledComparison> {
   const { resolution } = options;
+  const fallbackOptions = options.refuseStaleFallback
+    ? { configHash: options.configHash }
+    : {};
   if (resolution.missing.length === 0) {
     const comparison = comparisonWithoutCapture(resolution);
     if (comparison !== undefined) return { comparison };
@@ -692,6 +731,7 @@ export async function settleBaseComparison(options: {
       resolution,
       options.skipped ?? "base capture skipped",
       options.flow,
+      fallbackOptions,
     );
   try {
     const captured = await options.capture();
@@ -709,6 +749,7 @@ export async function settleBaseComparison(options: {
       resolution,
       `base capture failed (${error instanceof Error ? error.message : String(error)})`,
       options.flow,
+      fallbackOptions,
     );
   }
 }

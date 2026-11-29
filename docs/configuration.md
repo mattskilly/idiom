@@ -27,6 +27,8 @@ Every top-level area of `.idiom/project.json`, its purpose and the default to kn
 | `escalations` | Whether `idiom watch` answers Autobuild design escalations precedent settles | Off | [Escalations](#escalations) |
 | `unattended` | Where nightly, the gate and the verify step file their setup breaks | tracker `auto`, labels `["idiom", "idiom-condition"]` | [Unattended conditions](#unattended-conditions) |
 | `updateCheck` | The once-a-day check for a newer release | On | [Update check](#update-check) |
+| `report` | Reports to the Idiom maintainers | Off until you answer yes | [Reports to the maintainers](#reports-to-the-maintainers) |
+| `reportId` | The anonymous project id those reports carry | Written when reports are turned on | [Reports to the maintainers](#reports-to-the-maintainers) |
 | `model` | Provider, model and fallback for the optional critique | Required; `claude-code` in new projects, at most 5 findings, no fallback | [review](commands.md#review) |
 
 Outside the project file: [flows](#flows) in `.idiom/flows/`, [rules overrides](#rules) in `.idiom/rules.json`, the copy glossary in `.idiom/glossary.json`, [Autobuild](#autobuild) wiring in `autobuild.toml`, and the [GitHub Action](#github-action) workflow.
@@ -150,6 +152,8 @@ Keep the rest of the generated object intact. Then define `.idiom/flows/home.jso
   "viewports": ["desktop"]
 }
 ```
+
+Flow ids and state ids become directory and file names, so they use letters, numbers, dot, underscore or dash, and start with a letter or number. `idiom validate`, `idiom doctor`, `idiom init --validate` and `idiom check` report any other id, such as a state `chip-warning+more`, with a safe suggestion (`chip-warning-more`, kept unique within the flow), before anything is captured. `idiom upgrade` offers the rename with a diff (`--yes` applies it). It rewrites the id in the flow manifest and wherever it is keyed: baseline tuples and pixel baseline names, design choices in `decisions.jsonl`, `learned.jsonl` entries and `rules.json` state matches. It also records the old id on the state as `"formerIds": ["chip-warning+more"]`. Findings are fingerprinted by state, so `formerIds` is what keeps the renamed state's decisions, finding names and baseline findings attached; leave it in place. A flow id must be renamed by hand, together with its manifest file name; a flow with an unsafe id can never have recorded a baseline, so there is no history to move.
 
 Flow states also accept `"viewports": [...]` (narrow the flow's viewports for one state, for a panel that is offscreen by design on mobile) and `"focus": "<selector>"` (capture the state with that element focused, to catch focus rings colliding with neighbors). A web flow can list `"routes": ["/", "/leads"]` to capture plain routes without hand-writing states.
 
@@ -1198,6 +1202,8 @@ A baseline is recorded only from a clean tree. `check` (when it would record the
 
 Git-ignored paths never count either. Untracked files that are not ignored do count, and so does the baseline directory itself: commit a recorded baseline before the next run records again.
 
+When a baseline is refused over a dirty tree, the refusal's `Fix:` line names the dirty paths and suggests them for `ignoreDirty`. Follow it only for files the application does not consume, such as build or tracker configuration.
+
 For repositories with a busy ticket tracker, exclude its changes explicitly:
 
 ```json
@@ -1304,6 +1310,23 @@ Idiom checks the npm registry for a newer release at most once a day and says so
 ```
 
 The `IDIOM_NO_UPDATE_CHECK=1`, `NO_UPDATE_NOTIFIER` and `CI` environment variables turn it off too. See [Update notices](commands.md#update-notices) for exactly what is requested and where the answer is cached.
+
+## Reports to the maintainers
+
+Interactive `idiom init` and `idiom upgrade` ask once whether to send anonymous usage reports to the Idiom maintainers, and store the answer:
+
+```json
+{
+  "report": true,
+  "reportId": "6f1d5c1e-6a9b-4c7e-9d2a-0b1c2d3e4f50"
+}
+```
+
+- `report` — `true` sends reports, `false` never does. Absent means nobody was asked, and nothing is sent. Commit it: one answer covers everyone who uses this checkout.
+- `reportId` — the anonymous project id the reports carry, a random UUID written when reports are turned on. Turning reports off keeps it.
+- `IDIOM_NO_REPORT=1` blocks sending whatever the project file says, and the question is not asked.
+
+`idiom report --show` prints the next report, `idiom report --off` and `--on` change the answer. See [Reports to the maintainers](architecture.md#reports-to-the-maintainers) for exactly what is sent and what never is.
 
 ## Coverage
 

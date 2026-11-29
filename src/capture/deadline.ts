@@ -63,6 +63,19 @@ export class Deadline {
     clearTimeout(this.timer);
     this.arm();
   }
+  /**
+   * Bring the deadline down to `ms` from now; it never moves later. The
+   * flow budget shortens a state's setup allowance once its first control
+   * settles.
+   */
+  limit(ms: number) {
+    if (this.signal.aborted || Number.isNaN(ms)) return;
+    const end = this.now() + Math.max(1, ms);
+    if (end >= this.end) return;
+    this.end = end;
+    clearTimeout(this.timer);
+    this.arm();
+  }
   check() {
     if (this.parent?.aborted) this.onParent();
     if (!this.signal.aborted && this.now() >= this.end) this.expire();

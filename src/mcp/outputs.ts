@@ -63,6 +63,7 @@ import type {
   LearnedCandidate,
   LearnedEntry,
   LearnedPlacement,
+  LearnedSilence,
 } from "../schemas/learned.js";
 import { findingSeveritySchema } from "../schemas/severity.js";
 import type { SetupFacts } from "../setup/facts.js";
@@ -616,7 +617,7 @@ export const mcpOutputSchemas = {
     },
   ),
   idiom_learn: output(
-    "The learned record a person's catch became (or the one it repeats), its matched or proposed flow state, its rule candidate and the absolute paths written",
+    "The learned record a person's catch became (or the one it repeats), its matched or proposed flow state, its rule candidate, why the covering rule stayed silent (when an element and a stored capture are known) and the absolute paths written",
     {
       recorded: flag,
       repeated: flag,
@@ -627,6 +628,7 @@ export const mcpOutputSchemas = {
       placement: record.optional(),
       proposal: text.optional(),
       candidate: record.optional(),
+      silence: record.optional(),
       record: record,
       paths: z.array(text),
       next: text,
@@ -744,6 +746,8 @@ export type LearnToolData = {
   placement?: LearnedPlacement | undefined;
   proposal?: string | undefined;
   candidate?: LearnedCandidate | undefined;
+  /** Why the covering rule stayed silent on the capture, when known. */
+  silence?: LearnedSilence | undefined;
   record: LearnedEntry;
   paths: string[];
   next: string;

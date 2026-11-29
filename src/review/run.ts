@@ -347,6 +347,8 @@ export async function runReview(options: {
   refreshDesign?: boolean | undefined;
   /** Probe run target for this capture only (`--probe-budget`); 0 = no target. */
   probeBudgetMs?: number | undefined;
+  /** `check --changed`'s run budget; see `runCapture`. */
+  runBudget?: import("../capture/run-budget.js").CaptureRunBudget | undefined;
   /** Build gate capture levers; see `runCapture`. */
   probeDisabled?: boolean | undefined;
   probeRegions?:
@@ -475,6 +477,9 @@ export async function runReview(options: {
       port: options.port,
       refreshDesign: options.refreshDesign,
       probeBudgetMs: options.probeBudgetMs,
+      ...(options.runBudget === undefined
+        ? {}
+        : { runBudget: options.runBudget }),
       probeDisabled: options.probeDisabled,
       probeRegions: options.probeRegions,
       reuseServer: options.reuseServer,
@@ -1220,11 +1225,17 @@ function acknowledgementStamper(options: {
     trackerRootsFor(options.projectDirectory),
   );
   const lapses = new Map<string, AcknowledgementLapse>();
-  // Matched by fingerprint, as finalizeFindingSelection assigns lineage ids.
+  // Matched by fingerprint, as finalizeFindingSelection assigns lineage ids;
+  // then by that id, which it assigned through a fingerprint alias (a state
+  // renamed by idiom upgrade).
   const targetFor = (finding: Finding): AcknowledgementTarget => {
-    const lineage = options.catalog.lineages.find((candidate) =>
-      candidate.fingerprints.includes(finding.fingerprint),
-    );
+    const lineage =
+      options.catalog.lineages.find((candidate) =>
+        candidate.fingerprints.includes(finding.fingerprint),
+      ) ??
+      options.catalog.lineages.find((candidate) =>
+        candidate.ids.includes(finding.id),
+      );
     return lineage === undefined
       ? { id: finding.id, ids: [], fingerprints: [finding.fingerprint] }
       : {

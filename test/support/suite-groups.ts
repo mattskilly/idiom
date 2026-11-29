@@ -38,6 +38,7 @@ export const unitFiles = [
   "test/capture-deadline.test.ts",
   "test/capture-process-host.test.ts",
   "test/check-timing.test.ts",
+  "test/run-budget.test.ts",
   "test/console-findings.test.ts",
   "test/checks.test.ts",
   "test/chrome-defaults-unit.test.ts",

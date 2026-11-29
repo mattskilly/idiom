@@ -394,7 +394,8 @@ export function buildReviewCoverage(options: {
     briefs !== undefined && briefs.entries.length > 0 ? briefs : undefined;
   return {
     flow: options.flow.id,
-    ...((record?.deferredTuples?.length ?? 0) > 0
+    ...((record?.deferredTuples?.length ?? 0) > 0 ||
+    (record?.budgetTuples?.length ?? 0) > 0
       ? { verdict: "deferred" as const }
       : {}),
     runDiagnostics: runDiagnosticLines(record, options.tuples),
@@ -615,6 +616,7 @@ function probeCoverageMarkdown(coverage: ReportCoverage): string[] {
   return [
     "### Interaction probe",
     "",
+    ...(lines.line === undefined ? [] : [markdownText(lines.line), ""]),
     markdownText(lines.header),
     "",
     ...lines.states.map((line) => `- ${markdownText(line)}`),
@@ -737,7 +739,7 @@ function probeCoverageHtml(coverage: ReportCoverage): string {
     coverage.probeCoverage,
     coverage.stateLabels,
   );
-  return `<h3>Interaction probe</h3><p>${escapeHtml(lines.header)}</p><ul>${lines.states.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>${lines.warning === undefined ? "" : `<p><strong>Warning:</strong> ${escapeHtml(lines.warning)}</p>`}`;
+  return `<h3>Interaction probe</h3>${lines.line === undefined ? "" : `<p>${escapeHtml(lines.line)}</p>`}<p>${escapeHtml(lines.header)}</p><ul>${lines.states.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>${lines.warning === undefined ? "" : `<p><strong>Warning:</strong> ${escapeHtml(lines.warning)}</p>`}`;
 }
 
 function renderSurfaceGroupMarkdown(
@@ -844,6 +846,11 @@ export function runDiagnosticLines(
         `Host load: ${Number(load.toFixed(2))} on ${host.coreCount} cores (threshold ${host.threshold} per core).`,
       );
   }
+  const unreached = record?.budgetTuples ?? [];
+  if (unreached.length)
+    lines.push(
+      `Budget reached: ${unreached.length} of ${record?.selected.length} tuples not reached: ${[...new Set(unreached.map((tuple) => tuple.state))].join(", ")}.`,
+    );
   for (const retry of record?.retries ?? [])
     lines.push(
       `Retry ${retry.state}/${retry.viewport}/${retry.colorScheme} (${retry.phase}): ${retry.outcome}; doubled ${retry.firstTimeout.kind} deadline ${retry.doubledDeadlineMs} ms.`,

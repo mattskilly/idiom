@@ -39,12 +39,23 @@ export type ConditionOutcome = {
 };
 
 export type ConditionReport = {
-  conditions: Array<{ key: string; cause: string; line: string }>;
+  conditions: Array<{
+    key: string;
+    cause: string;
+    line: string;
+    /** A gate verdict (exit 3), not a setup break (exit 2). */
+    verdict?: "unjudged" | "not-covered" | undefined;
+    /** Recorded for doctor only: no exit change, no ticket. */
+    advisory?: true | undefined;
+  }>;
   outcomes: ConditionOutcome[];
   /** stderr notes: store or filing problems; never change the exit. */
   messages: string[];
   storePath: string;
 };
+
+/** The outcome message of an advisory condition. */
+export const ADVISORY_NOT_FILED = "advisory; recorded for idiom doctor";
 
 export function conditionMarker(key: string): string {
   return `<!-- idiom-condition: ${key} -->`;
@@ -180,11 +191,22 @@ export async function reportConditions(options: {
     key: condition.key,
     cause: condition.cause,
     line: conditionLine(condition),
+    ...(condition.verdict === undefined ? {} : { verdict: condition.verdict }),
+    ...(condition.advisory === true ? { advisory: true as const } : {}),
   }));
+  // Advisory conditions are recorded above for doctor, never filed.
+  for (const condition of observed)
+    if (condition.advisory === true)
+      outcomes.push({
+        key: condition.key,
+        kind: "skipped",
+        message: ADVISORY_NOT_FILED,
+      });
+  const filed = observed.filter((condition) => condition.advisory !== true);
   const withTicket = recorded.resolved.filter(
     (entry) => entry.ticket !== undefined,
   );
-  if (observed.length === 0 && withTicket.length === 0)
+  if (filed.length === 0 && withTicket.length === 0)
     return { conditions, outcomes, messages, storePath };
 
   let tracker: AutobuildTracker | undefined = options.tracker;
@@ -206,7 +228,7 @@ export async function reportConditions(options: {
     }
   }
   if (tracker === undefined || options.file === false) {
-    for (const condition of observed)
+    for (const condition of filed)
       outcomes.push({ key: condition.key, kind: "skipped" });
     return { conditions, outcomes, messages, storePath };
   }
@@ -228,7 +250,7 @@ export async function reportConditions(options: {
   }
   const tickets = new Map<string, string>();
   const listed: { tickets?: TrackerTicket[] } = {};
-  for (const condition of observed) {
+  for (const condition of filed) {
     const entry = recorded.observed.find((item) => item.key === condition.key);
     if (entry === undefined) continue;
     try {

@@ -243,6 +243,24 @@ const TEXT_WORDS =
   /\b(?:labels?|text|copy|titles?|headings?|words?|names?|captions?)\b/;
 const CENTRED = /\b(?:centred|centered|centre|center)\b/;
 const TOOLBAR_PARTS = /\b(?:controls?|buttons?|items?|icons?)\b/;
+const TOOLBAR_WORDS = /\btool ?bars?\b/;
+
+/**
+ * The check that measures centring the words describe: toolbar-layout for
+ * a toolbar's controls (not their labels), else text-centering. Undefined
+ * when the words say nothing about centring ("off-centre" counts).
+ */
+export function centringCheckFor(
+  text: string,
+): "text-centering" | "toolbar-layout" | undefined {
+  const words = text.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!CENTRED.test(words)) return undefined;
+  return TOOLBAR_WORDS.test(words) &&
+    TOOLBAR_PARTS.test(words) &&
+    !TEXT_WORDS.test(words)
+    ? "toolbar-layout"
+    : "text-centering";
+}
 
 /**
  * A scope toolbar-layout can measure: the vocabulary's toolbar, or a surface

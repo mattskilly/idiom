@@ -142,6 +142,10 @@ export const defaultWatchSteps: WatchSteps = {
     // Its findings are still filed, as nightly files beside its conditions.
     // TODO(file-323): report these through reportConditions({ mode: "watch" }).
     const conditions = result.conditions.map(conditionLine).join("; ");
+    // Advisory conditions (low probe reach) never fail the merge.
+    const breaking = result.conditions.some(
+      (condition) => condition.advisory !== true,
+    );
     const status: WatchOutcome["gate"]["status"] =
       notRecorded !== undefined
         ? "failed"
@@ -149,7 +153,7 @@ export const defaultWatchSteps: WatchSteps = {
           ? "deferred"
           : eligible > 0
             ? "findings"
-            : conditions !== ""
+            : breaking
               ? "failed"
               : "clean";
     const reason = [

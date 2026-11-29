@@ -110,6 +110,7 @@ function deterministicFinding(options: {
     flow: tuple.flow,
     state: tuple.state,
     rule: candidate.rule,
+    formerStates: tuple.formerStates,
     selectorHint: candidate.fingerprintHint ?? candidate.selectorHint,
     ...(tuple.colorSchemeAxis
       ? {
@@ -291,6 +292,7 @@ export function buildModelDrafts(options: {
       flow: tuple.flow,
       state: candidate.state,
       rule: candidate.rule,
+      formerStates: tuple.formerStates,
       selectorHint: candidate.selectorHint,
       ...(tuple.colorSchemeAxis
         ? {

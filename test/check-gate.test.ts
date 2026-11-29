@@ -120,10 +120,15 @@ test("a CSS-only change to one component gates only the state that renders it, a
       // machine from scaling estimates past it and skipping base capture.
       "--budget",
       "30m",
+      // No stored capture shows the surface yet: the verdict is not covered.
+      "--deferred",
+      "warn",
     ]);
     expect(response.status, response.err).toBe(0);
     const output = JSON.parse(response.out);
     gateRanForm.parse(output);
+    expect(output.verdict).toBe("not-covered");
+    expect(output.notCoveredFiles).toEqual(["components/Card.module.css"]);
     expect(output.gate.plan.tuples).toHaveLength(1);
     expect(output.gate.skippedWork).toEqual([]);
     expect(output.checks[0].summary.coverage).toMatchObject({
@@ -133,8 +138,14 @@ test("a CSS-only change to one component gates only the state that renders it, a
     expect(output.checks[0].summary.gate.plan).toContain(
       "idiom check --gate: 1 state × 1 viewport",
     );
-    expect(response.errLines[0]).toContain("idiom check --gate: 1 state");
-    expect(response.errLines.at(-1)?.trim()).toMatch(/^Timing: .*slowest: /);
+    expect(response.errLines[0]).toMatch(
+      /^idiom check --gate: not covered: components\/Card\.module\.css/,
+    );
+    expect(response.errLines[1]).toContain("idiom check --gate: 1 state");
+    expect(response.errLines.at(-1)?.trim()).toMatch(
+      /^Warning: idiom check --gate: not covered: .*continuing because --deferred warn was selected\.$/,
+    );
+    expect(response.err).toMatch(/^Timing: .*slowest: /m);
     const audit = await readFile(join(f.directory, "audit.txt"), "utf8");
     expect(audit).toContain("/r1");
     expect(audit).not.toContain("/r0");
@@ -177,12 +188,21 @@ test("a responsive change widens to every viewport; the over-budget plan trims a
       "--fail-on",
       "never",
     ]);
-    // No baseline and no time to capture the base: nothing to compare with.
-    expect(response.status, response.err).toBe(2);
-    expect(response.err).toMatch(
-      /^idiom gate: baseline: site: no baseline reachable from base [0-9a-f]{12} and no base capture — fix: idiom baseline record site on a clean main and commit \.idiom\/baselines$/m,
+    // No baseline and no time to capture the base: nothing to compare with,
+    // and no stored capture shows the surface. A verdict (3), not a break (2).
+    expect(response.status, response.err).toBe(3);
+    expect(response.errLines[0]).toMatch(
+      /^idiom check --gate: not covered: components\/Card\.module\.css .*; also no baseline for site /,
     );
     const output = JSON.parse(response.out);
+    expect(output.verdict).toBe("not-covered");
+    expect(output.unjudgedFlows).toEqual(["site"]);
+    expect(output.conditions).toContainEqual(
+      expect.objectContaining({ key: "baseline:site", verdict: "unjudged" }),
+    );
+    expect(output.conditions).toContainEqual(
+      expect.objectContaining({ key: "coverage", verdict: "not-covered" }),
+    );
     expect(output.gate.budgetMs).toBe(10_000);
     expect(
       output.gate.skippedWork.map((skip: { kind: string }) => skip.kind),
@@ -236,6 +256,8 @@ test("reuse-server captures a running server and never starts one", async () => 
       "--json",
       "--fail-on",
       "never",
+      "--deferred",
+      "warn",
     ]);
     expect(response.status, response.err).toBe(0);
     const output = JSON.parse(response.out);
@@ -243,7 +265,7 @@ test("reuse-server captures a running server and never starts one", async () => 
       mode: "reused",
       verified: false,
     });
-    expect(response.errLines[0]).toContain("server reused (unverified:");
+    expect(response.errLines[1]).toContain("server reused (unverified:");
     expect(output.checks[0].summary.timings.start.status).toBe("reused");
     expect(output.checks[0].summary.timings.build.status).toBe("reused");
     expect(output.gate.timing.phases.serverStart.status).toBe("reused");

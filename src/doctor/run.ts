@@ -87,6 +87,10 @@ export type DoctorCondition = {
   lastSeen: string;
   runs: number;
   ticket?: string | undefined;
+  /** A gate verdict (`unjudged`, `not-covered`) rather than a setup break. */
+  verdict?: string | undefined;
+  /** Recorded for doctor only (low probe reach); never failed a run. */
+  advisory?: boolean | undefined;
 };
 
 export type DoctorDependencies = {
@@ -560,6 +564,8 @@ async function openDoctorConditions(
       lastSeen: entry.lastSeen,
       runs: entry.runs,
       ...(entry.ticket === undefined ? {} : { ticket: entry.ticket }),
+      ...(entry.verdict === undefined ? {} : { verdict: entry.verdict }),
+      ...(entry.advisory === true ? { advisory: true } : {}),
     }));
   } catch {
     return [];

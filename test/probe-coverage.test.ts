@@ -8,6 +8,8 @@ import {
 import {
   computeProbeCoverage,
   probeCoverageLines,
+  probeReachLine,
+  sumProbeReach,
 } from "../src/coverage/probe.js";
 import { capturePredicateIdentity } from "../src/findings/settings.js";
 import {
@@ -468,4 +470,123 @@ test("operational pressure and screenshot deadlines keep legacy identities; an e
       flow,
     ),
   ).not.toBe(legacy);
+});
+
+test("reach counts only time and budget losses; deliberate scoping is out of scope", () => {
+  const coverage = computeProbeCoverage({
+    tuples: [
+      tuple("home", [
+        result("done"),
+        result("reused", { reusedFrom: "menu" } as Partial<ProbeResult>),
+        result("skipped", { skipped: "destructive name" }),
+        result("slow", { status: "timed-out" }),
+        notReached("lost-share", "flow budget share"),
+        notReached("lost-flow", "flow probe time exhausted"),
+        notReached("lost-early", "probe stopped early: boom"),
+        notReached("lost-assigned", "assigned state menu did not complete"),
+        notReached("unchanged", "gate: unchanged since run-1"),
+        notReached("sample", "repeated-row sample"),
+        notReached("max", "checks.probe.maxControls"),
+        notReached("limit", "nested-menu limit"),
+      ]),
+      tuple("menu", [notReached("menu-lost", "run budget reached")]),
+      // Every row deliberately scoped out: not a route at all.
+      tuple("settings", [notReached("s", "gate: unchanged since run-1")]),
+    ],
+  });
+  expect(coverage?.reach).toEqual({
+    reached: 4,
+    candidates: 9,
+    routesProbed: 1,
+    routes: 2,
+  });
+  expect(probeReachLine(coverage?.reach as never).line).toBe(
+    "probe coverage: 44% of candidates reached (1 of 2 routes probed at least once)",
+  );
+});
+
+test("a state that timed out with no evidence is a route never probed", () => {
+  const timedOut = {
+    ...tuple("menu", []),
+    observations: {
+      version: 2,
+      probe: { status: "timed-out", results: [] },
+    },
+  } as unknown as Parameters<typeof computeProbeCoverage>[0]["tuples"][number];
+  const coverage = computeProbeCoverage({
+    tuples: [tuple("home", ten(0)), timedOut],
+  });
+  expect(coverage?.reach).toEqual({
+    reached: 10,
+    candidates: 10,
+    routesProbed: 1,
+    routes: 2,
+  });
+});
+
+test("the coverage line floors its percent and warns below 25%", () => {
+  const line = (reached: number, candidates: number, routesProbed = 1) =>
+    probeReachLine({ reached, candidates, routesProbed, routes: 2 });
+  expect(line(996, 1000).line).toBe(
+    "probe coverage: 99% of candidates reached (1 of 2 routes probed at least once)",
+  );
+  expect(line(29, 100).line).toMatch(/^probe coverage: 29%/);
+  expect(line(25, 100)).toEqual({
+    line: "probe coverage: 25% of candidates reached (1 of 2 routes probed at least once)",
+    warning: false,
+  });
+  expect(line(249, 1000)).toEqual({
+    line: "warning: probe coverage: 24% of candidates reached (1 of 2 routes probed at least once)",
+    warning: true,
+  });
+  expect(line(0, 0, 0).line).toBe(
+    "warning: probe coverage: 0% of candidates reached (0 of 2 routes probed at least once)",
+  );
+  expect(
+    probeReachLine({ reached: 0, candidates: 0, routesProbed: 0, routes: 0 }),
+  ).toEqual({
+    line: "probe coverage: 100% of candidates reached (0 of 0 routes probed at least once)",
+    warning: false,
+  });
+  expect(
+    sumProbeReach([
+      { reached: 1, candidates: 4, routesProbed: 1, routes: 2 },
+      undefined,
+      { reached: 3, candidates: 4, routesProbed: 2, routes: 2 },
+    ]),
+  ).toEqual({ reached: 4, candidates: 8, routesProbed: 3, routes: 4 });
+  expect(sumProbeReach([undefined])).toBeUndefined();
+});
+
+test("the check summary prints the coverage line once, first in the probe block", () => {
+  const coverage = buildReviewCoverage({
+    flow,
+    project,
+    tuples: [tuple("home", ten(0)), tuple("menu", ten(0))],
+    commit: "abc",
+  });
+  const summary = {
+    flow: "editor",
+    reportPath: "/tmp/report.md",
+    findings: [],
+    blocking: 0,
+    coverage,
+  } as unknown as CheckSummary;
+  const lines = renderCheckSummary(summary).trimEnd().split("\n");
+  const reach = lines.filter((line) => line.includes("probe coverage:"));
+  expect(reach).toEqual([
+    "probe coverage: 100% of candidates reached (2 of 2 routes probed at least once)",
+  ]);
+  const at = lines.indexOf(reach[0] as string);
+  expect(lines[at + 1]).toMatch(/^Probe coverage \(/);
+  // Multi-flow runs print one aggregate line instead.
+  expect(
+    renderCheckSummary(summary, { probeCoverageLine: false }),
+  ).not.toContain("probe coverage:");
+  expect(renderCoverageMarkdown(coverage)).toContain(
+    "probe coverage: 100% of candidates reached",
+  );
+  expect(renderCoverageHtml(coverage)).toContain(
+    "<p>probe coverage: 100% of candidates reached",
+  );
 });

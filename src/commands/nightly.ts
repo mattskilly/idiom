@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
+import { type ProbeReach, probeReachLine } from "../coverage/probe.js";
 import { type DigestFlow, digestFlows } from "../digest/build.js";
 import { renderDigest } from "../digest/render.js";
 import { IdiomError, RunFailure, type RunFailureJson } from "../errors.js";
@@ -23,8 +24,11 @@ import {
   conditionLine,
   fromBaseline,
   fromBrokenCoverage,
+  fromProbeCoverage,
   fromRunFailure,
   mergeAppStart,
+  oneLine,
+  probeCleared,
 } from "../unattended/condition.js";
 import { type ConditionOutcome, reportConditions } from "../unattended/file.js";
 import { validateProject } from "../validation.js";
@@ -68,11 +72,18 @@ export type NightlyFlowResult = {
   newFindings: number;
   /** Host busy: some coordinates were not reviewed. */
   deferred?: boolean | undefined;
+  /** In-scope probe reach; absent when nothing was probed. */
+  probeCoverage?: ProbeReach | undefined;
   error?: RunFailureJson | undefined;
 };
 
+/** A requested flow that was not checked, and why. */
+export type NightlyUnchecked = { flow: string; cause: string; detail: string };
+
 export type NightlyResult = {
   flows: NightlyFlowResult[];
+  /** Requested flows that were not checked; any entry makes the CLI exit 2. */
+  unchecked: NightlyUnchecked[];
   sink: NightlySink["kind"];
   severity: NightlySeverity;
   labels: string[];
@@ -84,7 +95,13 @@ export type NightlyResult = {
   outcomes: NightlyOutcome[];
   digest: DigestFlow[];
   /** Setup breaks this run hit: the app, a baseline, a broken expectation. */
-  conditions: Array<{ key: string; cause: string; line: string }>;
+  conditions: Array<{
+    key: string;
+    cause: string;
+    line: string;
+    /** Recorded for doctor only: no exit change, no ticket. */
+    advisory?: true | undefined;
+  }>;
   /** What filing did with each condition. */
   conditionOutcomes: ConditionOutcome[];
   /** stderr notes from recording or filing conditions. */
@@ -131,6 +148,7 @@ export async function nightlyCommand(
   const { severity, labels, outDirectory, sink } = filing;
   const check = options.dependencies?.check ?? checkWithReview;
   const results: NightlyFlowResult[] = [];
+  const unchecked: NightlyUnchecked[] = [];
   const inputs: ClusterInputs[] = [];
   const observed: Condition[] = [];
   const cleared: ClearedScope[] = [];
@@ -170,6 +188,14 @@ export async function nightlyCommand(
           flowFile: flowFile(flow),
         }),
       );
+      // Low probe reach is advisory: recorded for doctor, never an exit.
+      const probe = fromProbeCoverage({
+        mode: "nightly",
+        flow,
+        reach: summary.probeCoverage,
+      });
+      if (probe !== undefined) observed.push(probe);
+      cleared.push(...probeCleared({ flow, reach: summary.probeCoverage }));
       cleared.push(
         ...clearedScopes({
           flow,
@@ -184,12 +210,20 @@ export async function nightlyCommand(
         status: "checked",
         newFindings: summary.findings.length,
         ...(summary.verdict === "deferred" ? { deferred: true } : {}),
+        ...(summary.probeCoverage === undefined
+          ? {}
+          : { probeCoverage: summary.probeCoverage }),
       });
     } catch (error) {
       // One flow that cannot run never stops the others from filing.
       if (!(error instanceof RunFailure)) throw error;
       const condition = fromRunFailure(error, { mode: "nightly", flow });
       if (condition !== undefined) observed.push(condition);
+      unchecked.push({
+        flow,
+        cause: error.cause,
+        detail: oneLine(error.headline),
+      });
       results.push({
         flow,
         status: "failed",
@@ -218,6 +252,7 @@ export async function nightlyCommand(
             key: condition.key,
             cause: condition.cause,
             line: conditionLine(condition),
+            ...(condition.advisory === true ? { advisory: true as const } : {}),
           })),
           outcomes: [],
           messages: [],
@@ -253,6 +288,7 @@ export async function nightlyCommand(
   }
   return {
     flows: results,
+    unchecked,
     sink: sink.sink.kind,
     severity,
     labels,
@@ -413,11 +449,24 @@ export function renderNightly(result: NightlyResult): string {
       ? `autobuild triage (${result.triageState})`
       : `proposals in ${result.outDirectory}`;
   return [
-    ...result.flows.map((flow) =>
-      flow.status === "failed"
-        ? `${flow.flow}: not checked — ${flow.error?.message} (${flow.error?.cause})`
-        : `${flow.flow}: ${flow.newFindings} new finding(s)${flow.deferred ? "; deferred (host busy), incomplete" : ""}`,
-    ),
+    // A flow that was asked for and not checked leads, so the run can never
+    // read as a clean night.
+    ...(result.unchecked.length === 0
+      ? []
+      : [
+          `not checked: ${result.unchecked.map((entry) => `${entry.flow} (${entry.cause}: ${entry.detail})`).join(", ")}`,
+        ]),
+    ...result.flows
+      .filter((flow) => flow.status === "checked")
+      .flatMap((flow) => [
+        `${flow.flow}: ${flow.newFindings} new finding(s)${flow.deferred ? "; deferred (host busy), incomplete" : ""}`,
+        ...(flow.probeCoverage === undefined
+          ? []
+          : [`  ${probeReachLine(flow.probeCoverage).line}`]),
+      ]),
+    ...result.conditions
+      .filter((condition) => condition.advisory === true)
+      .map((condition) => `warning: ${condition.line}`),
     `${result.dryRun ? "Dry run — " : ""}Filing at ${result.severity} and above to ${target}: ${count("created") + count("reopened-as-new") + count("refiled-missing")} filed, ${count("updated")} updated, ${count("unchanged")} unchanged, ${count("in-progress")} in progress, ${count("skipped")} skipped, ${count("conflict")} conflict(s), ${count("error")} error(s)${result.belowSeverity > 0 ? `; ${result.belowSeverity} below ${result.severity}` : ""}`,
     ...result.outcomes.map((outcome) => outcomeLine(outcome, result.dryRun)),
     ...result.conditionOutcomes.map(conditionOutcomeLine),

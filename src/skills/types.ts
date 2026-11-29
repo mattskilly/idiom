@@ -58,4 +58,6 @@ export type UpgradeReport = {
   discoveryConflicts: { path: string; reason: string }[];
   /** Versioned `.idiom/` files `idiom upgrade` checked (upgrade command only). */
   projectFiles?: import("../migrations/run.js").ProjectFilesReport;
+  /** Path-unsafe state ids, and the rename offered for them. */
+  stateIds?: import("../migrations/state-ids.js").StateIdRenameOutcome;
 };

@@ -667,7 +667,7 @@ test("the configuration overview names every top-level project key", () => {
   for (const key of keys) expect(overview, key).toContain(`| \`${key}\` |`);
 });
 
-test("README, architecture and the landing FAQ state there is no telemetry", () => {
+test("README, architecture and the landing FAQ say reports to the maintainers need a yes", () => {
   const architecture = architectureDoc.slice(
     architectureDoc.indexOf("\n## Data and privacy\n"),
   );
@@ -677,7 +677,12 @@ test("README, architecture and the landing FAQ state there is no telemetry", () 
     ["architecture", architecture.slice(0, architecture.indexOf("\n## ", 1))],
     ["landing FAQ", landingPage],
   ] as const) {
-    expect(text.toLowerCase(), name).toContain("no telemetry");
+    // Reports to the maintainers replaced "no telemetry": say what needs a yes.
+    expect(text.toLowerCase(), name).not.toContain("no telemetry");
+    expect(text, name).toContain("say yes");
+    expect(text, name).toContain(
+      "never source, screenshots, URLs or page content",
+    );
     expect(text, name).toContain("--deterministic-only");
   }
   expect(readme).toContain("](docs/architecture.md#data-and-privacy)");

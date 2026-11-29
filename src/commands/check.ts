@@ -33,6 +33,7 @@ import { type CheckTiming, checkTiming } from "../capture/timings.js";
 import type { ProductionBuild } from "../capture/types.js";
 import type { PaintedCoverageReport } from "../checks/painted.js";
 import { projectChecksConfig } from "../checks/project-config.js";
+import { isDeferredFailure } from "../checks/types.js";
 import { briefCoverageLines } from "../coverage/briefs.js";
 import { probeCoverageLines } from "../coverage/probe.js";
 import {
@@ -96,6 +97,8 @@ export type CheckSummary = PaintedCoverageReport & {
   baselineNotRecorded?: BaselineNotRecorded | undefined;
   verdict?: "deferred" | undefined;
   timedOutTuples?: import("../capture/scope.js").Coordinate[] | undefined;
+  /** `check --changed`: tuples its run budget stopped before their state started. */
+  budgetTuples?: import("../capture/scope.js").Coordinate[] | undefined;
   scope?: import("../capture/run-record.js").RunRecord | undefined;
   timings?: import("../capture/timings.js").RunTimings | undefined;
   /** Wall clock and per-phase breakdown; the CLI's last `Timing:` line. */
@@ -103,6 +106,8 @@ export type CheckSummary = PaintedCoverageReport & {
   /** `idiom check --gate`: the plan this flow ran under and what it skipped. */
   gate?: import("../gate/types.js").GateReportSection | undefined;
   coverage?: import("../report/coverage.js").ReportCoverage | undefined;
+  /** In-scope probe reach; absent when nothing was probed. */
+  probeCoverage?: import("../coverage/probe.js").ProbeReach | undefined;
   tickets?: ClusterTicketsResult | undefined;
   build?: ProductionBuild | undefined;
   flow: string;
@@ -199,6 +204,8 @@ export type CheckOptions = {
   refreshDesign?: boolean | undefined;
   /** Probe run target for this run only (`--probe-budget`); 0 = no target. */
   probeBudgetMs?: number | undefined;
+  /** `check --changed`'s run budget; controllers only. */
+  runBudget?: import("../capture/run-budget.js").CaptureRunBudget | undefined;
   /** Reuse a server already answering at `server.readyUrl` (`--reuse-server`). */
   reuseServer?: boolean | undefined;
   /** Build gate levers (`idiom check --gate`); never set by a plain check. */
@@ -407,9 +414,10 @@ export async function checkWithReview(
   );
   const captureFailures = completeness.failures;
   const ordinaryFailure = captureFailures.some(
-    (failure) => !failure.hostDeferred,
+    (failure) => !isDeferredFailure(failure),
   );
   const hostDeferred = (result.scope?.deferredTuples?.length ?? 0) > 0;
+  const budgetTuples = result.scope?.budgetTuples ?? [];
   let baselineNotRecorded: BaselineNotRecorded | undefined;
   if (
     bootstrap !== undefined &&
@@ -619,12 +627,19 @@ export async function checkWithReview(
     summary.verdict = "deferred";
     summary.timedOutTuples = result.scope?.deferredTuples;
   }
+  // States the run budget never reached: review is incomplete, never passing.
+  if (budgetTuples.length) {
+    summary.verdict = "deferred";
+    summary.budgetTuples = budgetTuples;
+  }
   if (captureFailures.length) summary.captureFailures = captureFailures;
   if (brokenCoverage.length) summary.brokenCoverage = brokenCoverage;
   if (baselineNotRecorded) summary.baselineNotRecorded = baselineNotRecorded;
   summary.scope = result.scope;
   summary.timings = result.timings;
   summary.coverage = result.reportCoverage;
+  const reach = result.reportCoverage?.probeCoverage?.reach;
+  if (reach !== undefined) summary.probeCoverage = reach;
   if (result.checkCoverage !== undefined)
     summary.checkCoverage = result.checkCoverage;
   if (emitTickets !== undefined) {
@@ -809,6 +824,11 @@ export function renderCheckSummary(
     ungrouped?: boolean | undefined;
     top?: number | undefined;
     all?: boolean | undefined;
+    /**
+     * Print the one `probe coverage:` line (default). Multi-flow runs turn
+     * it off and print one aggregate line instead.
+     */
+    probeCoverageLine?: boolean | undefined;
   } = {},
 ): string {
   let output = withAcknowledgements(
@@ -859,6 +879,7 @@ export function renderCheckSummary(
     withProbeCoverage(
       withStateCoverage(output, summary.coverage?.stateCoverage),
       summary.coverage,
+      options.probeCoverageLine !== false,
     ),
     summary.coverage,
   );
@@ -925,14 +946,16 @@ function withStateCoverage(
 function withProbeCoverage(
   output: string,
   coverage: CheckSummary["coverage"],
+  reachLine: boolean,
 ): string {
   const probe = coverage?.probeCoverage;
   if (probe === undefined) return output;
-  const { header, states, warning } = probeCoverageLines(
+  const { line, header, states, warning } = probeCoverageLines(
     probe,
     coverage?.stateLabels,
   );
   const block = [
+    ...(reachLine && line !== undefined ? [line] : []),
     header,
     ...states.map((line) => `  ${line}`),
     ...(warning === undefined ? [] : [`Warning: ${warning}`]),

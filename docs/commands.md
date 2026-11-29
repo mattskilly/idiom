@@ -123,6 +123,8 @@ If no agent is usable, or you decline, init prints the same prompt between `----
 - `--agent claude-code|codex` launches that agent without asking (the flag is the consent). If it is not usable, init prints why and the prompt, then exits 1; the scaffold is still written.
 - `--no-agent` leaves out the agent step entirely and prints a one-line hint.
 - `--yes` never launches an agent unless `--agent` is also given; without it, init prints the prompt instead. A non-interactive run (no TTY) behaves the same way.
+
+Last, an interactive init asks once whether to send anonymous usage reports to the Idiom maintainers, and stores the answer as `report` in `.idiom/project.json`. `--yes` and a non-interactive run never ask, and with no answer nothing is sent. See [Reports to the maintainers](architecture.md#reports-to-the-maintainers).
 - `--print-setup-prompt` prints only the prompt and exits, without scaffolding; it works in an uninitialized directory and cannot be combined with other init options.
 - A launched agent runs with `IDIOM_SETUP_AGENT=1`, so an `idiom init` it runs never offers again.
 
@@ -431,15 +433,26 @@ provenance and remains reported for manual resolution. Normal three-way skill
 upgrades follow the move. Collisions/protected entries require manual recovery.
 Declining migration leaves the legacy copy outside automatic skill upgrades.
 
+An interactive upgrade of a project that has never answered asks once whether
+to send anonymous usage reports to the Idiom maintainers, after its other
+output, and stores the answer as `report` in `.idiom/project.json`. `--yes`,
+`--json`, `--dry-run` and a non-interactive run never ask. See
+[Reports to the maintainers](architecture.md#reports-to-the-maintainers).
+
 `--dry-run` reports proposed wiring/moves with no writes, link changes or model
 calls. `--yes` applies every offered change without prompting (the gate and its
-skill, the baseline finalize step and the brief instruction), printing the same
+skill, the baseline finalize step, the brief instruction and any path-unsafe
+state id rename), printing the same
 exact diffs a prompt would show; `--dry-run` wins over `--yes`. `--skip-wiring
 <surface>` takes init's surface ids and leaves `autobuild-gate`,
 `autobuild-baseline`, `agents` or `claude` alone; the other ids are accepted
 and change nothing here. Without `--yes`, `--json` and noninteractive runs never
 prompt or apply config/migration changes, and a human-readable run that left
 wiring unapplied ends with `Apply the offered wiring without a prompt: idiom upgrade --yes`.
+A path-unsafe state id is renamed before the gate is wired, everywhere the
+id is keyed, with the old id kept in the state's `formerIds`
+([flows](configuration.md#flows)); the report's optional `stateIds` carries
+the renames, the files and the diff.
 The report adds optional `autobuild` and `baselineAdvance` with `kind` (a
 skipped surface reads `skipped`) and the `diff` and `migration` previews when
 available; manual outcomes name the reason and complete addition. Existing skill
@@ -582,7 +595,7 @@ idiom doctor booking --port 4100 --json
 
 Electron flows launch the app directly, so every server step is skipped for them. The first line is `idiom doctor <flow>: ok` or `idiom doctor <flow>: <failure>`; each failing or warning step adds a `fix:` line. The fixes cover the known causes: a start command that pins its port without `server.fixedPort`, a missing environment variable (add it to `server.env`), a port already in use, and a readiness URL that never returns `200`. `--json` prints `{ flow, ok, steps: [{ id, status, ms, detail, hint }], failure, surfaces }` (see [Where Idiom runs](#where-idiom-runs)).
 
-After the steps, doctor lists every open [unattended condition](#unattended-runs-never-fail-quietly) that nightly, the gate or the verify step recorded: `Open conditions (N):`, each with its one line, its ticket, and `seen <runs>× since <first>, last <last> by <mode>`, or `No open conditions from unattended runs.` The headline then reads `ok; N open condition(s)`. Conditions are informational here: they never change `ok` or doctor's exit code, and `--json` adds them as `conditions: [{ key, cause, line, mode, firstSeen, lastSeen, runs, ticket? }]` only when any are open.
+After the steps, doctor lists every open [unattended condition](#unattended-runs-never-fail-quietly) that nightly, the gate or the verify step recorded: `Open conditions (N):`, each with its one line, its ticket, and `seen <runs>× since <first>, last <last> by <mode>`, or `No open conditions from unattended runs.` The headline then reads `ok; N open condition(s)`. Conditions are informational here: they never change `ok` or doctor's exit code, and `--json` adds them as `conditions: [{ key, cause, line, mode, firstSeen, lastSeen, runs, ticket?, verdict?, advisory? }]` only when any are open. An [advisory](#unattended-runs-never-fail-quietly) condition (low probe coverage) ends its line with `(advisory)`.
 
 Doctor exits `0` when every step passes or warns, and `2` with the failing step's one-line cause when one fails. It captures nothing and writes nothing to the project. The MCP tool is `idiom_doctor`. [Troubleshooting](troubleshooting.md) covers each failure with its cause and fix.
 
@@ -627,10 +640,16 @@ idiom <mode>: <cause>: <subject>: <what happened> — fix: <how>
 | `app-start` | the server exited, timed out, could not spawn, pinned its port, or found the port in use | `app-start` (one for the project; the ticket lists the flows) | the server failure's own fix, then `idiom doctor <flow>` |
 | `baseline` | no recorded baseline is reachable (`baseline-missing`); the checks configuration changed since it was recorded (`baseline-stale`); nightly's baseline covers none of the checked states (`baseline-uncovered`); the gate has neither a baseline nor a base capture (comparison mode `none`); `idiom verify` cannot resolve the capture it verifies against | `baseline:<flow>` | `idiom baseline record <flow>` or `idiom baseline advance <flow>` on main, committed; for verify, `--against <run directory>` |
 | `expectation` | a captured state's `expect` no longer matches (text, selector or status), even when the baseline already held the mismatch | `expectation:<flow>/<state>` | fix the app, or the state's `steps`/`expect` in its flow file; confirm with `idiom capture <flow> --states <state>` |
+| `coverage` | `check --gate` only: no captured state renders the changed surface (`surface-not-covered`, the gate's `not covered` verdict) | `coverage` (one for the project; a later covered gate clears it) | add a state that shows it, or capture the states without one |
+| `probe` (advisory) | `check --gate` and `nightly` only: the [probe coverage line](#check) is below 25%, or no route was probed (`probe-coverage-low`) | `probe:<flow>` (a later run of the flow at 25% or more clears it) | re-run on an idle host, or raise `checks.probe.flowBudgetMs` (or `--probe-budget <ms>`) |
+
+**Advisory conditions never change the exit.** A `probe` condition usually means a busy host, not a broken app. It is recorded, so `idiom doctor` lists it (suffixed `(advisory)`, with `advisory: true` in `doctor --json`), and nightly prints `warning: <line>` for it. It is never filed as a ticket and never makes a run exit `2`. Only the unattended modes that run `check`, `--gate` and `nightly`, record it. An interactive `idiom check` or `--changed` run below 25% prints the `warning:` line but records no condition. `idiom verify` and watch do not record it yet.
+
+**Gate verdicts are conditions that exit 3, not 2.** In `check --gate`, the `baseline` condition for a flow with no usable comparison (no baseline reachable from the base, or only a stale one, and no base capture) and the `coverage` condition are the gate's [`unjudged` and `not covered` verdicts](#gate-a-build): they are recorded, ticketed and listed by `idiom doctor` (with `verdict: "unjudged"` or `"not-covered"` in `doctor --json`), and their line says `gate verdict …`, but the gate exits `3` instead of `2`. A stale baseline on a flow the gate still judged against a fresh base capture remains an ordinary `baseline` condition (exit 2).
 
 A state whose expectation stopped matching is **broken coverage**: `check` prints `broken coverage: <state> (<coordinates>) — expect no longer matches; not counted as reviewed`, `--json` adds `brokenCoverage: [{ state, viewport, colorScheme, mismatches }]`, and neither `--changed`/`--gate` nor the digest count the state as reviewed. The `missing-state` finding is unchanged, so an interactive `check` behaves as before.
 
-Conditions outrank findings: a gate with a broken state and new findings prints its normal report, then the condition lines, and exits `2`, not `1`. The lines replace the usual `Fix:` line. `--json` output is unchanged except for an additive `conditions: [{ key, cause, line }]` (gate and nightly), and nightly's `conditionOutcomes`.
+Conditions outrank findings: a gate with a broken state and new findings prints its normal report, then the condition lines, and exits `2`, not `1`. The lines replace the usual `Fix:` line. `--json` output is unchanged except for an additive `conditions: [{ key, cause, line }]` (gate and nightly), and nightly's `conditionOutcomes` and `unchecked` (every requested flow that was not checked, whatever the cause).
 
 **One ticket per cause.** With a tracker (below), each distinct key files one triage ticket, titled `Idiom cannot <run|compare|review> <subject>: …`, and later runs update that same ticket's body (last seen, run count) instead of filing again. The body ends with `<!-- idiom-condition: <key> -->`, so the ticket is found again from `ab ticket list --labels <first label>` even when the local record is gone, as in a fresh build worktree. When a run that covers the cause passes (the app started; the flow compared against a usable baseline; the state captured cleanly at every coordinate that broke), the ticket gets one `Cleared: <date> by <mode>` line and stays where it is: Idiom never moves a ticket. A run that skipped the state clears nothing. Filing problems are one extra stderr line each and never change the exit.
 
@@ -649,7 +668,7 @@ Every command that captures uses the same exit codes:
 | `0` | the run completed and the gate passed |
 | `1` | the findings gate failed (`--fail-on`), or another error occurred (usage, I/O) |
 | `2` | the run could not happen: a refused precondition, a server that did not start, or a capture that could not start |
-| `3` | `check` deferred review: the host was busy and selected tuples still timed out after retry (additive at interface version 1) |
+| `3` | `check` deferred review: the host was busy and selected tuples still timed out after retry (additive at interface version 1); or `check --gate` could not judge the change (`unjudged`: no usable baseline and no base capture; `not covered`: no captured state renders the changed surface) |
 | `4` | `check --gate` has unresolved explicit decision questions and no ordinary eligible failure (additive at interface version 1) |
 
 For an executed `check --gate --json`, `decisionNeeded` lists explicit reference
@@ -657,7 +676,9 @@ conflicts and stored ruling questions; `decisionQuestion` is the complete number
 ready-to-answer text with evidence paths, citations and quoted `idiom decide`
 examples. Each checked flow retains the same fields. Ordinary defects still fail.
 Run failures take precedence (2), then default host deferral (3), then ordinary
-eligible findings (1), then unanswered questions (4), then success (0).
+eligible findings (1), then unjudged / not covered (3), then unanswered
+questions (4), then success (0). Questions raised by unjudged or not-covered
+flows stay in `decisionNeeded` but never exit 4.
 `--deferred warn` continues that evaluation. `--fail-on never` disables severity
 and decision gates while retaining truthful question JSON; default deferral still
 returns 3. Plain checks expose questions but keep their existing severity status.
@@ -679,7 +700,7 @@ The first line is one of:
 
 - `config invalid: …` (cause `invalid-config`, or `no-project` when no `.idiom/project.json` is found)
 - `finding-name registry refused: …` (`finding-name-registry`)
-- `baseline refused: tree dirty: <up to 5 paths>[ (+N more)] (commit or stash, or pass --all)` (`tree-dirty`)
+- `baseline refused: tree dirty: <up to 5 paths>[ (+N more)] (commit or stash, or pass --all)` (`tree-dirty`); its `Fix:` line is `commit or stash the listed paths, or, for files the app does not consume, add ["<path>", …] to baselines.ignoreDirty in .idiom/project.json[, or pass --all …]`, suggesting the listed paths (paths with glob characters are left out)
 - `baseline refused: …` for a project outside a Git worktree (`not-a-git-worktree`)
 - `no recorded baseline for "<flow>" reachable from HEAD in <path>` (`baseline-missing`)
 - `server failed to start: exit <code>|signal <name> — <last stderr lines, redacted>` (`server-exited`)
@@ -872,7 +893,21 @@ Each line is a run's completion date, commit (with `(dirty)` for an uncommitted 
 
 Every check ends its stderr with one **Timing** line naming where the run's time went and the slowest phase, for example `Timing: 2m41s — build reused, server start 12s, capture 1m50s (probe 1m02s), checks 9.0s; slowest: probe`. Capture is wall clock from browser launch to the last tuple; the probe is summed lane time and is included in capture. `--json` carries the same breakdown as `timing` (`totalMs`, `phases.{build,serverStart,capture,probe,checks}`, `slowest`). Multi-flow `--changed` and `--gate` runs print one line per flow and a combined line last. The multi-line `Timings:` block above it is unchanged. When a check is slow, read this line before reaching for anything else.
 
-Every check that probed prints **Probe coverage**: per state, how many controls the interaction probe completed, timed out on or never reached, and the most common not-reached reason. A warning follows when more than 10% were not reached. `--probe-budget <ms>` sets the probe's run target for one fresh capture (default `checks.probe.flowBudgetMs`, 400000); `0` means no target. It cannot be combined with `--from` or `--latest`. See [configuration.md](configuration.md#capture-settings).
+Every check that probed prints **Probe coverage**: per state, how many controls the interaction probe completed, timed out on or never reached, and the most common not-reached reason. A warning follows when more than 10% were not reached.
+
+The block starts with one line for the whole run:
+
+```
+probe coverage: N% of candidates reached (R of C routes probed at least once)
+```
+
+It counts only controls in scope. A row left out on purpose is not counted at all: unchanged since the gate's reference run, outside the changed surface, a repeated-row sample, past `checks.probe.maxControls`, past the nested-menu limit, or unavailable. A row lost to time or budget counts as not reached. Those reasons are `flow probe time exhausted`, `run budget reached`, `flow budget share`, `state budget`, `capture.maxMinutes`, `held replay reserve`, `nested-menu budget`, `probe stopped early: …`, `assigned state … did not complete`, `not completed in any state that shows it (tried …)` and `nested items not reached in any state that shows it`. The last two are what a control gets when later rounds also ran out of time. Completed, timed-out and skipped rows count as reached, as do controls reused from another state. A route is a state with at least one in-scope control, or one that timed out before producing any evidence. N is rounded down, so 99.6% reads 99%. Below 25%, or when no route was probed, the line starts with `warning: `. `--changed` and `--gate` print one line over every checked flow instead of one per flow. Reports and MCP show the same line. `--json` adds `probeCoverage: { reached, candidates, routesProbed, routes }`: per flow on a single check's summary, and summed at the top level for `--changed` and `--gate`. It is absent when nothing was probed.
+
+**The probe reaches every route before going deep.** In a flow's first probe round, each state is granted time for at least one control (`checks.probe.controlTimeoutMs`) before the rest of the round's time is split by assigned work. The state's replay and enumeration are covered too: until its first control settles, the state may use any spare wall time except the floors other states still need, and never past the run's target. While the round's time is too short for everything that is queued, a state stops after its first control if another state has not reached one yet. What it leaves is requeued for later rounds and, if those run out, reported as `not reached: flow probe time exhausted`. Time a state gives back goes first to the states that have not reached a control. When the budget is ample, none of this changes what is probed.
+
+**Value order.** Within a state, controls are probed most valuable first. The tiers, in order: controls the change touches (near the gate's changed surface, or rendering differently from the gate's reference run); submit actions; the probe's own check candidates (duplicate names, unexplained glyphs and popups, text buttons), by their check priority; ordinary controls; and repeated rows (flagged repeated, part of a repeated group, or the same role, name and region three or more times). A changed control is always first. Otherwise a repeated row ranks last even when it is a submit action or a check candidate, so a per-row "Book" button repeated down a list waits behind the page's single controls. Ties keep DOM order. Controls a run requested first, its own controls, shared chrome and controls an earlier state left keep their group order, and the tiers apply within each group. Results are still printed in DOM order.
+
+`--probe-budget <ms>` sets the probe's run target for one fresh capture (default `checks.probe.flowBudgetMs`, 400000); `0` means no target. It cannot be combined with `--from` or `--latest`. See [configuration.md](configuration.md#capture-settings).
 
 The full `--all` view starts with **Top issues** (five by default, adjustable with `--top <n>`), ranked by salience × prominence, then worst severity and first-seen order. Salience is a fixed rule/category policy. Prominence uses viewport-clipped area, visibility, primary region/action and bounded logarithmic state/place breadth. Known deterministic rules aggregate across selectors, with explicit adjacent-gap and clipping repair families. Compact output shows one prominent example and the family occurrence count; `--all` exposes every original group's evidence, rule and decision command. See [the ranking model](ranking.md) for the normative salience table, exact formula, fallback grouping, tie rules and worked example.
 
@@ -924,6 +959,7 @@ idiom check --changed                       # every validated flow, affected sta
 idiom check checkout --changed main         # explicit base commit/ref
 idiom check --changed=main --json --fail-on never
 idiom check checkout --changed --states cart,receipt --viewports mobile
+idiom check --changed --budget 30m          # a longer run budget (default checks.gate.budgetMs, 3m)
 ```
 
 Put the flow **before** `--changed`: a word immediately after bare `--changed` is its optional base. Ordinary `check` still requires a flow. Without a base, Idiom uses the merge base of HEAD and the locally available remote default branch (preferring origin), then local main/master when remote metadata is absent. If neither a default branch nor a merge base is available, it uses HEAD and explains the fallback. No fetch occurs. A missing repository, unborn HEAD or invalid explicit base is an error.
@@ -934,9 +970,19 @@ Layouts and their dependencies, global CSS entry points, Tailwind/theme config, 
 
 Text says `checked N of M states`, explains every file mapping and all-state fallback, and lists skipped `flow/state` identities as `not checked`. N counts successfully checked states; selected counts are separate. Changed JSON is a `{ selection, checkedStates, checks }` envelope. `selection.git` contains requested/resolved base and fallback explanation; `selection.files` contains every changed path, mapping kind/reason, routes, import chains where available and affected states. `selected`, `skipped`, `candidates` and `fallbackFiles` disclose the final scope. Each `checks` entry has its flow and `checked` or `not-checked` status; only checked entries have a normal `summary` and run/report fields within it. Skipped states never count as passing.
 
-Changed mode judges findings against the change's **base** (the merge base with the target branch, or the explicit `--changed <base>`) by default: a finding already present at the base is pre-existing, whatever the committed baseline says. It reads the comparison exactly as the gate does (see [Gate a build](#gate-a-build): a stored record that is current at the base, a cached base capture, or a fresh capture of the base), but has no budget, so it captures the base whenever nothing stored covers it. If the base cannot be captured (it has no committed Idiom configuration, its install or server fails) it warns and compares with the nearest recorded baseline behind the base, else reports live findings with a `baseline not applied` explanation. It **never initializes or advances a committed baseline**. Explicit `--since-baseline` and `--baseline-file` keep their HEAD-relative selection and still require a usable record. `--baseline <runId>` suppresses findings already known in that stored run. Only a successfully recaptured tuple can establish a fix; omitted states remain uncovered. `--all` bypasses baseline comparison, and `--fail-on` gates new/open findings across checked flows with its usual severity policy (`never` disables the findings gate).
+Changed mode judges findings against the change's **base** (the merge base with the target branch, or the explicit `--changed <base>`) by default: a finding already present at the base is pre-existing, whatever the committed baseline says. It reads the comparison exactly as the gate does (see [Gate a build](#gate-a-build): a stored record that is current at the base, a cached base capture, or a fresh capture of the base), and captures the base whenever nothing stored covers it and the budget allows (below). If the base cannot be captured (it has no committed Idiom configuration, its install or server fails) it warns and compares with the nearest recorded baseline behind the base, else reports live findings with a `baseline not applied` explanation. It **never initializes or advances a committed baseline**. Explicit `--since-baseline` and `--baseline-file` keep their HEAD-relative selection and still require a usable record. `--baseline <runId>` suppresses findings already known in that stored run. Only a successfully recaptured tuple can establish a fix; omitted states remain uncovered. `--all` bypasses baseline comparison, and `--fail-on` gates new/open findings across checked flows with its usual severity policy (`never` disables the findings gate).
 
 `--changed` requires fresh capture and rejects `--from` and `--latest`. Named-flow `--states` intersects inferred states after validating the IDs; viewport/scheme scopes work normally. With no flow, `--states`, `--baseline <runId>` and `--baseline-file` require a flow name. All selected flow options are checked before the first capture. `--prod`, `--advisory` and `--emit-tickets` work per selected flow with that run's provenance. A batch publishes one hook acknowledgment only when all selected captures succeed; failure, cancellation and edits during checking prevent acknowledgment.
+
+**Budget.** `--changed` runs within a wall-clock budget: `--budget <duration>` (`30m`, `90s`, `2m30s`), else `checks.gate.budgetMs`, default 3 minutes. A bare number is milliseconds, as for `--gate`, so `--changed` refuses anything under one second (`--budget 30` exits 1 with `give a unit, e.g. --budget 30m`) before it starts. The budget only stops new work from starting: once it runs out, no new state, retry or probe round starts, while a state already under way finishes in every viewport and scheme, so a run can end somewhat past its budget. Idiom then writes the report of what it checked and prints, on stderr,
+
+```
+budget reached: checked 2 of 9 states; not reached: checkout/receipt, checkout/refund, …
+```
+
+and exits `3`, the deferral code a busy host uses, so `--deferred warn` continues to the severity gates instead. A state the budget never reached is never passing: its tuples fail with stage `run-budget`, are marked `budgetDeferred` (no `missing-state` finding, so `--fail-on` cannot trip on them), make the summary's `verdict` `deferred`, count toward `N selected captures failed` with a `Budget reached:` line in `baseline.md`, read `Review deferred: budget reached before this state.` in the reports, and block the hook acknowledgment. The first state of a run is always checked, even on a spent budget; a later flow the budget never reached is `not-checked` (`budget reached before this flow started`) with its states listed. The changed states come before the base: a base capture gets at most half the budget, and none starts when less than half is left. Base tuples it could not reach fall back like any failed base capture (`base capture failed for … (budget share reached)`), and a skipped one says `base capture skipped: budget reserved for the changed states`; stored records still apply either way. `--json` adds `budget: { budgetMs, elapsedMs, reached, notReached: [{ flow, state }] }`, plus top-level `verdict: "deferred"` and `budgetTuples` when it ran out; `run.json` records `budget` and `budgetTuples`. `--gate`, `idiom watch` and the MCP tool keep their own behaviour and enforce no run budget.
+
+Capture keeps about one state's screenshot, DOM and axe results in memory at a time: each settled tuple's are parked under the run's staging directory until they are written, so memory stays flat as a flow grows.
 
 ### Gate a build
 
@@ -960,7 +1006,12 @@ idiom check --gate --plan-only --json   # the plan or skip only: no server, brow
   2. otherwise a **cached capture of the base** in the shared base cache (below), reused across builds and worktrees, capturing only the tuples it lacks;
   3. otherwise a **capture of the base**: the same states, viewports, schemes and probe settings as the head, in a detached worktree of the base with its committed configuration and an owned server (as [`--ref`](#capture-a-fixed-commit) does), deterministic checks only, written to the cache. It writes no committed baseline, decision, digest or attribution.
 
-  Base capture is priced like the head (same history, plus 30s for the worktree and dependency install, a default) and runs only when head and base together fit the budget; head coverage is trimmed first and never for the base. When it does not fit, or the capture fails, the gate does not hide it: `warning: base capture skipped (~40s over the 3m budget); comparing with baseline <sha>, N commit(s) behind base <sha> — findings already at the base may be counted as new; run idiom baseline advance <flow>` and it compares with the nearest recorded baseline behind the base. With no baseline reachable either (`no baseline reachable from base <sha>; gating open findings`), the gate has nothing to judge against: it prints its report, then exits `2` with one `baseline` condition line for the flow (see [Unattended runs never fail quietly](#unattended-runs-never-fail-quietly)). A recorded baseline whose checks configuration has changed since is the same `baseline` condition. Records are considered only when they are ancestors of the base: a baseline recorded on a branch that was **squash-merged** is not reachable from the target branch and is ignored, so record on the target branch or use `baseline advance`.
+  Base capture is priced like the head (same history, plus 30s for the worktree and dependency install, a default) and runs only when head and base together fit the budget; head coverage is trimmed first and never for the base. When it does not fit, or the capture fails, the gate does not hide it: `warning: base capture skipped (~40s over the 3m budget); comparing with baseline <sha>, N commit(s) behind base <sha> — findings already at the base may be counted as new; run idiom baseline advance <flow>` and it compares with the nearest recorded baseline behind the base. With no baseline reachable either (`<flow>: no baseline reachable from base <sha>; findings not judged (unjudged)`), or only one recorded under a different checks configuration (stale: the gate never judges against it), the gate has nothing to judge that flow against: its verdict is **unjudged** (below). Records are considered only when they are ancestors of the base: a baseline recorded on a branch that was **squash-merged** is not reachable from the target branch and is ignored, so record on the target branch or use `baseline advance`.
+- **Unjudged and not covered.** The gate fails a build only for what it could attribute to the change. Two verdicts mark what it could not judge; both exit `3`, so `--deferred warn` (the wired Autobuild step) passes them with a warning, and like deferral the default `--deferred fail` returns 3 even with `--fail-on never`:
+  - **unjudged**: a checked flow has no usable comparison (no baseline reachable from the base or only a stale one, and the base capture skipped or failed). That flow's open findings are reported but never gate, nor go to the `--handoff` round. Flows that were judged still gate as usual, so a real regression in one of them still exits `1`. The line is the first stderr line (or, when the base capture fails at run time, the line right after its warning) and the last: `idiom check --gate: unjudged: no baseline for <flow> (no baseline reachable from base <sha> and no base capture); their open findings are not gated — fix: idiom baseline advance <flow>, or wire the autobuild-baseline finalize step (idiom init --wire) so baselines stay current`.
+  - **not covered**: every changed file with an identified surface is a coverage gap and no state shows it (the `warning: coverage gap:` line, including when no candidate state has a capture yet). Nothing is judged, since every finding comes from a state the change does not render: `idiom check --gate: not covered: <files> — no captured state renders the changed surface (<tokens>); nothing was judged — fix: add a state that shows it, or capture the states without one`. When flows also had no usable baseline, the line adds `; also no baseline for <flows> — idiom baseline advance <flow>`. A change whose surface some state does show is judged as usual, and the gap for the other files stays a warning.
+
+  `--json` adds `verdict: "unjudged"|"not-covered"` (it replaces `verdict: "deferred"` when both apply; `timedOutTuples` stays), `verdictReason`, `unjudgedFlows` and, when not covered, `notCoveredFiles`. Each `conditions` entry for a verdict carries `verdict` too. Outside `--gate`, `check` behaves as before.
 - **Keep the base fresh cheaply.** `idiom baseline advance [flow]` captures the target branch's tip (the remote HEAD, else `main` or `master`; `--target <ref>` overrides) in its own worktree, from any checkout, and writes it to the shared base cache, so the next gates are case 1 with no capture. With no flow it advances every flow that needs it: a flow a stored record already covers by the rule above is `current` and captures nothing, a flow whose stored record is newer than the target is `superseded`, and a flow not on the target yet is `absent`. Only tuples the target commit declares are captured. If any capture fails, that flow writes nothing, the previous baseline stays, and the command prints `idiom: baseline advance failed for <flow> at <sha>: <reason>; the previous baseline is unchanged` on stderr and exits 2. Advances are serialised per project; `--wait <duration>` bounds the wait for another one (default `30m`). `--fetch` fetches the target's remote-tracking branch first, for a post-merge or finalize step. Run it after merges: init and upgrade wire it as an Autobuild finalize step, or as a GitHub job with `--advance-baseline` ([wiring](#wire-agents-ci-hooks-and-autobuild)). `--commit-file` also writes the committed `.idiom/baselines/<flow>.json` for a job that commits it on the target branch; `--prod` and `--json` work as for `record`. The cache lives in the Git common directory (`<git-common-dir>/idiom/base-cache/`), is untracked, shared by every worktree of the checkout, keyed by commit, checks configuration and Idiom build, and safe to delete. See [Advancing on every merge](configuration.md#baselines).
 
 Before any server starts, the gate prints its plan and estimate to stderr:
@@ -973,7 +1024,7 @@ The estimate uses the medians of up to five stored runs of the flow (capture per
 
 **Server reuse.** With `--reuse-server` or `server.reuse: true`, a server already answering `server.readyUrl` is captured instead of built and started (`build reused, server start reused` in the timing line). When `server.production.distDir/BUILD_ID` exists, the gate compares it with the build id the ready page serves (Next.js `buildId`) and refuses reuse on a mismatch or when a changed UI file is newer than the build: it then starts a server as usual. Without a build id to compare, reuse is `unverified` and the plan line says so: make sure the server at `readyUrl` is this checkout. Production flows (`--prod`, `"server": "production"`) instead reuse the production build cache keyed on working-tree content (HEAD's tree, the diff and untracked files), so an unchanged dirty tree in a build round does not rebuild.
 
-`--json` adds a top-level `gate` object (`plan`, `skippedWork`, `estimateMs`, `budgetMs`, `server`, `comparisons`, `timing`) to the `--changed` envelope; `gate.comparisons.<flow>` is `{ mode: "baseline"|"base-cache"|"base-capture"|"fallback"|"none", base, baselineCommit?, behindBase?, missingTuples, estimateMs?, baseCaptureMs? }`, and each checked summary's `baseline` adds `source`, `base` and, when a stored baseline was used, `baselineCommit`/`behindBase`; the skip path prints `{"gate":{"skipped":true,"reason":…,"base":…,"line":…,"files":…,"allFlows":[…]}}`. `gate.plan` lists `flows` (every flow with an affected state, before budget trimming) and `allFlows` (every validated flow). `--gate` rejects `--from`, `--latest`, `--all`, `--baseline`, `--since-baseline` and `--baseline-file`; `--states`, `--viewports`, `--schemes`, `--prod`, `--port`, `--probe-budget` (caps the probe allotment) and `--fail-on` work as usual. `--budget` requires `--gate`.
+`--json` adds a top-level `gate` object (`plan`, `skippedWork`, `estimateMs`, `budgetMs`, `server`, `comparisons`, `timing`) to the `--changed` envelope; `gate.comparisons.<flow>` is `{ mode: "baseline"|"base-cache"|"base-capture"|"fallback"|"none", base, baselineCommit?, behindBase?, missingTuples, estimateMs?, baseCaptureMs?, stale? }` (`mode: "none"` is an unjudged flow; `stale: true` when the reachable baseline was refused as stale), and each checked summary's `baseline` adds `source`, `base` and, when a stored baseline was used, `baselineCommit`/`behindBase`; the skip path prints `{"gate":{"skipped":true,"reason":…,"base":…,"line":…,"files":…,"allFlows":[…]}}`. `gate.plan` lists `flows` (every flow with an affected state, before budget trimming) and `allFlows` (every validated flow). `--gate` rejects `--from`, `--latest`, `--all`, `--baseline`, `--since-baseline` and `--baseline-file`; `--states`, `--viewports`, `--schemes`, `--prod`, `--port`, `--probe-budget` (caps the probe allotment) and `--fail-on` work as usual. `--budget` requires `--gate` or `--changed` (where it is enforced; see [Check only changed states](#check-only-changed-states)).
 
 `--plan-only` (with `--gate`) stops after planning. It prints the skip line, or the plan to stdout, and exits 0 without starting a server, a browser or a capture. With `--json` it prints `{"gate":{"planOnly":true,"line":…,"plan":…}}`, or the skip object above. The [GitHub Action](configuration.md#github-action) runs it first so a change with no UI costs no browser install or app setup. `--plan-only` requires `--gate`.
 
@@ -1230,7 +1281,15 @@ In directory mode, a missing proposal is restored at its recorded path from the 
 
 A cluster matching two recorded tickets is reported as a `conflict` and filed nowhere. Without the ledger, as on a fresh CI checkout, identities are recovered from the `idiom:finding` blocks of tickets carrying the first label (`ab ticket list --labels <label>`), or of the proposals already in the directory. The ledger is written after every successful filing, so a failure partway through never refiles what already succeeded. A ticket source that refuses unknown labels reports `ab`'s message as an `error`; create the labels once.
 
-**Exit codes.** `0` when every flow was checked and every filing succeeded (new findings are the output, not a failure); `2` when a flow could not be checked, or on any [unattended condition](#unattended-runs-never-fail-quietly): the app could not start, a baseline is missing, stale or covers nothing checked, or a state's expectation no longer matches. Each condition prints one `idiom nightly: …` line and files or updates one triage ticket (the other flows still run and file); `3` when the host was too busy to finish a flow, unless `--deferred warn` (the completed findings still file); `1` when a filing failed. `--json` prints `flows`, `sink`, `triageState` or `outDirectory`, `outcomes`, the `digest`, `conditions` and `conditionOutcomes`.
+**Exit codes.** `0` when every flow was checked and every filing succeeded (new findings are the output, not a failure); `2` whenever any requested flow was not checked (including a missing baseline, on any run, dry or not), or on any [unattended condition](#unattended-runs-never-fail-quietly): the app could not start, a baseline is missing, stale or covers nothing checked, or a state's expectation no longer matches. Each condition prints one `idiom nightly: …` line and files or updates one triage ticket (the other flows still run and file). An advisory `probe` condition (under 25% probe coverage) prints `warning: <line>` and is recorded for doctor, but is never filed and never exits `2`; `3` when the host was too busy to finish a flow, unless `--deferred warn` (the completed findings still file); `1` when a filing failed. `--json` prints `flows` (each checked flow with its `probeCoverage` when it probed), `unchecked`, `sink`, `triageState` or `outDirectory`, `outcomes`, the `digest`, `conditions` (advisory ones with `advisory: true`) and `conditionOutcomes`. The text output prints each checked flow's `probe coverage:` line under it.
+
+**A flow that was not checked leads.** When any requested flow was not checked, stdout's first line names every one of them and why, before the checked flows' results, the filing summary and the digest:
+
+```
+not checked: a (baseline-missing: no recorded baseline for "a" reachable from HEAD in …), b (<cause>: <detail>)
+```
+
+`--json` lists the same flows as `unchecked: [{ flow, cause, detail }]`, which is `[]` when every requested flow was checked. A missing baseline is also a `baseline:<flow>` condition, so repeated skips stay open in `idiom doctor` with their run count.
 
 **Schedule it.** `idiom init --wire --nightly` adds a nightly job to the GitHub workflow (see [Wire agents, CI, hooks and Autobuild](#wire-agents-ci-hooks-and-autobuild)). On a machine, `--print-schedule cron` prints a crontab line for 03:17 that runs in the project root with your current `PATH`, appending to `.idiom/reports/nightly.log`; `--print-schedule launchd` prints a macOS launch agent and the `launchctl bootstrap` command that loads it. Neither installs anything:
 
@@ -1521,6 +1580,27 @@ Every record also carries:
 
 - `candidate`: the generalised rule (`Every override dot is 8×8px.`, `Say "Sign in", not "Log in".`, or the ruling's wording), its `kind`, and how it could be checked: `deterministic` for sizes, invariants, glossary terms, mirrored pairs and laws, `reference` for a ruling that compares against a design (Figma, a mock, the spec), and `judged` for any other ruling.
 - `placement`: how the state was found. `via` is `state`, `brief`, `screenshot` (with `similarity`, `confidence`, `viewport`, `colorScheme` and `runId`), `words` (with the shared `tokens`), `only-state`, or `proposed` (with the `proposal` path).
+
+### Why Idiom missed it
+
+When a miss names an element on a stored capture (`--selector`, or a subject learn resolves from the capture), learn also says why the check that covers it said nothing. It reruns the deterministic checks on that capture, with today's configuration and decisions, and prints one line before the diff:
+
+```text
+Why Idiom missed it: text-centering caught it — reported as idiom:label-off-centre on .panel-button: The label "Export" in .panel-button sits 2.8px below the vertical centre of its 32px box (tolerance 1.5px).
+```
+
+That line says an existing rule already measures the problem, so the next step is to find what hid it, not to ask for a new check. Learn walks the element through these layers and reports the first that applies:
+
+1. **Not captured:** the run has no capture of the state or viewport, the capture failed, or the selector matches nothing in it.
+2. **Skipped by the check**, naming the condition. A check that did not run on the capture (turned off with `checks.*`, or a capture that predates its scan) says so. For `text-centering`: visually hidden, no fill or border, an excluded tag, inline display, no label, a label that wraps, no label geometry, a label over 40 characters, a box under 12px or over 64px, a box taller than 3.2× its text, or a label owned by an inner box.
+3. **Unpainted:** the painted gate removed it, with the reason (`clipped-by #panel`, `visibility-hidden`, …).
+4. **Within tolerance**, naming the tolerance and where it came from: the default, `checks.centeringTolerance`, or a learned law by name and scope.
+5. **Reported, then removed:** by a rule override in `.idiom/rules.json`, a rule-scope decision (its finding id, date and line in `.idiom/decisions.jsonl`), or the recorded baseline (checks against a baseline report new findings only). Gate filtering is explained only when you pass `--fail-on <severity>`, the level of the gate that let it through; runs do not record it.
+6. **Reported:** the finding's name, meaning Idiom did catch it. When the run's report did not list it, the line says it was deferred past the finding cap.
+
+An observation no deterministic check covers says so (`it is recorded for the model reviewer`). `text-centering` is the only check that explains each element's skip so far; any other covering check that did not report the element says `not reported by <check> (no skip detail available)` rather than guessing, and names any learned law that configures it. Select the control itself (the button, not its label's `<span>`).
+
+The explanation is stored on the learned record as `silence` (`rule`, `reason`, `detail`), so `idiom learn --list` shows it under each open miss and [`idiom_learn`](mcp.md#tools-and-inputs) returns it. `idiom learn "<observation>" ... --json --yes` (experimental) prints the result, including `silence`, as JSON on stdout, with the narrative and diff on stderr.
 
 ### Misses Idiom has not caught yet
 
@@ -1905,6 +1985,16 @@ idiom report --json
 ```
 
 After the `Opened report` line, `report` prints the [trend across runs](#check) of every flow with at least two checked runs, sorted by flow id. `--json` prints `{ runId, reportPath, trend, humanFound? }` instead, where `trend` lists every flow with at least one checked run in the same form as `check --json` (experimental). The report still opens.
+
+### Reports to the maintainers
+
+```sh
+idiom report --show   # print the next report to the Idiom maintainers, exactly as it would be sent
+idiom report --on     # turn reports to the maintainers on for this project
+idiom report --off    # turn them off and clear the local queue
+```
+
+`--show` builds the next report with the same code that sends it, prints it as JSON on stdout, and sends nothing. While reports are off it prints what the project's data would produce, with no runs and the placeholder id `00000000-0000-4000-8000-000000000000`, and says on stderr why nothing is sent. `--on` writes `"report": true` (and a random `reportId` the first time) to `.idiom/project.json`; `--off` writes `"report": false`, keeps the id and deletes queued reports. The three flags are mutually exclusive and take no run id or `--json`. See [Reports to the maintainers](architecture.md#reports-to-the-maintainers).
 
 Discovery and named lookup are limited to direct children of `.idiom/reports/`. HTML reports are offline and read-only: screenshots are data-embedded, evidence links stay local, and there are no finding or ruling controls. Choose **Print or save as PDF** to open the browser's native print dialog. The printed form hides controls but keeps findings, unruled questions, unclipped text evidence, and labeled static before/after pairs; tall full-page images are scaled to the paper box instead of clipped. Continue to record finding decisions through `idiom decide` and design rulings through `idiom ruling`.
 

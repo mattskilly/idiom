@@ -9,6 +9,9 @@
     "api/hosted-*.ts": {
       "maxDuration": 120,
       "includeFiles": "hosted-dist/identity.json"
+    },
+    "api/report.ts": {
+      "maxDuration": 15
     }
   },
   "redirects": [

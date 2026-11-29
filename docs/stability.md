@@ -145,6 +145,7 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `bisect` | `bisect` | experimental |
 | `decide --pending` | `decide` | stable-additive |
 | `decide --list` | `decide` | experimental |
+| `learn` | `learn` | experimental |
 | `learn list` | `learn` | experimental |
 | `learn harvest` | `learn` | experimental |
 | `learn import` | `learn` | experimental |

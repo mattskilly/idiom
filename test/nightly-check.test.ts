@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { baselineRecordCommand } from "../src/commands/baseline.js";
 import { checkWithReview } from "../src/commands/check.js";
-import { nightlyCommand } from "../src/commands/nightly.js";
+import { nightlyCommand, renderNightly } from "../src/commands/nightly.js";
 import { parseFindingBlocks } from "../src/verify/spec.js";
 import {
   baselineProject,
@@ -93,6 +93,18 @@ else if (argv[1] === "create") {
       newFindings: 1,
     }),
   ]);
+  expect(result.unchecked).toEqual([
+    {
+      flow: "booking",
+      cause: "baseline-missing",
+      detail: expect.stringContaining('no recorded baseline for "booking"'),
+    },
+  ]);
+  const rendered = renderNightly(result).split("\n");
+  expect(rendered[0]).toMatch(
+    /^not checked: booking \(baseline-missing: no recorded baseline for "booking" /,
+  );
+  expect(rendered[1]).toBe("studio: 1 new finding(s)");
   expect(result.outcomes).toEqual([
     expect.objectContaining({
       kind: "created",

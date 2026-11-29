@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Editor</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .row { position: relative; display: flex; height: 600px; }
+  #left { width: 300px; background: #f4f4f6; }
+  #canvas { flex: 1; background: #fff; }
+  #handle { position: absolute; top: 0; left: 299px; width: 3px; height: 600px; background: #c9c9d1; }
+  #knob { position: absolute; top: 288px; left: 288px; width: 24px; height: 24px; padding: 0; border: 1px solid #888; background: #fff; }
+</style>
+</head>
+<body>
+<main class="row">
+  <section id="left" aria-label="Layers"></section>
+  <section id="canvas" tabindex="0" aria-label="Canvas"></section>
+  <div id="handle" tabindex="0" style="cursor: col-resize"></div>
+  
+</main>
+</body>
+</html>

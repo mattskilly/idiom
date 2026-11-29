@@ -58,6 +58,29 @@ export const learnedPlacementSchema = z
   .strict();
 export type LearnedPlacement = z.infer<typeof learnedPlacementSchema>;
 
+/** Why the covering rule stayed silent, in the order learn tests them. */
+export const silenceReasons = [
+  "no-covering-check",
+  "not-captured",
+  "skipped",
+  "unpainted",
+  "within-tolerance",
+  "removed",
+  "reported",
+  "no-skip-detail",
+] as const;
+export type SilenceReason = (typeof silenceReasons)[number];
+
+export const learnedSilenceSchema = z
+  .object({
+    /** The covering check id; absent when no check covers the observation. */
+    rule: z.string().min(1).optional(),
+    reason: z.enum(silenceReasons),
+    detail: z.string().min(1),
+  })
+  .strict();
+export type LearnedSilence = z.infer<typeof learnedSilenceSchema>;
+
 /** Where a harvested correction was written (`learn --harvest`). */
 export const harvestSources = [
   "escalation",
@@ -203,6 +226,8 @@ export const learnedEntrySchema = z
     harvest: learnedHarvestSchema.optional(),
     /** The catalog row this record was imported from (`learn --import`). */
     import: learnedImportSchema.optional(),
+    /** Why the covering rule stayed silent on the capture this miss was recorded against. */
+    silence: learnedSilenceSchema.optional(),
   })
   .strict();
 

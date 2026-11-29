@@ -1,5 +1,11 @@
 import { formatDuration } from "../capture/timings.js";
-import type { GateComparisonPlan, GatePlan, GateSkip } from "./types.js";
+import type {
+  GateComparisonPlan,
+  GateCoverageGap,
+  GatePlan,
+  GateSkip,
+  GateVerdict,
+} from "./types.js";
 
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -67,7 +73,9 @@ export function describeComparison(
     case "fallback":
       return `${flow}: judged against baseline ${comparison.baselineCommit?.slice(0, 12)}, ${comparison.behindBase ?? "?"} commit(s) behind base ${base} (base capture skipped)`;
     case "none":
-      return `${flow}: no baseline reachable from base ${base}; gating open findings`;
+      return comparison.stale
+        ? `${flow}: the baseline reachable from base ${base} is stale (checks configuration changed) and there is no base capture; findings not judged (unjudged)`
+        : `${flow}: no baseline reachable from base ${base}; findings not judged (unjudged)`;
   }
 }
 
@@ -114,4 +122,66 @@ export function renderGatePlan(plan: GatePlan): string[] {
       : []),
     ...plan.notes,
   ];
+}
+
+/** A checked flow the gate had no usable comparison for. */
+export type UnjudgedFlow = { flow: string; base: string; stale?: boolean };
+
+const VERDICT_PREFIX = "idiom check --gate: ";
+
+function unjudgedClause(flows: UnjudgedFlow[]): string {
+  const missing = flows.filter((entry) => !entry.stale);
+  const stale = flows.filter((entry) => entry.stale);
+  const bases = [...new Set(missing.map((entry) => entry.base.slice(0, 12)))];
+  return [
+    ...(missing.length
+      ? [
+          `no baseline for ${missing.map((entry) => entry.flow).join(", ")} (no baseline reachable from base ${bases.join(", ")} and no base capture)`,
+        ]
+      : []),
+    ...(stale.length
+      ? [
+          `no usable baseline for ${stale.map((entry) => entry.flow).join(", ")} (stale: checks configuration changed, and no base capture)`,
+        ]
+      : []),
+  ].join("; ");
+}
+
+function advanceFix(flows: UnjudgedFlow[]): string {
+  return `idiom baseline advance ${flows[0]?.flow ?? "<flow>"}${flows.length > 1 ? " (each flow)" : ""}`;
+}
+
+/**
+ * The gate's verdict when it could not judge the change: not covered (no
+ * captured state renders the changed surface) wins over unjudged (a checked
+ * flow has no usable comparison). Undefined when everything was judged.
+ */
+export function gateVerdict(options: {
+  coverageGap?: GateCoverageGap | undefined;
+  unjudged: UnjudgedFlow[];
+}): GateVerdict | undefined {
+  const unjudged = [
+    ...new Map(options.unjudged.map((entry) => [entry.flow, entry])).values(),
+  ];
+  const unjudgedFlows = unjudged.map((entry) => entry.flow);
+  const gap = options.coverageGap;
+  if (gap !== undefined) {
+    const tokens = `${gap.tokens.slice(0, 6).join(" ")}${gap.tokens.length > 6 ? " …" : ""}`;
+    const reason = `${gap.files.join(", ")} — no captured state renders the changed surface${tokens ? ` (${tokens})` : ""}; nothing was judged${unjudged.length ? `; also ${unjudgedClause(unjudged)} — ${advanceFix(unjudged)}` : ""}`;
+    return {
+      kind: "not-covered",
+      reason,
+      line: `${VERDICT_PREFIX}not covered: ${reason} — fix: add a state that shows it, or capture the states without one`,
+      files: [...gap.files],
+      unjudgedFlows,
+    };
+  }
+  if (!unjudged.length) return undefined;
+  const reason = `${unjudgedClause(unjudged)}; their open findings are not gated`;
+  return {
+    kind: "unjudged",
+    reason,
+    line: `${VERDICT_PREFIX}unjudged: ${reason} — fix: ${advanceFix(unjudged)}, or wire the autobuild-baseline finalize step (idiom init --wire) so baselines stay current`,
+    unjudgedFlows,
+  };
 }

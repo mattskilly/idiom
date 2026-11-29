@@ -19,6 +19,8 @@ export type StoredState = {
   declares?: Record<string, string | string[]>;
   /** Extra top-level metadata fields, such as a toggle combination. */
   metadata?: Record<string, unknown>;
+  /** Extra `observePage` options, such as selector marks. */
+  observe?: Parameters<typeof observePage>[4];
 };
 
 /**
@@ -33,16 +35,27 @@ export async function storedRun(
 ): Promise<void> {
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const { state, html, content, declares, metadata } of states) {
+    for (const {
+      state,
+      html,
+      content,
+      declares,
+      metadata,
+      observe,
+    } of states) {
       const tuple = join(project, ".idiom", "reports", runId, state, "desktop");
       await mkdir(tuple, { recursive: true });
       const page = await browser.newPage({
         viewport: { width: 1440, height: 900 },
       });
       await page.setContent(content ?? (await fixture(html)));
-      const observations = await observePage(page, {
-        status: "not-configured",
-      });
+      const observations = await observePage(
+        page,
+        { status: "not-configured" },
+        undefined,
+        [],
+        observe,
+      );
       await Promise.all([
         writeFile(
           join(tuple, "observations.json"),

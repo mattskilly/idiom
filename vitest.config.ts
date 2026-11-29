@@ -40,8 +40,9 @@ export const suiteConfig = {
           include: [...unitFiles],
           exclude: suiteExclude,
           setupFiles: signalGuard,
-          // Unattended runs never file into this repo's real tracker.
-          env: { IDIOM_UNATTENDED_TRACKER: "off" },
+          // Unattended runs never file into this repo's real tracker, and
+          // no test reports to the maintainers unless it injects its own env.
+          env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1" },
           ...timeouts,
         },
       },
@@ -53,8 +54,9 @@ export const suiteConfig = {
           include: suiteInclude,
           exclude: [...suiteExclude, ...unitFiles],
           setupFiles: signalGuard,
-          // Unattended runs never file into this repo's real tracker.
-          env: { IDIOM_UNATTENDED_TRACKER: "off" },
+          // Unattended runs never file into this repo's real tracker, and
+          // no test reports to the maintainers unless it injects its own env.
+          env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1" },
           ...timeouts,
         },
       },

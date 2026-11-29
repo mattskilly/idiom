@@ -49,6 +49,7 @@ export {
   findingSchema,
 } from "./finding.js";
 export { type Flow, flowSchema } from "./flow.js";
+export * from "./maintainer-report.js";
 export {
   type ColorScheme,
   colorSchemeSchema,

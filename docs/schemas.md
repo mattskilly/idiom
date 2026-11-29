@@ -103,7 +103,7 @@ Notes:
   capture so malformed or missing associations cannot understate coverage.
 - Optional `capture.hostPressureThreshold` is a finite positive load/core ratio (default 1.5); either start/end 1-minute load must strictly exceed it. A successful end ready-URL measurement over 10 times the successful start also establishes pressure. Unsupported/failed measurements remain null.
 - Optional `capture.maxFullPageHeight` is a positive integer CSS height (default 16000). Optional state `screenshotTimeoutMs` is a positive integer millisecond allowance (default 30000) for web and Electron screenshots, shared across tiles; a screenshot starts only with at least 10000 ms of it left (or all of it, when smaller) and each later tile of a started tiled screenshot while at least 1000 ms is left; a shot or tile that runs out fails the tuple at stage `screenshot` with `screenshot out of time`. Screenshot geometry optionally records `croppedFromHeight > height`; drift compares the original full-page size.
-- Version-1 `run.json` optionally records `host` (`loadStart`/`loadEnd`: three nonnegative averages or null; positive `coreCount`/`threshold`; positive `readyStartMs`/`readyEndMs` or null; `pressureReasons`: `load` and/or `ready-url-slowdown`), `retryCount`, `retries`, and `deferredTuples`. Retry entries carry a selected coordinate, `phase` (`capture`/`probe`), `firstTimeout` (`kind`: `navigation`/`readiness`, positive `timeoutMs`), `doubledDeadlineMs`, and `outcome` (`passed`/`timed-out`/`failed`). Coordinates are unique, retry counts agree, and deferrals require pressure plus an exhausted capture retry. Tuple failure metadata optionally carries the same typed `timeout` diagnostic. Probe artifacts optionally carry `stateReachTimeout` when replay failed but saved base evidence survived. Old records without these fields remain valid.
+- Version-1 `run.json` optionally records `host` (`loadStart`/`loadEnd`: three nonnegative averages or null; positive `coreCount`/`threshold`; positive `readyStartMs`/`readyEndMs` or null; `pressureReasons`: `load` and/or `ready-url-slowdown`), `retryCount`, `retries`, and `deferredTuples`. Retry entries carry a selected coordinate, `phase` (`capture`/`probe`), `firstTimeout` (`kind`: `navigation`/`readiness`, positive `timeoutMs`), `doubledDeadlineMs`, and `outcome` (`passed`/`timed-out`/`failed`). Coordinates are unique, retry counts agree, and deferrals require pressure plus an exhausted capture retry. Tuple failure metadata optionally carries the same typed `timeout` diagnostic. Probe artifacts optionally carry `stateReachTimeout` when replay failed but saved base evidence survived. Old records without these fields remain valid. `check --changed` runs also record `budget` (`ms`, `reached`) and `budgetTuples`: the selected coordinates its run budget stopped before their state started, whose metadata fails at stage `run-budget`.
 - `capture.*` — determinism pins applied to every browser context. `settleMs` is the post-navigation wait before the screenshot.
 - `colorSchemes` — the ordered, unique capture axis. When absent, it normalizes to `[capture.colorScheme]`; an explicit list must retain that legacy scalar. `capture.colorSchemeAttribute`, when present, must be an HTML-safe attribute name and receives the selected scheme before application scripts execute.
 - `design.tokensFile` — ground truth for the `token-drift` check; optional because not every target has one.
@@ -122,6 +122,7 @@ Notes:
 - `run.json` may also record `finalTuples` (selected coordinates whose evidence is final: written by their last checkpoint, after probing and any design reference; a completed run has all of them), `idiomVersion`, `production`, `toggleIdentity` (a hash of the flow's `toggles`, `toggleRegions` and `toggleCap`) and `captureSettingsIdentity` from the start of the run, `resumedFrom` (on a run composed by `baseline record --resume`: the interrupted run's id, then the partial run's), and `interruption.budget` when `capture.maxMinutes` ended the run (`limit`, the running `step`, its `activity`, and up to five `slowest` steps, each a coordinate with `step` and `ms`). Each `timings.tuples` entry may carry `steps`: milliseconds of `capture`, `probe`, `artifacts` and `secretScan`, summed over the tuple's passes and checkpoints. An interrupted run keeps `combinations.json` and `build.json` at its root as soon as they are known.
 - `baselines.ignoreDirty` — optional repository-root globs for safe dirty-path exclusions; syntax and static build-input validation are described under [Baselines](configuration.md#baselines). No exclusions are added by default. `run.json` and tuple `source` objects optionally carry `ignoredDirtyPaths: string[]` and `changedDuringCapture: boolean`; legacy version-1 records need neither field.
 - `baselines.directory` — optional project-relative or absolute local directory for compact finding baselines; defaults to `.idiom/baselines`. This location is not part of the checks hash.
+- `report` — optional boolean: consent to send anonymous usage reports to the Idiom maintainers. Absent means never asked, and nothing is sent. `reportId` — optional UUID, the anonymous project id those reports carry, written on consent. See [Reports to the maintainers](architecture.md#reports-to-the-maintainers).
 - `model.provider` — `claude-code` is the scaffold default and uses the authenticated local CLI without an API key. `anthropic` is the explicit direct-API path and requires `ANTHROPIC_API_KEY`; it sends no `thinking` setting and caps output at 16,000 tokens, so pick a model whose thinking is off by default. A response cut off at that limit is reported as truncation, not malformed output. `codex` uses the authenticated local Codex CLI. Existing files are not migrated or reinterpreted.
 - `model.fallback` — optional `{provider, model}` used, visibly, only when the primary provider fails; it must name a different provider. Review, sweep and configured page review honor it; `idiom explore` does not, and explore rejects `codex` as its provider.
 - `model.maxFindings` — an integer from 1 through 5 and the material-findings cap across both evaluation layers. There is no overall score field anywhere, by design.
@@ -165,7 +166,8 @@ const WebFlow = z.object({
   budget: z.object({ maxDiffRatio: z.number().min(0).max(1) }).optional(),
   target: z.object({ kind: z.literal("web") }).default({ kind: "web" }),
   states: z.array(z.object({
-    id: z.string(),
+    id: z.string(),                       // letters, numbers, dot, underscore, dash
+    formerIds: z.array(z.string().trim().min(1)).min(1).optional(), // ids before an idiom upgrade rename
     description: z.string(),
     url: z.string().optional(),          // literal path, OR:
     urlFrom: z.object({
@@ -208,7 +210,8 @@ const ElectronFlow = z.object({
     }),
   }),
   states: z.array(z.object({
-    id: z.string(),
+    id: z.string(),                       // letters, numbers, dot, underscore, dash
+    formerIds: z.array(z.string().trim().min(1)).min(1).optional(), // ids before an idiom upgrade rename
     description: z.string(),
     steps: z.array(z.discriminatedUnion("action", [
       z.object({ action: z.literal("click"), selector: z.string() }),

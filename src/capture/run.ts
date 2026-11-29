@@ -104,6 +104,7 @@ import {
   selectViewports,
   snapshotSource,
 } from "./resolve.js";
+import { type CaptureRunBudget, RUN_BUDGET_EXHAUSTED } from "./run-budget.js";
 import { installArtifactTree } from "./run-lifecycle.js";
 import {
   type RunRecord,
@@ -121,6 +122,7 @@ import {
   leftoverServerMessage,
   reapLeftoverServers,
 } from "./server-registry.js";
+import { isSpilled, payloadBytes, type Spilled, TupleSpill } from "./spill.js";
 import { type StateBudgetExpired, StateBudgets } from "./state-budget.js";
 import { mergeTimelines, withTimelineIds } from "./timeline.js";
 import { type ControlTiming, skipped, slowestControls } from "./timings.js";
@@ -135,6 +137,7 @@ import type {
   MetadataUrl,
   ProbeProgress,
   ProductionBuild,
+  RetainedResult,
   TupleFailure,
   TupleResult,
 } from "./types.js";
@@ -542,14 +545,17 @@ export function devServerRecord(
 }
 
 /** Apply one string transform to every derived field of a captured tuple. */
-function mapResult(
-  result: TupleResult,
+function mapResult<R extends RetainedResult>(
+  result: R,
   map: (value: string) => string,
   evidenceMap: StringMap = map,
   axeMap: StringMap = map,
   axeKeyMap?: StringMap,
-  domMap: (value: string) => string = map,
-): TupleResult {
+  textDomMap: (value: string) => string = map,
+): R {
+  // A parked payload holds already sanitized, canonical bytes: pass it through.
+  const domMap = (value: string | Spilled) =>
+    isSpilled(value) ? value : textDomMap(value);
   const records = result.console.map((record) => ({
     ...record,
     text: map(record.text),
@@ -561,7 +567,9 @@ function mapResult(
       : { request: { ...record.request, url: map(record.request.url) } }),
     ...(record.csp === undefined ? {} : { csp: mapCsp(record.csp, map) }),
   }));
-  const axe = mapStrings(result.axe, axeMap, undefined, axeKeyMap);
+  const axe = isSpilled(result.axe)
+    ? result.axe
+    : mapStrings(result.axe, axeMap, undefined, axeKeyMap);
   const observations = mapStrings(
     result.observations,
     evidenceMap,
@@ -602,12 +610,12 @@ function mapResult(
   };
 }
 
-export function sanitizeDerivedResult(
-  result: TupleResult,
+export function sanitizeDerivedResult<R extends RetainedResult>(
+  result: R,
   navigationUrl: string,
   metadataUrl: MetadataUrl,
   aliases: string[] = [],
-): TupleResult {
+): R {
   if (metadataUrl.kind !== "setup-stdout") return result;
   const transform = derivedTextTransform(navigationUrl, metadataUrl, aliases);
   const mode = (field: string | undefined, structural = false): DerivedMode =>
@@ -639,11 +647,11 @@ export function sanitizeDerivedResult(
  * Rewrite the origin a run actually served on back to the configured one, so
  * a per-run port never changes a finding's identity.
  */
-export function canonicalizeOrigin(
-  result: TupleResult,
+export function canonicalizeOrigin<R extends RetainedResult>(
+  result: R,
   actualOrigin: string,
   configuredOrigin: string,
-): TupleResult {
+): R {
   if (actualOrigin === configuredOrigin) return result;
   return mapResult(result, (value) =>
     replaceOrigin(value, actualOrigin, configuredOrigin),
@@ -690,6 +698,27 @@ export type ResumeCapture = {
   }>;
 };
 
+/** A state the run's budget stopped before it started: never reached. */
+function runBudgetFailure(at: string, budgetMs: number): TupleFailure {
+  return {
+    ok: false,
+    stage: "run-budget",
+    message: `not reached: the run's ${formatBudget(budgetMs)} budget ran out before this state started`,
+    console: [],
+    mismatches: [],
+    startedAt: at,
+    endedAt: at,
+  };
+}
+
+function formatBudget(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest === 0 ? `${minutes}m` : `${minutes}m${rest}s`;
+}
+
 /** A state that ran out of capture.stateMaxMinutes: one failure for its tuples. */
 function stateBudgetFailure(
   expired: StateBudgetExpired,
@@ -726,6 +755,11 @@ type CaptureOptions = {
   probeBudgetMs?: number | undefined;
   /** The build gate trimmed the probe away: no tuple is probed this run. */
   probeDisabled?: boolean | undefined;
+  /**
+   * `check --changed`'s run budget: once it runs out no new state starts;
+   * the states it never reached fail with stage `run-budget`.
+   */
+  runBudget?: CaptureRunBudget | undefined;
   /** The build gate's changed region, keyed `state\0viewport\0scheme`. */
   probeRegions?: ReadonlyMap<string, ProbeRegion> | undefined;
   /**
@@ -1029,6 +1063,8 @@ async function captureOwned(
   let completed: CaptureRunResult | undefined;
   let failure: unknown;
   let stateBudgets = new StateBudgets(undefined);
+  /** Settled tuples' heavy payloads, parked under staging until publication. */
+  const spill = new TupleSpill(resolve(workspace.stagingDirectory, ".spill"));
   /** The run's signal, plus the state's own budget when one is set. */
   const stateSignal = (state: string) =>
     stateBudgets.enabled
@@ -1076,6 +1112,41 @@ async function captureOwned(
     ): T => {
       const steps = tupleSteps.get(captureTupleKey(timing));
       return steps === undefined ? timing : { ...timing, steps: { ...steps } };
+    };
+    /**
+     * Park a settled tuple's screenshot, DOM and axe results on disk; the
+     * retained artifact (when the settled one is a sanitized copy) gets the
+     * same handles. Removed before the secret scan, never published.
+     */
+    const parkSettled = async (
+      tuple: ArtifactTuple,
+      retained: ArtifactTuple = tuple,
+    ) => {
+      const result = tuple.result;
+      if (result === undefined) return;
+      // Park a copy: the browser's own result object is never rewritten.
+      const parked = { ...result } as RetainedResult;
+      await spill.park(
+        captureTupleKey({
+          state: tuple.state.id,
+          viewport: tuple.viewport.name,
+          colorScheme: tuple.colorScheme ?? project.capture.colorScheme,
+        }),
+        parked,
+      );
+      const handles = {
+        ...(isSpilled(parked.screenshot)
+          ? { screenshot: parked.screenshot }
+          : {}),
+        ...(isSpilled(parked.dom) ? { dom: parked.dom } : {}),
+        ...(isSpilled(parked.axe) ? { axe: parked.axe } : {}),
+      };
+      tuple.result = parked;
+      if (retained !== tuple && retained.result !== undefined)
+        retained.result =
+          retained.result === result
+            ? parked
+            : ({ ...retained.result, ...handles } as RetainedResult);
     };
     const checkpoint = async (
       tuple: ArtifactTuple,
@@ -1179,6 +1250,8 @@ async function captureOwned(
     assertNotInterrupted();
     effectiveEnvironments.push(...setup.effectiveEnvironments);
     const tuples: ArtifactTuple[] = [];
+    /** Tuples the run budget stopped before their state started. */
+    const unreached = new Map<string, Coordinate>();
     let combinations: CombinationSummary | undefined;
     let browserVersion = "unavailable";
     if (isWebFlow(options.flow)) {
@@ -1480,6 +1553,18 @@ async function captureOwned(
       let probeBudgets = new Map<string, ProbeBudgetLease>();
       /** Tuples whose probe already ran once; later rounds accumulate. */
       const probedOnce = new Set<number>();
+      /** States whose capture has started: the run budget lets them finish. */
+      const startedStates = new Set<string>();
+      /**
+       * The run budget stops a state that has not started once it runs out;
+       * the head capture's first state is exempt, so it checks at least one.
+       */
+      const runBudgetStops = (state: string) => {
+        const run = options.runBudget;
+        if (run === undefined || startedStates.has(state)) return false;
+        if (run.exemptFirstState && startedStates.size === 0) return false;
+        return run.budget.expired();
+      };
       /** A tuple failed for its state's time budget, by index. */
       const budgetFailed = (index: number) => {
         const selected = selectedTuples[index];
@@ -1532,7 +1617,9 @@ async function captureOwned(
                 );
           const reuseScreenshot =
             representative?.result?.ok === true
-              ? representative.result.screenshot
+              ? Buffer.from(
+                  await payloadBytes(representative.result.screenshot),
+                )
               : undefined;
           // The collapsed tuple decides drift against its own observations.
           const reuseScreenshotGeometry =
@@ -1852,13 +1939,19 @@ async function captureOwned(
                 `${artifact.layoutRepresentative}\0${selected.viewport.name}\0${selected.colorScheme}`,
               )
             : undefined;
+          // The settled screenshot, DOM and axe results never change after
+          // this pass: park the sanitized copies on disk and keep handles, so
+          // the run holds about one state's payload at a time, not every one.
+          await parkSettled(sanitized, artifact);
           // Representatives already have their own sanitized checkpoint; lend
           // only their image so collapsed metadata can reference it.
           await checkpoint(
             sanitized,
             settled.timing,
             representative?.result?.ok && sanitized.result?.ok
-              ? representative.result.screenshot
+              ? Buffer.from(
+                  await payloadBytes(representative.result.screenshot),
+                )
               : undefined,
           );
         }
@@ -1868,12 +1961,13 @@ async function captureOwned(
       const recordBudgetFailure = async (
         selected: (typeof selectedTuples)[number],
         index: number,
-        expired: StateBudgetExpired,
+        expired: StateBudgetExpired | "run-budget",
       ) => {
         const prior = laneResults[index];
+        const stage = expired === "run-budget" ? "run-budget" : "state-budget";
         if (
           prior?.artifact.result?.ok === false &&
-          prior.artifact.result.stage === "state-budget"
+          prior.artifact.result.stage === stage
         )
           return;
         terminalProbe.add(index);
@@ -1896,8 +1990,19 @@ async function captureOwned(
                       },
               }
             : {}),
-          result: stateBudgetFailure(expired, now().toISOString()),
+          result:
+            expired === "run-budget"
+              ? runBudgetFailure(
+                  now().toISOString(),
+                  options.runBudget?.budget.ms ?? 0,
+                )
+              : stateBudgetFailure(expired, now().toISOString()),
         };
+        if (expired === "run-budget")
+          unreached.set(
+            captureTupleKey(coordinate(selected)),
+            coordinate(selected),
+          );
         await prior?.artifact.result?.filmstrips?.dispose();
         const timing = prior?.timing ?? {
           ...coordinate(selected),
@@ -1930,6 +2035,11 @@ async function captureOwned(
         retry = false,
       ) => {
         const state = selected.state.id;
+        if (phase === "capture" && !retry && runBudgetStops(state)) {
+          await recordBudgetFailure(selected, index, "run-budget");
+          return;
+        }
+        startedStates.add(state);
         const before = stateBudgets.expired(state);
         if (before !== undefined) {
           await recordBudgetFailure(selected, index, before);
@@ -1958,6 +2068,8 @@ async function captureOwned(
         work: (selected, index) => captureTuple(selected, index),
       });
       const retryBarrier = async (phase: "capture" | "probe") => {
+        // A spent run budget starts no retry; the tuple keeps its timeout.
+        if (options.runBudget?.budget.expired()) return;
         const candidates = new Set(
           [...rawTimeouts.keys()].filter((index) => {
             const selected = selectedTuples[index];
@@ -2125,13 +2237,22 @@ async function captureOwned(
         // round never less than one state budget per lane. With no target
         // (0), the deadline is the capture lifetime's end instead: finite
         // (maxMinutes is finite) and clamped, so no Deadline sees Infinity.
-        const flowDeadline = unbounded
-          ? clock() +
-            Math.min(
-              2_147_483_647,
-              Math.max(0, owner.deadline.remaining() - PROBE_WALL_RESERVE_MS),
-            )
-          : runStarted + wallTarget - PROBE_WALL_RESERVE_MS;
+        const flowDeadline = Math.min(
+          unbounded
+            ? clock() +
+                Math.min(
+                  2_147_483_647,
+                  Math.max(
+                    0,
+                    owner.deadline.remaining() - PROBE_WALL_RESERVE_MS,
+                  ),
+                )
+            : runStarted + wallTarget - PROBE_WALL_RESERVE_MS,
+          // `check --changed`'s run budget ends the probe rounds too.
+          options.runBudget?.budget.deadlineAt ?? Number.POSITIVE_INFINITY,
+        );
+        const runBudgetSpent = () =>
+          options.runBudget?.budget.expired() === true;
         const roundBudget = (
           round: number,
           work: Array<{ id: string; count: number }>,
@@ -2166,6 +2287,8 @@ async function captureOwned(
           };
         };
         for (let round = 1; ; round += 1) {
+          // A spent run budget starts no probe round.
+          if (runBudgetSpent()) break;
           const work = selectedTuples.flatMap((selected, index) => {
             if (
               !probeKeys.has(tupleId(selected)) ||
@@ -2191,6 +2314,7 @@ async function captureOwned(
                     count:
                       probeLedger.assignedWeight(partition, selected.state.id) +
                       replays,
+                    controls: count,
                   },
                 ]
               : [];
@@ -2200,10 +2324,15 @@ async function captureOwned(
           const { totalMs, ...grant } = roundBudget(round, work, lanes);
           // A follow-up round needs room for at least one control per lane.
           if (round > 1 && totalMs < PROBE_MIN_ROUND_MS * lanes) break;
+          // Round 1 gives every state time for one control before any
+          // takes a second; later rounds only requeue leftovers.
           const budgets = createFlowProbeBudget(
             totalMs,
             grant.work,
             grant.limit,
+            round === 1 && !unbounded
+              ? { floorMs: project.checks.probe.controlTimeoutMs, lanes }
+              : {},
           );
           probeBudgets = budgets;
           const ids = new Set(work.map((item) => item.id));
@@ -2249,9 +2378,12 @@ async function captureOwned(
           }
           if (requeued === 0) break;
         }
+        const exhausted = runBudgetSpent()
+          ? RUN_BUDGET_EXHAUSTED
+          : FLOW_PROBE_EXHAUSTED;
         for (const partition of runnable.keys()) {
-          probeLedger.exhaust(partition, FLOW_PROBE_EXHAUSTED);
-          replayLedger?.exhaust(partition, FLOW_PROBE_EXHAUSTED);
+          probeLedger.exhaust(partition, exhausted);
+          replayLedger?.exhaust(partition, exhausted);
         }
         fillAll();
         // A holder that got neither its own replay nor a copy says why.
@@ -2452,7 +2584,7 @@ async function captureOwned(
           },
           probe: { status: "unsupported", ms: 0 },
         });
-        tuples.push({
+        const settled: ArtifactTuple = {
           flow: options.flow,
           state:
             selected.state as import("../schemas/flow.js").ElectronFlowState,
@@ -2461,14 +2593,21 @@ async function captureOwned(
           colorSchemeAxis: selected.colorSchemeAxis,
           result: captured.result,
           runtimeVersion: captured.version,
-        });
-        await checkpoint(
-          tuples[tuples.length - 1]!,
-          timings.tuples[timings.tuples.length - 1],
-        );
+        };
+        tuples.push(settled);
+        await parkSettled(settled);
+        await checkpoint(settled, timings.tuples[timings.tuples.length - 1]);
         assertNotInterrupted();
       }
     }
+    const notReached = (tuple: ArtifactTuple) =>
+      unreached.has(
+        captureTupleKey({
+          state: tuple.state.id,
+          viewport: tuple.viewport.name,
+          colorScheme: tuple.colorScheme ?? project.capture.colorScheme,
+        }),
+      );
     // A tuple's evidence is final here unless a design reference follows.
     for (const tuple of tuples)
       await checkpoint(
@@ -2480,7 +2619,7 @@ async function captureOwned(
             entry.colorScheme === tuple.colorScheme,
         ),
         undefined,
-        tuple.state.design === undefined,
+        tuple.state.design === undefined || notReached(tuple),
       );
 
     if (captureStarted !== undefined)
@@ -2494,7 +2633,8 @@ async function captureOwned(
       deps: options.dependencies?.figma,
     });
     for (const tuple of tuples) {
-      if (tuple.state.design === undefined) continue;
+      // A state the run budget never reached has no app evidence to compare.
+      if (tuple.state.design === undefined || notReached(tuple)) continue;
       owner.check();
       const designTiming = () =>
         timings.tuples.find(
@@ -2672,6 +2812,21 @@ async function captureOwned(
       retryCount: retries.length,
       retries,
       deferredTuples,
+      ...(options.runBudget === undefined
+        ? {}
+        : {
+            budget: {
+              ms: options.runBudget.budget.ms,
+              reached: unreached.size > 0,
+            },
+            ...(unreached.size > 0
+              ? {
+                  budgetTuples: selectedTuples
+                    .map(coordinate)
+                    .filter((where) => unreached.has(captureTupleKey(where))),
+                }
+              : {}),
+          }),
       captureSettingsIdentity: capturePredicateIdentity(
         options.project,
         options.flow,
@@ -2732,6 +2887,8 @@ async function captureOwned(
         resolve(workspace.stagingDirectory, "server.log"),
         serverLog,
       );
+    // Every writer has copied its parked payload; nothing reads them again.
+    await spill.dispose();
     owner.stage("secret scan");
     await scanner.scan(workspace.stagingDirectory, effectiveEnvironments);
     assertNotInterrupted();
@@ -2755,6 +2912,7 @@ async function captureOwned(
     failure = asCaptureError(error);
   } finally {
     stateBudgets.dispose();
+    await spill.dispose().catch(() => undefined);
     try {
       await closeActive();
     } catch (error) {

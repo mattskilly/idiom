@@ -109,13 +109,32 @@ export const runFailureJsonContract = z.looseObject({
   failure: runFailureContract,
 });
 
+/** In-scope probe reach: the `probe coverage:` line's numbers. */
+const probeReachContract = z.looseObject({
+  reached: z.number().nonnegative(),
+  candidates: z.number().nonnegative(),
+  routesProbed: z.number().nonnegative(),
+  routes: z.number().nonnegative(),
+});
+
 /** A full run's check summary: `idiom check --json` without interfaceVersion. */
 export const checkSummaryContract = z.looseObject({
   flow: z.string(),
   runDirectory: z.string(),
   reportPath: z.string(),
   verdict: z.literal("deferred").optional(),
+  /** Absent when nothing was probed. */
+  probeCoverage: probeReachContract.optional(),
   timedOutTuples: z
+    .array(
+      z.object({
+        state: z.string(),
+        viewport: z.string(),
+        colorScheme: z.enum(["light", "dark"]),
+      }),
+    )
+    .optional(),
+  budgetTuples: z
     .array(
       z.object({
         state: z.string(),
@@ -135,6 +154,7 @@ export const checkSummaryContract = z.looseObject({
         stage: z.string(),
         message: z.string(),
         hostDeferred: z.boolean().optional(),
+        budgetDeferred: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -209,20 +229,27 @@ export const checkJsonContract = z.looseObject({
 
 const colorSchemeContract = z.enum(["light", "dark"]);
 
-/** Every flow's timed-out tuples, when any checked flow deferred. */
+const flowTupleContract = z.looseObject({
+  flow: z.string(),
+  state: z.string(),
+  viewport: z.string(),
+  colorScheme: colorSchemeContract,
+});
+
+/** Every flow's timed-out and budget-unreached tuples, when any checked flow deferred. */
 const deferralContract = {
   verdict: z.literal("deferred").optional(),
-  timedOutTuples: z
-    .array(
-      z.looseObject({
-        flow: z.string(),
-        state: z.string(),
-        viewport: z.string(),
-        colorScheme: colorSchemeContract,
-      }),
-    )
-    .optional(),
+  timedOutTuples: z.array(flowTupleContract).optional(),
+  budgetTuples: z.array(flowTupleContract).optional(),
 };
+
+/** `check --changed`'s enforced run budget (`--budget`, default checks.gate.budgetMs). */
+const changedBudgetContract = z.looseObject({
+  budgetMs: z.number().nonnegative(),
+  elapsedMs: z.number().nonnegative(),
+  reached: z.boolean(),
+  notReached: z.array(z.looseObject({ flow: z.string(), state: z.string() })),
+});
 
 /** One affected flow: why it was not checked, or its check summary. */
 const changedEntryContract = z.union([
@@ -242,6 +269,8 @@ const changedChecksContract = {
   selection: changedSelectionContract,
   checkedStates: z.number(),
   checks: z.array(changedEntryContract),
+  /** Probe reach summed over checked flows; absent when none probed. */
+  probeCoverage: probeReachContract.optional(),
 };
 
 /** `idiom check --changed --json`. */
@@ -249,6 +278,7 @@ export const checkChangedJsonContract = z.looseObject({
   interfaceVersion: z.literal(INTERFACE_VERSION),
   ...deferralContract,
   ...changedChecksContract,
+  budget: changedBudgetContract.optional(),
 });
 
 /**
@@ -347,6 +377,11 @@ export const checkGateJsonContract = z.union([
     decisionQuestion: z.string(),
     handoff: gateHandoffContract.optional(),
     ...deferralContract,
+    /** Deferred, or what the gate could not judge (exit 3). */
+    verdict: z.enum(["deferred", "unjudged", "not-covered"]).optional(),
+    verdictReason: z.string().optional(),
+    unjudgedFlows: z.array(z.string()).optional(),
+    notCoveredFiles: z.array(z.string()).optional(),
     ...changedChecksContract,
   }),
 ]);
@@ -511,6 +546,12 @@ export const jsonOutputs: JsonOutput[] = [
     id: "coverage --states",
     command: "coverage",
     description: "observed states per flow",
+    status: "experimental",
+  },
+  {
+    id: "learn",
+    command: "learn",
+    description: "a recorded miss and why Idiom missed it (--json --yes)",
     status: "experimental",
   },
   {

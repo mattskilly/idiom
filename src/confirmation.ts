@@ -42,7 +42,15 @@ export type InitConfirmationRequest =
       prompt: string;
       path: string;
     }
-  | { kind: "offer-agent-setup"; prompt: string; path: string };
+  | { kind: "offer-agent-setup"; prompt: string; path: string }
+  | { kind: "offer-report-consent"; prompt: string; path: string }
+  | { kind: "offer-state-id-rename"; prompt: string; path: string }
+  | {
+      kind: "apply-state-id-rename";
+      prompt: string;
+      path: string;
+      diff: string;
+    };
 
 export type Confirmation = (
   request: InitConfirmationRequest,

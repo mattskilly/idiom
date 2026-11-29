@@ -1337,6 +1337,10 @@ const projectInputSchema = z
       .optional(),
     /** false turns off the once-a-day check for a newer Idiom release. */
     updateCheck: z.boolean().optional(),
+    /** Consent to send anonymous usage reports to the Idiom maintainers. Absent = never asked, nothing sent. */
+    report: z.boolean().optional(),
+    /** Anonymous project id for those reports; a random UUID written on consent. */
+    reportId: z.uuid().optional(),
     /** How `check` names the ticket a new finding's likely commit refers to. */
     attribution: z
       .object({

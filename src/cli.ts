@@ -64,11 +64,13 @@ import {
 import { captureCommand } from "./commands/capture.js";
 import { checkCommand, renderCheckSummary } from "./commands/check.js";
 import {
+  type ChangedCheckResult,
   checkChanged,
   renderChangedSelection,
 } from "./commands/check-changed.js";
 import { checkGate } from "./commands/check-gate.js";
 import {
+  aggregateProbeCoverage,
   changedCheckJson,
   gatePlanOnlyJson,
   gateRunJson,
@@ -97,6 +99,7 @@ import {
 } from "./commands/explore.js";
 import { exploreResolveCommand } from "./commands/explore-resolve.js";
 import { fixCommand } from "./commands/fix.js";
+import { gatedEntries, gateExit } from "./commands/gate-exit.js";
 import {
   type Confirmation,
   defaultConfirmation,
@@ -154,6 +157,7 @@ import {
 } from "./commands/upgrade.js";
 import { validateCommand } from "./commands/validate.js";
 import { verifyCommand } from "./commands/verify.js";
+import { probeReachLine } from "./coverage/probe.js";
 import { renderStateCoverage } from "./coverage/states.js";
 import type { CritiqueProcessRunner } from "./critique/process.js";
 import { digestFlows } from "./digest/build.js";
@@ -168,7 +172,6 @@ import {
   UnattendedFailure,
 } from "./errors.js";
 import { severityGateEligible } from "./findings/gate.js";
-import { blockingFindings } from "./fix/handoff/blocking.js";
 import { writeHandoffRound } from "./fix/handoff/write.js";
 import { renderFixSummary } from "./fix/report.js";
 import type { FixDependencies } from "./fix/run.js";
@@ -177,6 +180,17 @@ import { renderGatePlan } from "./gate/render.js";
 import { applyHelp } from "./help.js";
 import { EXIT_CODES, jsonPayload } from "./interface/version.js";
 import { humanFoundLine, summarizeMisses } from "./learn/misses.js";
+import { commandFacts } from "./maintainer-report/collect.js";
+import { setReportConsent, showReport } from "./maintainer-report/command.js";
+import {
+  consentLine,
+  offerReportConsent,
+} from "./maintainer-report/consent.js";
+import {
+  createReportSession,
+  type MaintainerReportDependencies,
+  type ReportSession,
+} from "./maintainer-report/session.js";
 import { nightlySchedule } from "./nightly/schedule.js";
 import { findProjectDirectory, resolveProjectArgument } from "./project.js";
 import {
@@ -206,6 +220,7 @@ import type { UpgradeDependencies } from "./skills/upgrade.js";
 import type { SystemRunDependencies } from "./system/run.js";
 import { renderClusterTicketsResult } from "./tickets/emit.js";
 import {
+  breakingConditions,
   type ClearedScope,
   type Condition,
   ConditionsRaised,
@@ -278,6 +293,8 @@ export type ProgramDependencies = {
   /** Test seam for upgrade's CLI step: install detection, registry, runners. */
   selfUpdate?: SelfUpdateDependencies;
   updateCheck?: UpdateCheckDependencies;
+  /** Test seam for reports to the maintainers: fetch, environment, clock, queue. */
+  maintainerReport?: MaintainerReportDependencies;
   /** Test seam for init wiring: selection, PATH/Git lookups, write hook. */
   wiring?: WiringDependencies;
   /** Test seam for agent-led setup after init: probe runner, launcher, environment. */
@@ -466,6 +483,7 @@ function parseMaxFindings(value: string | undefined): number | undefined {
 export function createProgram(
   dependencies: ProgramDependencies = {},
   notices: UpdateNotices = createUpdateNotices(dependencies),
+  reports?: ReportSession,
 ): Command {
   const writeOut = lineWriter(
     dependencies.stdout ?? ((message) => process.stdout.write(message)),
@@ -518,7 +536,42 @@ export function createProgram(
     .addOption(new Option("--project <dir>", "target project directory"))
     .configureOutput({ writeOut, writeErr });
   const { withUpdate } = notices;
+  /** init and upgrade ask once; a failure here never fails either command. */
+  const askReportConsent = async (
+    projectDirectory: string,
+    interactive: boolean,
+  ): Promise<void> => {
+    try {
+      const line = consentLine(
+        await offerReportConsent({
+          projectDirectory,
+          interactive,
+          confirm: dependencies.confirm ?? defaultConfirmation,
+          env: dependencies.maintainerReport?.env ?? process.env,
+        }),
+      );
+      if (line !== undefined) writeOut(line);
+    } catch {}
+  };
   program.hook("preAction", (_root, action) => {
+    if (reports !== undefined) {
+      const names: string[] = [];
+      for (
+        let command: Command | null = action;
+        command !== null && command !== program;
+        command = command.parent
+      )
+        names.unshift(command.name());
+      reports.start(
+        commandFacts(
+          names.join("-"),
+          action.parent === program
+            ? action.opts<{ gate?: unknown; changed?: unknown }>()
+            : {},
+        ),
+        action.optsWithGlobals<SharedOptions>().project,
+      );
+    }
     if (action.parent !== program || !UPDATE_NOTICE_COMMANDS.has(action.name()))
       return;
     notices.start(
@@ -722,6 +775,12 @@ export function createProgram(
       });
       if (outcome.kind === "unavailable")
         throw new IdiomError(`--agent ${outcome.agent}: ${outcome.reason}`);
+      await askReportConsent(
+        result.projectDirectory,
+        local.yes !== true &&
+          (dependencies.confirm !== undefined ||
+            (process.stdin.isTTY === true && process.stdout.isTTY === true)),
+      );
     });
 
   program
@@ -829,6 +888,14 @@ export function createProgram(
         const hint = upgradeHintLine(report, briefInstruction, options);
         if (hint !== undefined) writeOut(hint);
       }
+      if (!options.json)
+        await askReportConsent(
+          report.projectDirectory,
+          options.dryRun !== true &&
+            options.yes !== true &&
+            (dependencies.confirm !== undefined ||
+              process.stdin.isTTY === true),
+        );
       if (projectFilesRefused(report)) {
         const refused =
           report.projectFiles?.files.filter(
@@ -1585,7 +1652,7 @@ export function createProgram(
     )
     .option(
       "--budget <duration>",
-      "with --gate: wall-clock budget such as 3m or 90s (default checks.gate.budgetMs, 3m)",
+      "with --gate or --changed: wall-clock budget such as 3m or 30m (default checks.gate.budgetMs, 3m); a bare number is milliseconds, and --changed needs at least 1s",
       parseDuration,
     )
     .option(
@@ -1737,8 +1804,23 @@ export function createProgram(
           throw new IdiomError(
             "--ref cannot be combined with --from, --latest, --changed, --gate or --reuse-server; it requires a fresh named-flow capture",
           );
-        if (options.budget !== undefined && options.gate !== true)
-          throw new IdiomError("--budget requires --gate");
+        if (
+          options.budget !== undefined &&
+          options.gate !== true &&
+          changed === undefined
+        )
+          throw new IdiomError("--budget requires --gate or --changed");
+        // A bare number parses as milliseconds; a sub-second run budget is
+        // never what a fresh --changed capture means (`--budget 30` → 30m?).
+        if (
+          options.gate !== true &&
+          changed !== undefined &&
+          options.budget !== undefined &&
+          options.budget < 1000
+        )
+          throw new IdiomError(
+            `--budget ${options.budget} is ${options.budget}ms; give a unit, e.g. --budget ${options.budget}m`,
+          );
         if (options.planOnly === true && options.gate !== true)
           throw new IdiomError("--plan-only requires --gate");
         if (options.handoff !== undefined) {
@@ -1824,13 +1906,11 @@ export function createProgram(
             (entry) => entry.status === "checked",
           );
           const gateJson = gateRunJson(result);
-          const { decisionNeeded } = gateJson;
-          // Every viewport of a pending reference question is the question,
-          // not an ordinary failure.
-          const decisionIds = new Set(
-            decisionNeeded
-              .filter((q) => q.kind === "reference-conflict")
-              .flatMap((q) => q.findingIds ?? [q.id]),
+          // Flows the verdict leaves unjudged never gate: not their findings,
+          // not their questions (still listed in the JSON), not the handoff.
+          const { gated, gatedDecisions, decisionIds } = gatedEntries(
+            checked,
+            result.verdict,
           );
           const handoff =
             options.handoff === undefined
@@ -1844,7 +1924,7 @@ export function createProgram(
                   failOn: options.failOn,
                   failOnJudged: options.failOnJudged,
                   decisionIds,
-                  checked,
+                  checked: gated,
                   totalMs: performance.now() - gateStarted,
                 });
           writeOut(
@@ -1863,11 +1943,13 @@ export function createProgram(
                       renderCheckSummary(entry.summary, {
                         ...options,
                         humanFound: false,
+                        probeCoverageLine: false,
                       }).trimEnd(),
                     ]
                       .filter(Boolean)
                       .join("\n"),
                   ),
+                  ...probeCoverageAggregateLine(checked),
                   ...(() => {
                     const summary = checked.find(
                       (entry) => entry.summary.humanFound,
@@ -1902,8 +1984,9 @@ export function createProgram(
             now: reviewDependencies.now?.(),
           });
           for (const message of conditions.messages) writeErr(message);
-          if (conditions.conditions.length > 0)
-            throw new UnattendedFailure(conditions.conditions);
+          // A verdict's condition is recorded and ticketed, but exits 3 below.
+          const breaking = breakingConditions(conditions.conditions);
+          if (breaking.length > 0) throw new UnattendedFailure(breaking);
           if (checked.some((entry) => entry.summary.baselineNotRecorded)) {
             for (const entry of checked)
               if (entry.summary.baselineNotRecorded)
@@ -1915,17 +1998,16 @@ export function createProgram(
             options.deferred,
             writeErr,
           );
-          const failing = blockingFindings(checked, {
+          gateExit({
+            verdict: result.verdict,
+            gated,
+            gatedDecisions,
+            decisionIds,
             failOn: options.failOn,
             failOnJudged: options.failOnJudged,
-            decisionIds,
+            deferred: options.deferred,
+            writeErr,
           });
-          if (failing.length)
-            throw new IdiomError(
-              `check failed: ${failing.length} new/open finding(s) at or above ${options.failOn}`,
-            );
-          if (options.failOn !== "never" && decisionNeeded.length)
-            throw new DecisionNeeded();
           return;
         }
         if (changed !== undefined) {
@@ -1941,6 +2023,8 @@ export function createProgram(
                 project: shared.project,
                 cwd: dependencies.cwd,
                 probeBudgetMs: options.probeBudget,
+                // Enforced by default: the gate's budget unless --budget says.
+                budget: { ms: options.budget },
                 ...(options.reuseServer ? { reuseServer: true } : {}),
                 scope: {
                   states: options.states,
@@ -1964,11 +2048,13 @@ export function createProgram(
                       renderCheckSummary(entry.summary, {
                         ...options,
                         humanFound: false,
+                        probeCoverageLine: false,
                       }).trimEnd(),
                     ]
                       .filter(Boolean)
                       .join("\n"),
                   ),
+                  ...probeCoverageAggregateLine(checked),
                   ...(() => {
                     const summary = checked.find(
                       (entry) => entry.summary.humanFound,
@@ -2006,16 +2092,24 @@ export function createProgram(
                     ),
               ),
             );
+          if (output.budget?.reached) writeErr(budgetReachedLine(output));
           if (checked.some((entry) => entry.summary.baselineNotRecorded)) {
             for (const entry of checked)
               if (entry.summary.baselineNotRecorded)
                 writeErr(entry.summary.baselineNotRecorded.message);
             throw new PartialCheckFailure();
           }
+          const hostDeferred = checked.some(
+            (entry) => (entry.summary.timedOutTuples?.length ?? 0) > 0,
+          );
+          const budgetDeferred = output.budget?.reached === true;
           handleDeferral(
-            checked.some((entry) => entry.summary.verdict === "deferred"),
+            hostDeferred ||
+              budgetDeferred ||
+              checked.some((entry) => entry.summary.verdict === "deferred"),
             options.deferred,
             writeErr,
+            budgetDeferred && !hostDeferred ? "budget" : "host",
           );
           const failing = checked
             .flatMap((entry) => entry.summary.findings)
@@ -2502,18 +2596,24 @@ export function createProgram(
         );
         for (const message of result.conditionMessages) writeErr(message);
         // Exit: 2 a setup break or a flow could not run, 3 deferred, 1 a
-        // filing failed, else 0.
-        if (result.conditions.length > 0)
-          throw new UnattendedFailure(result.conditions);
-        const failed = result.flows.filter((flow) => flow.status === "failed");
-        const first = failed[0]?.error;
-        if (first !== undefined)
+        // filing failed, else 0. Invariant: any unchecked flow exits 2.
+        // Advisory conditions (low probe reach) are reported, never an exit.
+        const breakingNightly = breakingConditions(result.conditions);
+        if (breakingNightly.length > 0)
+          throw new UnattendedFailure(breakingNightly);
+        const unchecked = result.unchecked;
+        const firstUnchecked = unchecked[0];
+        if (firstUnchecked !== undefined) {
+          const first = result.flows.find(
+            (flow) => flow.flow === firstUnchecked.flow,
+          )?.error;
           throw new RunFailure({
-            stage: first.stage,
-            cause: first.cause,
-            headline: `nightly: ${failed.length} flow(s) not checked: ${failed.map((flow) => `${flow.flow} (${flow.error?.cause})`).join(", ")}`,
-            hint: first.hint,
+            stage: first?.stage ?? "preflight",
+            cause: firstUnchecked.cause,
+            headline: `nightly: ${unchecked.length} flow(s) not checked: ${unchecked.map((entry) => `${entry.flow} (${entry.cause})`).join(", ")}`,
+            hint: first?.hint ?? "",
           });
+        }
         handleDeferral(
           result.flows.some((flow) => flow.deferred === true),
           options.deferred,
@@ -2984,13 +3084,61 @@ export function createProgram(
     .description("open a review or verify HTML report in the default browser")
     .argument("[runId]", "report run id; defaults to the newest HTML report")
     .option("--json", "print { runId, reportPath, trend } as JSON")
+    .option(
+      "--show",
+      "print the next report to the Idiom maintainers, exactly as it would be sent",
+    )
+    .option("--on", "turn reports to the Idiom maintainers on for this project")
+    .option(
+      "--off",
+      "turn reports to the Idiom maintainers off for this project and clear its queue",
+    )
     .action(
       async (
         runId: string | undefined,
-        options: { json?: boolean },
+        options: {
+          json?: boolean;
+          show?: boolean;
+          on?: boolean;
+          off?: boolean;
+        },
         command: Command,
       ) => {
         const shared = command.optsWithGlobals<SharedOptions>();
+        const consentFlags = (["show", "on", "off"] as const).filter(
+          (flag) => options[flag] === true,
+        );
+        if (consentFlags.length > 1)
+          throw new IdiomError("--show, --on and --off are mutually exclusive");
+        if (
+          consentFlags.length === 1 &&
+          (runId !== undefined || options.json === true)
+        )
+          throw new IdiomError(
+            `--${consentFlags[0]} cannot be combined with a run id or --json`,
+          );
+        const consentOptions = {
+          project: shared.project,
+          cwd: dependencies.cwd,
+          env: dependencies.maintainerReport?.env ?? process.env,
+          now: dependencies.maintainerReport?.now,
+          queueDirectory: dependencies.maintainerReport?.queueDirectory,
+        };
+        if (options.show === true) {
+          const shown = await showReport(consentOptions);
+          writeOut(shown.stdout);
+          for (const line of shown.stderr) writeErr(line);
+          return;
+        }
+        if (options.on === true || options.off === true) {
+          writeOut(
+            await setReportConsent({
+              ...consentOptions,
+              on: options.on === true,
+            }),
+          );
+          return;
+        }
         const result = await reportCommand({
           project: shared.project,
           cwd: dependencies.cwd,
@@ -3693,6 +3841,12 @@ export function createProgram(
     )
     .option("--ruling", "record the observation as a design-law ruling")
     .option("--wording <text>", "ruling wording (with --ruling)")
+    .addOption(
+      new Option(
+        "--fail-on <severity>",
+        "explain the miss against a gate run at this level (blocker, major, minor, never)",
+      ).choices(["blocker", "major", "minor", "never"]),
+    )
     .option("--yes", "apply without the confirmation prompt")
     .option("--list", "list human-found misses and their coverage")
     .option("--covered <id>", "mark a miss covered")
@@ -3728,7 +3882,7 @@ export function createProgram(
     )
     .option(
       "--json",
-      "print JSON (with --list, --harvest, --import <file.md> or --replay)",
+      "print JSON (with --list, --harvest, --import <file.md>, --replay, or an observation with --yes)",
     )
     .action(
       async (
@@ -3750,6 +3904,7 @@ export function createProgram(
           selector: string[];
           ruling?: boolean;
           wording?: string;
+          failOn?: "blocker" | "major" | "minor" | "never";
           yes?: boolean;
           harvest?: boolean;
           since?: string;
@@ -3787,11 +3942,18 @@ export function createProgram(
           !options.list &&
           options.harvest !== true &&
           !importing &&
-          options.replay === undefined
+          options.replay === undefined &&
+          observation === undefined
         )
           throw new IdiomError(
-            "--json requires --list, --harvest, --import <file.md> or --replay",
+            "--json requires --list, --harvest, --import <file.md>, --replay or an observation",
           );
+        if (options.failOn !== undefined && observation === undefined)
+          throw new IdiomError(
+            "--fail-on applies only when recording an observation",
+          );
+        if (options.json && observation !== undefined && options.yes !== true)
+          throw new IdiomError("--json records without prompting; pass --yes");
         if (importing || options.replay !== undefined || options.list) {
           const conflicting = [
             options.state !== undefined && "--state",
@@ -3912,10 +4074,16 @@ export function createProgram(
             options.selector.length === 0 ? undefined : options.selector,
           ruling: options.ruling,
           wording: options.wording,
+          failOn: options.failOn,
           yes: options.yes,
           dependencies: dependencies.learn,
-          write: writeOut,
+          // JSON keeps stdout to the payload; the narrative goes to stderr.
+          write: options.json ? writeErr : writeOut,
         });
+        if (options.json) {
+          writeOut(jsonPayload(result));
+          return;
+        }
         writeOut(
           result.recorded
             ? `Recorded ${result.id} (${result.kind})${result.proposal === undefined ? "" : ", open, with a draft flow state proposal"} — ${result.paths.join(", ")}\n${result.next}`
@@ -4155,7 +4323,11 @@ export async function run(
   dependencies: ProgramDependencies = {},
 ): Promise<number> {
   const notices = createUpdateNotices(dependencies);
-  const program = createProgram(dependencies, notices);
+  const reports = createReportSession({
+    ...dependencies.maintainerReport,
+    cwd: dependencies.cwd,
+  });
+  const program = createProgram(dependencies, notices, reports);
   program.exitOverride();
   for (const command of program.commands) command.exitOverride();
   const writeErr = lineWriter(
@@ -4193,11 +4365,14 @@ export async function run(
             notices.start(undefined, false);
           return error.exitCode;
         }
+        // An unexpected throw: reported (with consent) before it propagates.
+        await reports.crash(error);
         throw error;
       }
     }, writeErr);
     // After all normal output, including a failure's Fix: line.
     await notices.finish(writeErr);
+    await reports.finish(exitCode);
   } finally {
     // An unexpected throw or --json run leaves no cache write running.
     await notices.settled();
@@ -4205,14 +4380,31 @@ export async function run(
   return exitCode;
 }
 
+/** One `probe coverage:` line over every checked flow, when any probed. */
+function probeCoverageAggregateLine(
+  checked: Array<{ summary: import("./commands/check.js").CheckSummary }>,
+): string[] {
+  const reach = aggregateProbeCoverage(checked);
+  return reach === undefined ? [] : [probeReachLine(reach).line];
+}
+
 function handleDeferral(
   deferred: boolean,
   policy: "fail" | "warn",
   write: (message: string) => void,
+  reason: "host" | "budget" = "host",
 ): void {
   if (!deferred) return;
   if (policy !== "warn") throw new DeferredCheck();
   write(
-    "Warning: host busy; review is incomplete (deferred). Continuing severity gates because --deferred warn was selected.",
+    `Warning: ${reason === "budget" ? "budget reached" : "host busy"}; review is incomplete (deferred). Continuing severity gates because --deferred warn was selected.`,
   );
+}
+
+/** `check --changed`'s stderr line when its run budget ran out. */
+export function budgetReachedLine(
+  output: Pick<ChangedCheckResult, "budget" | "checkedStates" | "selection">,
+): string {
+  const notReached = output.budget?.notReached ?? [];
+  return `budget reached: checked ${output.checkedStates} of ${output.selection.selected.length} states; not reached: ${notReached.map((state) => `${state.flow}/${state.state}`).join(", ")}`;
 }

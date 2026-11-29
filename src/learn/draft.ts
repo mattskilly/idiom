@@ -17,6 +17,7 @@ import {
   type LearnedEntry,
   type LearnedKind,
   type LearnedPlacement,
+  type LearnedSilence,
   learnedEntrySchema,
 } from "../schemas/learned.js";
 import { type Project, projectSchema } from "../schemas/project.js";
@@ -60,6 +61,8 @@ export type LearnDraft = {
   entry: LearnedEntry;
   rulingNames?: RulingNamesState | undefined;
   ruling?: RulingResolution | undefined;
+  /** Why the covering rule stayed silent, when an element was named. */
+  silence?: LearnedSilence | undefined;
 };
 
 const PNG_SIGNATURE = Buffer.from([
@@ -206,6 +209,19 @@ export async function draftLearning(options: {
   recordedAt: string;
   launch?: BrowserLaunch | undefined;
   gitTopology?: GitTopology | undefined;
+  /**
+   * Why the covering rule stayed silent on the element the miss resolves
+   * to; recorded on the entry so the confirmed diff carries it.
+   */
+  explain?:
+    | ((
+        selector: string | undefined,
+        entry: Pick<
+          LearnedEntry,
+          "kind" | "target" | "observation" | "candidate"
+        >,
+      ) => Promise<LearnedSilence | undefined>)
+    | undefined;
 }): Promise<LearnDraft> {
   const { projectDirectory, interpretation } = options;
   const display = (path: string) => relative(projectDirectory, path);
@@ -568,6 +584,15 @@ export async function draftLearning(options: {
     screenshot = display(to);
     copies.push({ from: options.screenshot, to });
   }
+  const silence =
+    options.explain === undefined || target === undefined
+      ? undefined
+      : await options.explain(target.selector ?? options.selectors?.[0], {
+          kind: learnedKind,
+          target,
+          observation: options.observation.trim(),
+          ...(candidate === undefined ? {} : { candidate }),
+        });
   const learned = learnedEntrySchema.parse({
     version: 1,
     id,
@@ -595,6 +620,7 @@ export async function draftLearning(options: {
     ...(options.placement === undefined
       ? {}
       : { placement: options.placement }),
+    ...(silence === undefined ? {} : { silence }),
   });
   const logAfter = `${logBefore ?? ""}${logBefore === undefined || logBefore.endsWith("\n") || logBefore === "" ? "" : "\n"}${JSON.stringify(learned)}\n`;
   writes.push({
@@ -621,5 +647,6 @@ export async function draftLearning(options: {
     entry: learned,
     ...(rulingNames === undefined ? {} : { rulingNames }),
     ...(ruling === undefined ? {} : { ruling }),
+    ...(silence === undefined ? {} : { silence }),
   };
 }

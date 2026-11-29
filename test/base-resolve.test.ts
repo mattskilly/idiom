@@ -414,3 +414,49 @@ test("a base capture that throws degrades to the fallback; cancellation propagat
     }),
   ).rejects.toThrow("cancelled");
 });
+
+test("the gate refuses a stale fallback; check --changed still leans on it", async () => {
+  await commitBaseline(
+    record(
+      OLD,
+      [{ state: "s1" }],
+      checksConfigHash({ probe: { enabled: true } } as never),
+    ),
+  );
+  const resolution = await resolveFor(planned("s1"));
+  expect(resolution.covering).toEqual([]);
+  expect(resolution.fallback?.record.commit).toBe(OLD);
+  const gate = await settleBaseComparison({
+    resolution,
+    flow: "site",
+    configHash: currentHash,
+    skipped: "base capture skipped",
+    refuseStaleFallback: true,
+  });
+  expect(gate.comparison).toBeUndefined();
+  expect(gate.stale).toBe(true);
+  expect(gate.unavailable).toBe(
+    `baseline ${OLD.slice(0, 12)} is stale (checks configuration changed since it was recorded) and there is no base capture; open findings are not gated`,
+  );
+  expect(gate.warning).toMatch(/run idiom baseline advance site$/);
+  // A failed base capture settles the same way.
+  const failed = await settleBaseComparison({
+    resolution,
+    flow: "site",
+    configHash: currentHash,
+    capture: async () => {
+      throw new Error("worktree install failed");
+    },
+    refuseStaleFallback: true,
+  });
+  expect(failed).toMatchObject({ stale: true });
+  expect(failed.comparison).toBeUndefined();
+  const changed = await settleBaseComparison({
+    resolution,
+    flow: "site",
+    configHash: currentHash,
+    skipped: "base capture skipped",
+  });
+  expect(changed.comparison).toMatchObject({ source: "fallback" });
+  expect(changed.stale).toBeUndefined();
+});

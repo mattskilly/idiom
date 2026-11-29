@@ -143,6 +143,7 @@ export function deterministicCandidateRecords(options: {
       flow: tuple.flow,
       state: tuple.state,
       rule: candidate.rule,
+      formerStates: tuple.formerStates,
       selectorHint: candidate.fingerprintHint ?? candidate.selectorHint,
       ...(tuple.colorSchemeAxis
         ? {
@@ -179,6 +180,7 @@ function candidateFingerprints(
       flow: tuple.flow,
       state: tuple.state,
       rule: candidate.rule,
+      formerStates: tuple.formerStates,
       selectorHint: candidate.fingerprintHint ?? candidate.selectorHint,
       ...(tuple.colorSchemeAxis
         ? {

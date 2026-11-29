@@ -705,7 +705,9 @@ test("nightly with autobuild: config labels, --label, triage resolution, no tria
     nightly: { check, environment: ab.environment },
   });
   expect(code).toBe(2);
-  expect(out).toContain("booking: not checked");
+  expect(out.split("\n")[0]).toMatch(
+    /^not checked: booking \(baseline-missing: /,
+  );
   expect(out).toContain(
     "Filing at major and above to autobuild triage (Inbox)",
   );

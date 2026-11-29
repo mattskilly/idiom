@@ -292,15 +292,40 @@ Nine checks, each a `checkId` registered in `src/checks/`, run as pure evaluator
 
 ## Data and privacy
 
-Idiom has no telemetry and no analytics, and sends no project or user data on its own. Captures, reports, decisions, baselines, finding names and briefs stay on your machine, in your repository under `.idiom/` (reports are gitignored by default; `idiom quick` writes to `idiom-quick-reports/`). The only network traffic is:
+Idiom sends nothing about your project on its own unless you say yes to [reports to the maintainers](#reports-to-the-maintainers), which carry versions, timings and rule counts, never source, screenshots, URLs or page content. Captures, reports, decisions, baselines, finding names and briefs stay on your machine, in your repository under `.idiom/` (reports are gitignored by default; `idiom quick` writes to `idiom-quick-reports/`). The only network traffic is:
 
 1. **The model provider you configure** (`claude-code`, `anthropic` or `codex`), and only for commands that use it: `idiom review`, `idiom sweep`, `idiom explore`, page review, `idiom check --advisory`, the `idiom brief` steps that triage or research a request, and conflict resolution in `idiom upgrade`. It receives screenshots, crops, bounded DOM excerpts, your PRODUCT.md and DESIGN.md, references, prior decisions and the deterministic findings (see [Model critique layer](#model-critique-layer)). `idiom fix` hands findings and crops to the Claude Code or Codex CLI you choose. Off switch: `--deterministic-only`, `idiom check` without `--advisory`, and `idiom upgrade --no-agent`.
 2. **The hosted review on idiom.build**, which ships disabled. When enabled, it receives only the URL and optional image you submit in its web form; the CLI never calls it. Off switch: don't use the form.
 3. **The update check.** At most once a day, `idiom check`, `review`, `doctor`, `init`, `--version` and the MCP server read the public `latest` document for `@mattskilly/idiom` from the npm registry (or your `NPM_CONFIG_REGISTRY`), with a 3-second limit. The request carries no project or user data, and source checkouts never make it. Off switch: `IDIOM_NO_UPDATE_CHECK=1`, `NO_UPDATE_NOTIFIER`, `CI`, or `"updateCheck": false` in the project file. See [Update notices](commands.md#update-notices).
+4. **Reports to the maintainers**, only if you said yes. A small JSON document of versions, timings and rule counts goes to `https://idiom.build/api/report` at most once a day. See [Reports to the maintainers](#reports-to-the-maintainers). Off switch: `idiom report --off`, `IDIOM_NO_REPORT=1`, or `"report": false` in the project file.
 
 Besides these, Idiom fetches only what you ask for: your app at `server.readyUrl` and the URLs you pass to `idiom quick`, live-site references, the Figma API with your `FIGMA_TOKEN` when you add a Figma frame, Playwright's one-time Chromium download, and the pinned release tarball the plugin and `npx` launchers download from GitHub. During capture the probe blocks every request that could change data, and failure replays are answered locally without reaching your server.
 
 For a server Idiom starts, its stdout and stderr are kept in `server.log` in the local run directory, capped at 2 MB (oldest lines dropped first) and redacted the same way as startup failures. A console finding for a 5xx carries a few of those lines as local evidence; they are never sent to a model provider.
+
+### Reports to the maintainers
+
+Idiom can report back to its maintainers so they can see how it does on real projects. It asks once, and only a person can say yes.
+
+**When it asks.** Interactive `idiom init` and `idiom upgrade` ask one question, once per project: whether to send anonymous usage reports to the Idiom maintainers. The answer is stored as `"report": true` or `false` in `.idiom/project.json`. Commit it: the answer and the anonymous id are shared by everyone who uses that checkout. The question is never asked under `--yes`, `--json`, `--dry-run`, without a terminal (CI, Autobuild, agents) or with `IDIOM_NO_REPORT` set. With no stored answer, nothing is sent.
+
+**What is sent.** One JSON document (schema version 1, `src/schemas/maintainer-report.ts`), built only from data Idiom already has:
+
+- Idiom version, interface version, Node version and OS family.
+- An anonymous project id: a random UUID written to `.idiom/project.json` (`reportId`) on consent. No name, path or remote.
+- Per finished command: its name, mode (`check`, `gate`, `changed`, `nightly`, `watch`, `verify`), exit code, verdict (`passed`, `failed`, `deferred`, `unjudged`, `not-covered`), wall time and phase timings, how many states and viewports were captured, probe coverage counts, and host load at start.
+- Findings as `{ rule, severity, count, newVsBaseline }`. A rule id is sent only if it is a plain slug of up to 80 characters; anything else is sent as `other`, and model findings with no rule as `critique`. A project's own learned or authored rule ids are sent as they are, so give them names that don't describe your product.
+- Decisions as accepted and rejected totals per rule.
+- Open unattended conditions as `{ cause, runs }`.
+- Crashes: the error's class and the stack frames inside the Idiom package, each reduced to its file name and line. The message and every other frame are dropped.
+- Misses you record with `idiom learn`: the observation text, its covering rule and the reason that rule stayed silent. This is the only free text, and it is what you typed to describe a UI problem.
+- Weekly, the `idiom scorecard` numbers: found by Idiom or by a director, and accepted, rejected and acknowledged counts per week. Never the per-surface breakdown or the matched pairs.
+
+**What is never sent.** Source, screenshots, URLs, page content, DOM, selectors, finding text, flow and state names, viewport names, file paths, commit ids, error messages, decision reasons, or the detail of why a rule stayed silent. The receiving end strips anything outside the schema before storing a report.
+
+**Where and when.** Reports wait in a queue under `.idiom/cache/reports/` (gitignored; in a build worktree, the primary checkout's) and go to `POST https://idiom.build/api/report` at most once a day per project, or at once after a crash. They are stored in a private repository the maintainers read. Sending has a 2-second limit, never changes a command's output or exit code, and retries silently on a later run; the queue keeps at most 100 reports and drops the oldest. The MCP server sends none, and neither does `idiom report` itself.
+
+**See and change it.** `idiom report --show` prints the next report exactly as it would be sent, without sending it. `idiom report --off` turns reports off and clears the queue; `idiom report --on` turns them on. `IDIOM_NO_REPORT=1` blocks sending whatever the project says.
 
 ## Model critique layer
 

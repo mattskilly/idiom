@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { observationArtifactSchema } from "../src/checks/artifact-schema.js";
 import { clippedTextCheck } from "../src/checks/clipped-text.js";
-import { elementOverlapCheck } from "../src/checks/element-overlap.js";
+import {
+  elementOverlapCheck,
+  isResizeCursor,
+  isResizeHandle,
+} from "../src/checks/element-overlap.js";
 import { fieldGroupCheck } from "../src/checks/field-group.js";
 import { checksConfigFrom } from "../src/checks/registry.js";
 import type {
@@ -572,4 +576,135 @@ test("ambiguous card overlaps aggregate by group with stable identity without ab
       tupleOf(elements, { overlaps: legacy }),
     ).candidates.map((candidate) => candidate.severity),
   ).toEqual(["major", "major", "major"]);
+});
+
+describe("element-overlap: pane resize handles", () => {
+  test.each([
+    ["col-resize", true],
+    ["row-resize", true],
+    ["ns-resize", true],
+    ["nwse-resize", true],
+    ["e-resize", true],
+    ["url(a.cur) 4 4, ew-resize", true],
+    ["COL-RESIZE", true],
+    ["pointer", false],
+    ["move", false],
+    ["default", false],
+    ["zoom-in", false],
+    [undefined, false],
+  ] as const)("isResizeCursor(%j) is %j", (cursor, expected) => {
+    expect(isResizeCursor(cursor)).toBe(expected);
+  });
+
+  const handle = (
+    width: number,
+    extra: Parameters<typeof element>[0] = {},
+  ): ObservedElementV2 =>
+    element({
+      tag: "div",
+      rect: { x: 400, y: 0, width, height: 600 },
+      signals: { role: "generic", cursor: "col-resize" },
+      ...extra,
+    });
+
+  test("a thin resize-cursor element is a handle up to 8px across", () => {
+    expect(isResizeHandle(handle(3))).toBe(true);
+    expect(isResizeHandle(handle(8))).toBe(true);
+    expect(isResizeHandle(handle(9))).toBe(false);
+    expect(isResizeHandle(handle(12))).toBe(false);
+    expect(
+      isResizeHandle(
+        element({
+          tag: "div",
+          rect: { x: 0, y: 300, width: 900, height: 4 },
+          signals: { role: "generic", cursor: "row-resize" },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test("a separator is a handle when focusable or carrying aria-valuenow", () => {
+    const separator = (
+      interactive: boolean,
+      attributes: Record<string, string> = {},
+    ) =>
+      handle(3, {
+        interactive,
+        attributes: { role: "separator", ...attributes },
+        signals: { role: "separator", cursor: "default" },
+      });
+    expect(isResizeHandle(separator(true))).toBe(true);
+    expect(isResizeHandle(separator(false, { "aria-valuenow": "40" }))).toBe(
+      true,
+    );
+    expect(isResizeHandle(separator(false))).toBe(false);
+  });
+
+  test("a plain thin element is not a handle", () => {
+    expect(
+      isResizeHandle(
+        handle(3, { signals: { role: "generic", cursor: "auto" } }),
+      ),
+    ).toBe(false);
+  });
+
+  const pane = () =>
+    element({
+      selector: "#pane",
+      tag: "div",
+      rect: { x: 401, y: 0, width: 800, height: 600 },
+      signals: { role: "generic", cursor: "default" },
+    });
+
+  test("a handle over the pane it sits on is not reported", () => {
+    const tuple = tupleOf([handle(3, { selector: "#handle" }), pane()], {
+      overlaps: [
+        overlap({
+          a: "#handle",
+          b: "#pane",
+          rect: { x: 400, y: 0, width: 2, height: 600 },
+        }),
+      ],
+    });
+    expect(run(elementOverlapCheck, tuple).candidates).toEqual([]);
+  });
+
+  test("a button drawn on the handle is still reported", () => {
+    const tuple = tupleOf(
+      [
+        handle(3, { selector: "#handle" }),
+        element({
+          selector: "#knob",
+          rect: { x: 390, y: 288, width: 24, height: 24 },
+        }),
+      ],
+      {
+        overlaps: [
+          overlap({
+            a: "#handle",
+            b: "#knob",
+            rect: { x: 400, y: 288, width: 3, height: 24 },
+          }),
+        ],
+      },
+    );
+    expect(run(elementOverlapCheck, tuple).candidates).toMatchObject([
+      { rule: "idiom:elements-overlap", severity: "major" },
+    ]);
+  });
+
+  test("a 12px resize-cursor element over a pane is judged as before", () => {
+    const tuple = tupleOf([handle(12, { selector: "#handle" }), pane()], {
+      overlaps: [
+        overlap({
+          a: "#handle",
+          b: "#pane",
+          rect: { x: 402, y: 0, width: 10, height: 600 },
+        }),
+      ],
+    });
+    expect(run(elementOverlapCheck, tuple).candidates).toMatchObject([
+      { rule: "idiom:elements-overlap", severity: "major" },
+    ]);
+  });
 });

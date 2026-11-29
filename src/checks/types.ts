@@ -2153,6 +2153,8 @@ export type CheckTuple = {
   from?: string | undefined;
   flow: string;
   state: string;
+  /** Ids this state had before an `idiom upgrade` rename; fingerprints alias them. */
+  formerStates?: string[] | undefined;
   viewport: string;
   colorScheme?: ColorScheme | undefined;
   colorSchemeAxis?: boolean | undefined;
@@ -2198,6 +2200,8 @@ export type CheckTuple = {
         message: string;
         timeout?: import("../capture/types.js").TimeoutDiagnostic | undefined;
         hostDeferred?: boolean | undefined;
+        /** `check --changed`'s run budget ran out before this state started. */
+        budgetDeferred?: boolean | undefined;
       }
     | undefined;
   /**
@@ -2475,3 +2479,19 @@ export type RunDeterministicCheck = {
   id: DeterministicCheckId;
   run(tuples: CheckTuple[], config?: ChecksConfig): RunCheckResult;
 };
+
+/**
+ * A tuple failure that defers review instead of failing it: the host was too
+ * busy (`hostDeferred`) or the run budget ran out first (`budgetDeferred`).
+ * Neither is a finding, and neither ever counts as passing.
+ */
+export function isDeferredFailure(
+  failure:
+    | {
+        hostDeferred?: boolean | undefined;
+        budgetDeferred?: boolean | undefined;
+      }
+    | undefined,
+): boolean {
+  return failure?.hostDeferred === true || failure?.budgetDeferred === true;
+}

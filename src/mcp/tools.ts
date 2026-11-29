@@ -90,6 +90,7 @@ import {
 import { repairPrompt } from "../fix/prompt.js";
 import type { GenerateFlow } from "../flows/generate.js";
 import { findRepeatedLearning } from "../learn/repeat.js";
+import { renderSilence } from "../learn/silence.js";
 import {
   describeQuickCaptureFailures,
   QuickCaptureFailed,
@@ -504,6 +505,7 @@ export function registerIdiomTools(
       : undefined;
     const probeText = probeLines
       ? `${[
+          ...(probeLines.line === undefined ? [] : [probeLines.line]),
           probeLines.header,
           ...probeLines.states,
           ...(probeLines.warning
@@ -1225,7 +1227,7 @@ export function registerIdiomTools(
   );
   register(
     "idiom_learn",
-    "Record a UI or UX problem a person pointed out, as idiom learn --yes does: interprets their words, finds the flow state from state, the screenshot or the words (else writes a draft state proposal), and writes the learned record plus any check configuration or ruling it implies. Returns the record, its matched or proposed state and its rule candidate. Repeating the same observation and screenshot returns the existing record and writes nothing. Writes .idiom/learned.jsonl and may write .idiom/project.json, the design file, a flow manifest's invariants, .idiom/learned/<id>.png and .idiom/proposals/states/.",
+    "Record a UI or UX problem a person pointed out, as idiom learn --yes does: interprets their words, finds the flow state from state, the screenshot or the words (else writes a draft state proposal), and writes the learned record plus any check configuration or ruling it implies. Returns the record, its matched or proposed state, its rule candidate and, when an element and a stored capture are known, why the covering rule stayed silent. Repeating the same observation and screenshot returns the existing record and writes nothing. Writes .idiom/learned.jsonl and may write .idiom/project.json, the design file, a flow manifest's invariants, .idiom/learned/<id>.png and .idiom/proposals/states/.",
     z.strictObject({
       observation: z
         .string()
@@ -1284,6 +1286,9 @@ export function registerIdiomTools(
             ? {}
             : { proposal: absolute(repeated.placement.proposal) }),
           candidate: repeated.candidate,
+          ...(repeated.silence === undefined
+            ? {}
+            : { silence: repeated.silence }),
           record: repeated,
           paths: [],
           next: "Nothing written; this catch is already recorded.",
@@ -1320,12 +1325,13 @@ export function registerIdiomTools(
           ? {}
           : { proposal: absolute(output.proposal) }),
         candidate: entry.candidate,
+        ...(entry.silence === undefined ? {} : { silence: entry.silence }),
         record: entry,
         paths: output.paths.map(absolute),
         next: output.next,
       };
       return result(
-        `Recorded ${output.id} (${output.kind}) on ${entry.flow}/${entry.state}${output.proposal === undefined ? "" : ` — proposed draft state at ${data.proposal}`}.${ruleLine(entry)} Wrote ${data.paths.join(", ")}. ${output.next}`,
+        `Recorded ${output.id} (${output.kind}) on ${entry.flow}/${entry.state}${output.proposal === undefined ? "" : ` — proposed draft state at ${data.proposal}`}.${ruleLine(entry)}${entry.silence === undefined ? "" : ` ${renderSilence(entry.silence)}.`} Wrote ${data.paths.join(", ")}. ${output.next}`,
         data,
       );
     },

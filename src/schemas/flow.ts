@@ -409,6 +409,9 @@ export const webStateSchema = z
   .object({
     design: designDeclarationSchema.optional(),
     id: z.string(),
+    // Ids this state had before `idiom upgrade` renamed it. History only:
+    // findings fingerprinted under them stay attached. Never a path.
+    formerIds: z.array(nonblank).min(1).optional(),
     description: z.string(),
     screenshotTimeoutMs: z.number().int().positive().optional(),
     url: z.string().optional(),
@@ -483,6 +486,31 @@ export function stateChainLabel(state: {
   return state.reachedFrom === undefined
     ? state.id
     : [state.id, ...state.reachedFrom.chain.slice(1)].join(" from ");
+}
+
+/** Former ids that are a current id, or that two states share. */
+export function formerIdIssues(
+  states: ReadonlyArray<{ id: string; formerIds?: string[] | undefined }>,
+): Array<{ path: Array<string | number>; message: string }> {
+  const current = new Set(states.map((state) => state.id));
+  const claimed = new Map<string, string>();
+  const issues: Array<{ path: Array<string | number>; message: string }> = [];
+  for (const [index, state] of states.entries())
+    for (const [formerIndex, former] of (state.formerIds ?? []).entries()) {
+      const path = ["states", index, "formerIds", formerIndex];
+      if (current.has(former))
+        issues.push({
+          path,
+          message: `${JSON.stringify(former)} is a current state id`,
+        });
+      else if (claimed.has(former) && claimed.get(former) !== state.id)
+        issues.push({
+          path,
+          message: `${JSON.stringify(former)} is also a former id of ${JSON.stringify(claimed.get(former))}`,
+        });
+      claimed.set(former, claimed.get(former) ?? state.id);
+    }
+  return issues;
 }
 
 type FromIssue = { index: number; message: string };
@@ -680,6 +708,9 @@ export const electronStateSchema = z
   .object({
     design: designDeclarationSchema.optional(),
     id: z.string(),
+    // Ids this state had before `idiom upgrade` renamed it. History only:
+    // findings fingerprinted under them stay attached. Never a path.
+    formerIds: z.array(nonblank).min(1).optional(),
     description: z.string(),
     screenshotTimeoutMs: z.number().int().positive().optional(),
     steps: z.array(electronStepSchema).default([]),
@@ -1045,6 +1076,8 @@ const webFlowSchema = z
         });
       pages.add(page);
     }
+    for (const issue of formerIdIssues(flow.states))
+      context.addIssue({ code: "custom", ...issue });
     for (const issue of fromChainIssues(flow.states))
       context.addIssue({
         code: "custom",
@@ -1128,6 +1161,13 @@ const webFlowSchema = z
         return {
           ...base,
           id: combinationStateId(base.id, options),
+          ...(base.formerIds === undefined
+            ? {}
+            : {
+                formerIds: base.formerIds.map((former) =>
+                  combinationStateId(former, options),
+                ),
+              }),
           description: `${base.description} (${label})`,
           steps: [
             ...base.steps,
@@ -1208,7 +1248,11 @@ const electronFlowSchema = z
     target: electronTargetSchema,
     states: z.array(electronStateSchema),
   })
-  .strict();
+  .strict()
+  .superRefine((flow, context) => {
+    for (const issue of formerIdIssues(flow.states))
+      context.addIssue({ code: "custom", ...issue });
+  });
 
 export type WebFlowState = z.infer<typeof webStateSchema> & {
   /** Present on states generated from the flow's toggles. */

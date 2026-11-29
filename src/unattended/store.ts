@@ -19,6 +19,7 @@ import {
   type ClearedScope,
   type Condition,
   type ConditionCause,
+  type ConditionVerdict,
   conditionLine,
   type UnattendedMode,
 } from "./condition.js";
@@ -31,7 +32,7 @@ const LOCK_STALE_MS = 30_000;
 
 const entrySchema = z.looseObject({
   key: z.string().min(1),
-  cause: z.enum(["app-start", "baseline", "expectation"]),
+  cause: z.enum(["app-start", "baseline", "expectation", "coverage", "probe"]),
   flows: z.array(z.string()).default([]),
   state: z.string().optional(),
   line: z.string(),
@@ -43,6 +44,8 @@ const entrySchema = z.looseObject({
   resolvedAt: z.string().optional(),
   resolvedBy: z.enum(["nightly", "gate", "verify", "watch"]).optional(),
   coordinates: z.array(z.string()).optional(),
+  verdict: z.enum(["unjudged", "not-covered"]).optional(),
+  advisory: z.boolean().optional(),
 });
 const storeSchema = z.looseObject({
   version: z.literal(1),
@@ -63,6 +66,10 @@ export type ConditionEntry = {
   resolvedAt?: string | undefined;
   resolvedBy?: UnattendedMode | undefined;
   coordinates?: string[] | undefined;
+  /** A gate verdict (exit 3), not a setup break (exit 2). */
+  verdict?: ConditionVerdict | undefined;
+  /** Recorded for doctor only; never fails a run or files a ticket. */
+  advisory?: boolean | undefined;
 };
 
 async function exists(path: string): Promise<boolean> {
@@ -220,6 +227,10 @@ function upsert(
       ...(condition.coordinates === undefined
         ? {}
         : { coordinates: condition.coordinates }),
+      ...(condition.verdict === undefined
+        ? {}
+        : { verdict: condition.verdict }),
+      ...(condition.advisory === true ? { advisory: true } : {}),
     };
     if (index === -1) entries.push(entry);
     else entries[index] = entry;

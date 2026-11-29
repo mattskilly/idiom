@@ -14,6 +14,11 @@ import {
 } from "../learn/draft.js";
 import { interpretObservation } from "../learn/interpret.js";
 import { type Placement, placeObservation } from "../learn/place.js";
+import {
+  explainSilence,
+  type FailOn,
+  renderSilence,
+} from "../learn/silence.js";
 import type { BrowserLaunch } from "../learn/target.js";
 import { atomicWrite } from "../learn/write.js";
 import { persistRulingNames } from "../rulings/names.js";
@@ -24,6 +29,7 @@ import type {
   LearnedEntry,
   LearnedKind,
   LearnedPlacement,
+  LearnedSilence,
 } from "../schemas/learned.js";
 import { type FlowRecord, validateProject } from "../validation.js";
 import type { GitTopology } from "../verify/baseline.js";
@@ -52,6 +58,8 @@ export type LearnResult =
       proposal?: string | undefined;
       /** The line written to `.idiom/learned.jsonl`. */
       entry: LearnedEntry;
+      /** Why the covering rule stayed silent on the capture, when known. */
+      silence?: LearnedSilence | undefined;
     };
 
 export async function defaultConfirmation(): Promise<boolean> {
@@ -164,6 +172,8 @@ export async function learnCommand(options: {
   selectors?: string[] | undefined;
   ruling?: boolean | undefined;
   wording?: string | undefined;
+  /** The gate level the miss slipped past; explains severity filtering. */
+  failOn?: FailOn | undefined;
   yes?: boolean | undefined;
   dependencies?: LearnDependencies | undefined;
   write?: ((message: string) => void) | undefined;
@@ -353,8 +363,22 @@ export async function learnCommand(options: {
       recordedAt,
       launch: options.dependencies?.launch,
       gitTopology: options.dependencies?.gitTopology,
+      // The explanation never fails learn: an unexpected error gives no line.
+      explain: (selector, entry) =>
+        explainSilence({
+          validated,
+          flow,
+          state,
+          capture,
+          selector,
+          entry,
+          failOn: options.failOn,
+          launch: options.dependencies?.launch,
+        }).catch(() => undefined),
     });
   }
+  if (draft.silence !== undefined)
+    options.write?.(renderSilence(draft.silence));
   options.write?.(draft.diff);
   const confirmed =
     options.yes === true ||
@@ -378,6 +402,9 @@ export async function learnCommand(options: {
     ],
     placement,
     entry: draft.entry,
+    ...(draft.entry.silence === undefined
+      ? {}
+      : { silence: draft.entry.silence }),
     ...(proposed === undefined
       ? {}
       : { proposal: proposed.proposal.displayPath }),

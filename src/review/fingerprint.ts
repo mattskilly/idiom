@@ -87,6 +87,8 @@ export type FingerprintInput = {
   selectorHint: string;
   colorScheme?: "light" | "dark" | undefined;
   legacyColorScheme?: "light" | "dark" | undefined;
+  /** Ids the state had before a rename; their fingerprints become aliases. */
+  formerStates?: readonly string[] | undefined;
 };
 
 function hashFingerprint(
@@ -134,6 +136,15 @@ export function findingFingerprintIdentity(input: FingerprintInput): {
         legacyNormalizeSelectorHint(input.selectorHint),
       ),
     );
+  }
+  for (const former of input.formerStates ?? []) {
+    const previous = findingFingerprintIdentity({
+      ...input,
+      state: former,
+      formerStates: undefined,
+    });
+    aliases.add(previous.fingerprint);
+    for (const alias of previous.aliases) aliases.add(alias);
   }
   aliases.delete(fingerprint);
   return {

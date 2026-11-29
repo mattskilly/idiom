@@ -18,6 +18,7 @@ import { type GatePlanOptions, planGate } from "../gate/plan.js";
 import {
   describeComparison,
   gatePlanLine,
+  gateVerdict,
   renderGatePlan,
 } from "../gate/render.js";
 import { leaseServer, serverLeaseEligible } from "../gate/server-lease.js";
@@ -26,17 +27,24 @@ import type {
   GateServer,
   GateSkip,
   GateSkipResult,
+  GateVerdict,
 } from "../gate/types.js";
+import { noteReportVerdict } from "../maintainer-report/collect.js";
 import type { Project } from "../schemas/project.js";
 import {
   appStartKey,
   type ClearedScope,
   type Condition,
   clearedScopes,
+  coverageKey,
   fromBaseline,
   fromBrokenCoverage,
+  fromCoverageGap,
   fromGateComparison,
+  fromProbeCoverage,
   fromRunFailure,
+  markUnjudged,
+  probeCleared,
 } from "../unattended/condition.js";
 import {
   type ChangedCheckEntry,
@@ -45,7 +53,12 @@ import {
   checkChanged,
 } from "./check-changed.js";
 
-export type GateCheckOptions = Omit<ChangedCheckOptions, "changed"> & {
+// The gate's budget is a planning target (`budgetMs`), never `--changed`'s
+// enforced run budget.
+export type GateCheckOptions = Omit<
+  ChangedCheckOptions,
+  "changed" | "budget"
+> & {
   changed?: true | string | undefined;
   budgetMs?: number | undefined;
   reuseServer?: boolean | undefined;
@@ -74,6 +87,12 @@ export type GateRunResult = {
   /** Where conditions are recorded, and the project's `unattended` config. */
   projectDirectory: string;
   unattended?: Project["unattended"];
+  /**
+   * What the gate could not judge: no state renders the changed surface
+   * (not covered), or a checked flow had no usable comparison (unjudged).
+   * The CLI exits 3 with its line; absent when everything was judged.
+   */
+  verdict?: GateVerdict | undefined;
 };
 export type GatePlanOnlyResult = {
   skipped: false;
@@ -124,8 +143,19 @@ export async function checkGate(
   });
   if (planned.skipped) return planned;
   const { execution, ...plan } = planned;
-  options.onPlan?.(renderGatePlan(plan));
-  if (options.planOnly) return { skipped: false, planOnly: true, plan };
+  if (options.planOnly) {
+    options.onPlan?.(renderGatePlan(plan));
+    return { skipped: false, planOnly: true, plan };
+  }
+  // What the plan already knows it cannot judge goes first: line 1 of stderr.
+  const preview = gateVerdict({
+    coverageGap: plan.coverageGap,
+    unjudged: unjudgedOf(plan.comparisons, Object.keys(plan.comparisons)),
+  });
+  options.onPlan?.([
+    ...(preview === undefined ? [] : [preview.line]),
+    ...renderGatePlan(plan),
+  ]);
   options.dependencies?.capture?.signal?.throwIfAborted();
   const inputIdentity = execution.production
     ? await workingTreeIdentity(execution.selection.git.repository)
@@ -205,6 +235,7 @@ export async function checkGate(
         return captured;
       },
       signal,
+      refuseStaleFallback: true,
     });
     settled.set(flow, result);
     const previous = comparisons[flow];
@@ -215,6 +246,7 @@ export async function checkGate(
           ? {}
           : {
               mode: result.comparison === undefined ? "none" : "fallback",
+              ...(result.stale ? { stale: true as const } : {}),
               ...(result.comparison?.baselineCommit === undefined
                 ? {}
                 : {
@@ -229,6 +261,17 @@ export async function checkGate(
     if (result.warning !== undefined) options.onPlan?.([result.warning]);
     else if (comparisons[flow] !== undefined)
       options.onPlan?.([describeComparison(flow, comparisons[flow])]);
+    // A capture that failed at run time: the verdict line right after its warning.
+    if (
+      result.comparison === undefined &&
+      !preview?.unjudgedFlows.includes(flow)
+    ) {
+      const now = gateVerdict({
+        coverageGap: plan.coverageGap,
+        unjudged: unjudgedOf(comparisons, Object.keys(comparisons)),
+      });
+      if (now !== undefined) options.onPlan?.([now.line]);
+    }
   }
   const checks: ChangedCheckEntry[] = [];
   const conditions: Condition[] = [];
@@ -240,8 +283,12 @@ export async function checkGate(
     gateDependencies: _dependencies,
     reuseServer: _reuse,
     planOnly: _planOnly,
-    ...shared
+    ...rest
   } = options;
+  // A caller's stray `--changed` run budget never reaches the gate's checks.
+  const { budget: _changedBudget, ...shared } = rest as typeof rest & {
+    budget?: unknown;
+  };
   const section = {
     plan: gatePlanLine(plan),
     skippedWork: plan.skippedWork,
@@ -347,11 +394,39 @@ export async function checkGate(
   const checkedEntries = checks.flatMap((entry) =>
     entry.status === "checked" ? [entry] : [],
   );
+  // Checked flows with no usable comparison are unjudged: their baseline
+  // condition is recorded but is a verdict (exit 3), not a setup break.
+  const checkedFlows = [...new Set(checkedEntries.map((entry) => entry.flow))];
+  const verdict = gateVerdict({
+    coverageGap: checkedEntries.length > 0 ? plan.coverageGap : undefined,
+    unjudged: unjudgedOf(
+      comparisons,
+      checkedFlows.filter(
+        (flow) => settled.get(flow)?.comparison === undefined,
+      ),
+    ),
+  });
+  if (verdict !== undefined) noteReportVerdict(verdict.kind);
+  const unjudgedFlows = new Set(verdict?.unjudgedFlows ?? []);
   for (const [flow, comparison] of Object.entries(comparisons)) {
     if (!checkedEntries.some((entry) => entry.flow === flow)) continue;
-    const condition = fromGateComparison({ flow, comparison });
+    // Mode "none" on a checked flow is unjudged by construction.
+    const condition = fromGateComparison({
+      flow,
+      comparison,
+      verdict: "unjudged",
+    });
     if (condition !== undefined) conditions.push(condition);
   }
+  if (verdict?.kind === "not-covered" && plan.coverageGap !== undefined)
+    conditions.push(
+      fromCoverageGap({
+        mode: "gate",
+        flows: checkedFlows,
+        files: plan.coverageGap.files,
+        tokens: plan.coverageGap.tokens,
+      }),
+    );
   for (const entry of checkedEntries) {
     const { summary } = entry;
     // A gate's checked scope is partial by design, so only an expired
@@ -368,7 +443,11 @@ export async function checkGate(
       baseline !== undefined &&
       !conditions.some((condition) => condition.key === baseline.key)
     )
-      conditions.push(baseline);
+      conditions.push(
+        unjudgedFlows.has(entry.flow)
+          ? markUnjudged(baseline, entry.flow)
+          : baseline,
+      );
     const file = execution.validated.flows.find(
       (record) => record.flow.id === entry.flow,
     )?.file;
@@ -382,6 +461,16 @@ export async function checkGate(
             ? undefined
             : relative(execution.validated.projectDirectory, file),
       }),
+    );
+    // Low probe reach is advisory: recorded for doctor, never an exit.
+    const probe = fromProbeCoverage({
+      mode: "gate",
+      flow: entry.flow,
+      reach: summary.probeCoverage,
+    });
+    if (probe !== undefined) conditions.push(probe);
+    cleared.push(
+      ...probeCleared({ flow: entry.flow, reach: summary.probeCoverage }),
     );
     cleared.push(
       ...clearedScopes({
@@ -400,6 +489,8 @@ export async function checkGate(
     );
   }
   if (checkedEntries.length > 0) cleared.push({ key: appStartKey() });
+  if (checkedEntries.length > 0 && plan.coverageGap === undefined)
+    cleared.push({ key: coverageKey() });
   const timings = checks.flatMap((entry) =>
     entry.status === "checked" && entry.summary.timing
       ? [entry.summary.timing]
@@ -436,7 +527,26 @@ export async function checkGate(
     ...(execution.validated.project.unattended === undefined
       ? {}
       : { unattended: execution.validated.project.unattended }),
+    ...(verdict === undefined ? {} : { verdict }),
   };
+}
+
+/** The listed flows whose comparison is mode "none", with their base. */
+function unjudgedOf(
+  comparisons: GatePlan["comparisons"],
+  flows: string[],
+): Array<{ flow: string; base: string; stale?: boolean }> {
+  return flows.flatMap((flow) => {
+    const comparison = comparisons[flow];
+    if (comparison === undefined || comparison.mode !== "none") return [];
+    return [
+      {
+        flow,
+        base: comparison.base,
+        ...(comparison.stale ? { stale: true } : {}),
+      },
+    ];
+  });
 }
 
 /** The gate's phase breakdown from its flows' timings, lease and base batch. */

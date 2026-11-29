@@ -5,6 +5,7 @@ import type {
   DeterministicCheck,
   FindingCandidate,
   ObservedElementV2,
+  OverlapObservation,
 } from "./types.js";
 
 /** Small absolutely positioned text on a control: badges, counts, dots. */
@@ -14,6 +15,68 @@ function isBadge(element: ObservedElementV2): boolean {
     element.styles.position === "absolute" &&
     element.rect.width <= 24 &&
     element.rect.height <= 24
+  );
+}
+
+/** The widest a pane resize handle may be across its thin axis. */
+const HANDLE_MAX_THICKNESS = 8;
+/** Share of a handle's length an overlap must run to be a pane it sits on. */
+const HANDLE_SPAN = 0.9;
+
+/**
+ * A resize cursor: `col-resize`, `row-resize` or a directional `*-resize`.
+ * A computed cursor can be a fallback list (`url(x.cur) 4 4, col-resize`);
+ * the keyword is its last entry.
+ */
+export function isResizeCursor(cursor: string | undefined): boolean {
+  if (cursor === undefined) return false;
+  const keyword = cursor.split(",").at(-1)?.trim().toLowerCase() ?? "";
+  return (
+    keyword === "col-resize" ||
+    keyword === "row-resize" ||
+    /^(n|s|e|w|ne|nw|se|sw|ns|ew|nesw|nwse)-resize$/.test(keyword)
+  );
+}
+
+/**
+ * A pane resize handle: at most 8px across in one dimension, with a resize
+ * cursor, or a `role="separator"` that is focusable or has `aria-valuenow`.
+ */
+export function isResizeHandle(element: ObservedElementV2): boolean {
+  const thin = Math.min(element.rect.width, element.rect.height);
+  if (!(thin > 0 && thin <= HANDLE_MAX_THICKNESS)) return false;
+  if (isResizeCursor(element.signals?.cursor)) return true;
+  const role = element.signals?.role ?? element.attributes.role;
+  return (
+    role === "separator" &&
+    (element.interactive || element.attributes["aria-valuenow"] !== undefined)
+  );
+}
+
+/** The overlap runs (nearly) the handle's full length, as a pane does. */
+function spansHandle(
+  handle: ObservedElementV2,
+  overlap: OverlapObservation,
+): boolean {
+  const { width, height } = handle.rect;
+  const alongHeight =
+    width <= HANDLE_MAX_THICKNESS && height <= HANDLE_MAX_THICKNESS
+      ? height >= width
+      : width <= HANDLE_MAX_THICKNESS;
+  const length = alongHeight ? height : width;
+  const run = alongHeight ? overlap.rect.height : overlap.rect.width;
+  return run >= length * HANDLE_SPAN;
+}
+
+/** A resize handle overlapping a pane it sits between, by design. */
+function paneBoundary(
+  a: ObservedElementV2,
+  b: ObservedElementV2,
+  overlap: OverlapObservation,
+): boolean {
+  return (
+    (isResizeHandle(a) && spansHandle(a, overlap)) ||
+    (isResizeHandle(b) && spansHandle(b, overlap))
   );
 }
 
@@ -29,6 +92,10 @@ function isBadge(element: ObservedElementV2): boolean {
  * the control that opened it beyond its anchor edge. A field the overlay
  * hides is major when the hit test confirms it; the trigger, or a cover
  * below the fold, is minor.
+ *
+ * A pane resize handle (see `isResizeHandle`) is not reported for
+ * overlapping the panes it sits between, an overlap that runs its full
+ * length; a control or text drawn on the handle still is.
  */
 export const elementOverlapCheck: DeterministicCheck = {
   id: "element-overlap",
@@ -72,6 +139,7 @@ export const elementOverlapCheck: DeterministicCheck = {
         ambiguous.set(group, entry);
         continue;
       }
+      if (paneBoundary(a, b, overlap)) continue;
       if (
         reportsInteractiveOverlap(a, b, narrowViewport) ||
         reportsInteractiveOverlap(b, a, narrowViewport)

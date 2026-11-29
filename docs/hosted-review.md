@@ -173,3 +173,13 @@ None of this is done in the build.
    - no `idiom-hosted-review` sandboxes remain afterwards.
 7. **Check costs**: compare the preview's actual Sandbox and Blob usage with the cost model above, and update `PRICES` or `RUN_RESERVATION` if the region or rates differ.
 8. Only then set `IDIOM_HOSTED_REVIEW=on` for production and **redeploy**. Production idiom.build serves the `release` branch, and the hosted-review Functions (`api/hosted-*.ts`) and `vercel.json` deploy from it with the site. So the flip goes live with a release (the release moves `release`), or through the site-only path in [releases](releases.md#fixing-the-live-site-between-releases). Update site copy in the same release; while the flag is off, no copy may claim the feature is available.
+
+## Report inbox
+
+`api/report.ts` (`src/inbox/receive.ts`) receives [reports to the maintainers](architecture.md#reports-to-the-maintainers) from CLIs that said yes. It is separate from hosted review and uses none of its configuration: no Blob store, Sandbox or BotID. It validates each report against `src/schemas/maintainer-report.ts`, which strips anything outside the schema, refuses bodies over 32 KiB (413), and rate-limits per caller IP (120 an hour) and per anonymous id (30 an hour) in each Function instance's memory, plus a durable 50 a day per id counted from the day's directory listing. A day directory at the contents API's 1000-entry listing limit refuses further reports (429). Each accepted report is written as one file, `reports/<yyyy-mm-dd>/<project-id>-<timestamp>.json`, to the private `mattskilly/idiom-inbox` repository through the GitHub contents API. The caller's IP is used only for the in-memory limit and is never written.
+
+| Variable | Where | Purpose |
+| --- | --- | --- |
+| `IDIOM_INBOX_TOKEN` | Functions, Production | A fine-grained GitHub token with **Contents: read and write** on `mattskilly/idiom-inbox` only. Without it the endpoint answers 503 and CLIs keep their queues. |
+
+It ships from `release` with the site like the hosted-review Functions. To activate: create the private `idiom-inbox` repository, create the token, set `IDIOM_INBOX_TOKEN` for Production, and redeploy.

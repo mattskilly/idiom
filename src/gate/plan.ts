@@ -717,6 +717,7 @@ export async function planGate(
         resolution,
         flow: flow.id,
         configHash,
+        refuseStaleFallback: true,
       });
     } else {
       // Price the base like the head: same model and probe, owned server,
@@ -753,6 +754,7 @@ export async function planGate(
           resolution,
           `base capture skipped (~${formatDuration(over)} over the ${formatDuration(budgetMs)} budget)`,
           flow.id,
+          { configHash },
         );
         if (settled.warning) notes.push(settled.warning);
       } else baseSpentMs += estimateMs;
@@ -777,6 +779,7 @@ export async function planGate(
           }),
       missingTuples: resolution.missing.length,
       ...(estimateMs === undefined ? {} : { estimateMs }),
+      ...(settled?.stale ? { stale: true as const } : {}),
     };
     baselines[flow.id] = mode !== "none";
     baseComparisons.set(flow.id, { resolution, settled });

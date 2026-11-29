@@ -1695,6 +1695,14 @@
           "negate": false
         },
         {
+          "long": "--fail-on",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
           "long": "--fixture",
           "short": null,
           "takesValue": true,
@@ -2067,6 +2075,30 @@
       "options": [
         {
           "long": "--json",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--off",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--on",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--show",
           "short": null,
           "takesValue": false,
           "valueOptional": false,
@@ -2834,7 +2866,62 @@
             "type": "string",
             "const": "deferred"
           },
+          "probeCoverage": {
+            "type": "object",
+            "properties": {
+              "reached": {
+                "type": "number",
+                "minimum": 0
+              },
+              "candidates": {
+                "type": "number",
+                "minimum": 0
+              },
+              "routesProbed": {
+                "type": "number",
+                "minimum": 0
+              },
+              "routes": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "reached",
+              "candidates",
+              "routesProbed",
+              "routes"
+            ],
+            "additionalProperties": {}
+          },
           "timedOutTuples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string"
+                },
+                "viewport": {
+                  "type": "string"
+                },
+                "colorScheme": {
+                  "type": "string",
+                  "enum": [
+                    "light",
+                    "dark"
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "viewport",
+                "colorScheme"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "budgetTuples": {
             "type": "array",
             "items": {
               "type": "object",
@@ -3021,6 +3108,9 @@
                   "type": "string"
                 },
                 "hostDeferred": {
+                  "type": "boolean"
+                },
+                "budgetDeferred": {
                   "type": "boolean"
                 }
               },
@@ -3416,6 +3506,37 @@
               "additionalProperties": {}
             }
           },
+          "budgetTuples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "flow": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "viewport": {
+                  "type": "string"
+                },
+                "colorScheme": {
+                  "type": "string",
+                  "enum": [
+                    "light",
+                    "dark"
+                  ]
+                }
+              },
+              "required": [
+                "flow",
+                "state",
+                "viewport",
+                "colorScheme"
+              ],
+              "additionalProperties": {}
+            }
+          },
           "selection": {
             "type": "object",
             "properties": {
@@ -3643,7 +3764,62 @@
                           "type": "string",
                           "const": "deferred"
                         },
+                        "probeCoverage": {
+                          "type": "object",
+                          "properties": {
+                            "reached": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "candidates": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "routesProbed": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "routes": {
+                              "type": "number",
+                              "minimum": 0
+                            }
+                          },
+                          "required": [
+                            "reached",
+                            "candidates",
+                            "routesProbed",
+                            "routes"
+                          ],
+                          "additionalProperties": {}
+                        },
                         "timedOutTuples": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string"
+                              },
+                              "viewport": {
+                                "type": "string"
+                              },
+                              "colorScheme": {
+                                "type": "string",
+                                "enum": [
+                                  "light",
+                                  "dark"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "viewport",
+                              "colorScheme"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "budgetTuples": {
                           "type": "array",
                           "items": {
                             "type": "object",
@@ -3830,6 +4006,9 @@
                                 "type": "string"
                               },
                               "hostDeferred": {
+                                "type": "boolean"
+                              },
+                              "budgetDeferred": {
                                 "type": "boolean"
                               }
                             },
@@ -4186,6 +4365,76 @@
                 }
               ]
             }
+          },
+          "probeCoverage": {
+            "type": "object",
+            "properties": {
+              "reached": {
+                "type": "number",
+                "minimum": 0
+              },
+              "candidates": {
+                "type": "number",
+                "minimum": 0
+              },
+              "routesProbed": {
+                "type": "number",
+                "minimum": 0
+              },
+              "routes": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "reached",
+              "candidates",
+              "routesProbed",
+              "routes"
+            ],
+            "additionalProperties": {}
+          },
+          "budget": {
+            "type": "object",
+            "properties": {
+              "budgetMs": {
+                "type": "number",
+                "minimum": 0
+              },
+              "elapsedMs": {
+                "type": "number",
+                "minimum": 0
+              },
+              "reached": {
+                "type": "boolean"
+              },
+              "notReached": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "flow": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "flow",
+                    "state"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            },
+            "required": [
+              "budgetMs",
+              "elapsedMs",
+              "reached",
+              "notReached"
+            ],
+            "additionalProperties": {}
           }
         },
         "required": [
@@ -4710,7 +4959,11 @@
               },
               "verdict": {
                 "type": "string",
-                "const": "deferred"
+                "enum": [
+                  "deferred",
+                  "unjudged",
+                  "not-covered"
+                ]
               },
               "timedOutTuples": {
                 "type": "array",
@@ -4741,6 +4994,52 @@
                     "colorScheme"
                   ],
                   "additionalProperties": {}
+                }
+              },
+              "budgetTuples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "flow": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "viewport": {
+                      "type": "string"
+                    },
+                    "colorScheme": {
+                      "type": "string",
+                      "enum": [
+                        "light",
+                        "dark"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "flow",
+                    "state",
+                    "viewport",
+                    "colorScheme"
+                  ],
+                  "additionalProperties": {}
+                }
+              },
+              "verdictReason": {
+                "type": "string"
+              },
+              "unjudgedFlows": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "notCoveredFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
                 }
               },
               "selection": {
@@ -4970,7 +5269,62 @@
                               "type": "string",
                               "const": "deferred"
                             },
+                            "probeCoverage": {
+                              "type": "object",
+                              "properties": {
+                                "reached": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "candidates": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "routesProbed": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "routes": {
+                                  "type": "number",
+                                  "minimum": 0
+                                }
+                              },
+                              "required": [
+                                "reached",
+                                "candidates",
+                                "routesProbed",
+                                "routes"
+                              ],
+                              "additionalProperties": {}
+                            },
                             "timedOutTuples": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string"
+                                  },
+                                  "viewport": {
+                                    "type": "string"
+                                  },
+                                  "colorScheme": {
+                                    "type": "string",
+                                    "enum": [
+                                      "light",
+                                      "dark"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "viewport",
+                                  "colorScheme"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "budgetTuples": {
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -5157,6 +5511,9 @@
                                     "type": "string"
                                   },
                                   "hostDeferred": {
+                                    "type": "boolean"
+                                  },
+                                  "budgetDeferred": {
                                     "type": "boolean"
                                   }
                                 },
@@ -5513,6 +5870,34 @@
                     }
                   ]
                 }
+              },
+              "probeCoverage": {
+                "type": "object",
+                "properties": {
+                  "reached": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "candidates": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "routesProbed": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "routes": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "reached",
+                  "candidates",
+                  "routesProbed",
+                  "routes"
+                ],
+                "additionalProperties": {}
               }
             },
             "required": [
@@ -5911,6 +6296,12 @@
                 },
                 "ticket": {
                   "type": "string"
+                },
+                "verdict": {
+                  "type": "string"
+                },
+                "advisory": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -6168,6 +6559,12 @@
                         },
                         "ticket": {
                           "type": "string"
+                        },
+                        "verdict": {
+                          "type": "string"
+                        },
+                        "advisory": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -6286,6 +6683,11 @@
         ],
         "additionalProperties": {}
       }
+    },
+    {
+      "id": "learn",
+      "command": "learn",
+      "status": "experimental"
     },
     {
       "id": "learn harvest",
@@ -9304,6 +9706,14 @@
                     "id": {
                       "type": "string"
                     },
+                    "formerIds": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
                     "description": {
                       "type": "string"
                     },
@@ -10329,6 +10739,14 @@
                     },
                     "id": {
                       "type": "string"
+                    },
+                    "formerIds": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
                     "description": {
                       "type": "string"
@@ -14377,6 +14795,14 @@
           "updateCheck": {
             "type": "boolean"
           },
+          "report": {
+            "type": "boolean"
+          },
+          "reportId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
           "attribution": {
             "type": "object",
             "properties": {
@@ -18095,6 +18521,12 @@
                   },
                   "ticket": {
                     "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  },
+                  "advisory": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
