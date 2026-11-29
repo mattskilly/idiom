@@ -13,6 +13,7 @@ import {
 import type { BaseComparison } from "./base.js";
 import { checksConfigHash } from "./config-hash.js";
 import { tupleCoordinate, tupleCoordinateKey } from "./coordinate.js";
+import { rebaseHint } from "./rebase.js";
 import {
   type GitAncestry,
   gitAncestry,
@@ -140,7 +141,7 @@ export async function resolveRunBaseline(options: {
           git: options.git,
           comparisonCommit: options.comparisonCommit,
         });
-  return { path, selected };
+  return { path, selected, file };
 }
 
 export async function compareRunToBaseline(options: {
@@ -156,10 +157,11 @@ export async function compareRunToBaseline(options: {
   comparison?: BaseComparison | undefined;
 }) {
   const { validated, flow } = options;
-  const { path, selected } =
+  const { path, selected, file } =
     options.comparison === undefined
       ? await resolveRunBaseline(options)
       : {
+          file: undefined,
           path: options.comparison.path,
           selected: {
             record: options.comparison.record,
@@ -173,10 +175,16 @@ export async function compareRunToBaseline(options: {
             ),
           },
         };
-  if (selected === undefined)
+  if (selected === undefined) {
+    const rebase = await rebaseHint({
+      projectDirectory: validated.projectDirectory,
+      file,
+      onto: options.comparisonCommit ?? "HEAD",
+    });
     throw new IdiomError(
-      `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; run \`idiom baseline record ${flow.id}\` on main and commit it (a shallow clone may need the baseline commit fetched)`,
+      `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; ${rebase === undefined ? `run \`idiom baseline record ${flow.id}\` on main and commit it (a shallow clone may need the baseline commit fetched)` : `Fix: ${rebase}`}`,
     );
+  }
   const loaded = await loadRunTuples(validated, flow, options.runDirectory);
   // A design asset's mismatches always block, even when a baseline recorded
   // before the brief already holds them.

@@ -463,6 +463,22 @@ test("no triage state or a failing tracker still returns the conditions", async 
   expect(await openConditions(errored.storePath)).toHaveLength(2);
 });
 
+test("a resolved triage state files without asking for ticket states", async () => {
+  const project = await temporary();
+  const bare = memoryTracker({ triage: [] });
+  const filed = await reportConditions({
+    mode: "nightly",
+    projectDirectory: project,
+    observed: [expectation()],
+    cleared: [],
+    tracker: bare.tracker,
+    triageState: "Inbox",
+  });
+  expect(filed.outcomes[0]?.kind).toBe("created");
+  expect(bare.tickets[0]?.state).toBe("Inbox");
+  expect(bare.calls).not.toContain("states");
+});
+
 test("tracker off files nothing; ab runs without the build session's identity", async () => {
   const project = await temporary();
   await writeFile(join(project, "autobuild.toml"), "[commands]\n");

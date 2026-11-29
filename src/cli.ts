@@ -28,8 +28,10 @@ import {
   advanceFailed,
   advanceFailureLines,
   baselineAdvanceCommand,
+  baselineRebaseCommand,
   baselineRecordCommand,
   renderBaselineAdvance,
+  renderBaselineRebase,
   renderBaselineRecord,
   renderBaselineTiming,
 } from "./commands/baseline.js";
@@ -1329,6 +1331,40 @@ export function createProgram(
       },
     );
 
+  baselineCommand
+    .command("rebase <flow>")
+    .description(
+      "re-anchor baseline records whose commit left history to a commit with the same tree",
+    )
+    .option(
+      "--onto <rev>",
+      "rev whose first-parent history is searched (default HEAD)",
+    )
+    .option("--dry-run", "print each re-anchor and write nothing")
+    .action(
+      async (
+        flow: string,
+        options: { onto?: string; dryRun?: boolean },
+        command: Command,
+      ) => {
+        const shared = command.optsWithGlobals<SharedOptions>();
+        const result = await baselineRebaseCommand({
+          flow,
+          onto: options.onto,
+          dryRun: options.dryRun,
+          project: shared.project,
+          cwd: dependencies.cwd,
+        });
+        writeOut(renderBaselineRebase(result));
+        if (result.rebased.length === 0)
+          throw new CommanderError(
+            EXIT_CODES.failed,
+            "idiom.baseline-rebase-none",
+            "nothing was re-anchored",
+          );
+      },
+    );
+
   program
     .command("review")
     .description(
@@ -2519,6 +2555,10 @@ export function createProgram(
       "proposal directory without autobuild (default nightly.out, then .idiom/reports/nightly)",
     )
     .option(
+      "--triage-state <name>",
+      "the triage state to create tickets in when ab ticket states is unavailable (default nightly.triageState)",
+    )
+    .option(
       "--dry-run",
       "print what would be filed or updated; write no ticket, proposal or ledger",
     )
@@ -2550,6 +2590,7 @@ export function createProgram(
           label?: string[];
           tracker: "auto" | "autobuild" | "directory";
           out?: string;
+          triageState?: string;
           dryRun?: boolean;
           deferred: "fail" | "warn";
           probeBudget?: number;
@@ -2583,6 +2624,7 @@ export function createProgram(
           labels: options.label,
           tracker: options.tracker,
           out: options.out,
+          triageState: options.triageState,
           dryRun: options.dryRun,
           probeBudgetMs: options.probeBudget,
           dependencies: {
@@ -2595,8 +2637,8 @@ export function createProgram(
           options.json === true ? jsonPayload(result) : renderNightly(result),
         );
         for (const message of result.conditionMessages) writeErr(message);
-        // Exit: 2 a setup break or a flow could not run, 3 deferred, 1 a
-        // filing failed, else 0. Invariant: any unchecked flow exits 2.
+        // Exit: 2 a setup break, a flow could not run or filing was skipped,
+        // 3 deferred, 1 a filing failed, else 0. Invariant: any unchecked flow exits 2.
         // Advisory conditions (low probe reach) are reported, never an exit.
         const breakingNightly = breakingConditions(result.conditions);
         if (breakingNightly.length > 0)
@@ -2614,6 +2656,16 @@ export function createProgram(
             hint: first?.hint ?? "",
           });
         }
+        // Filing skipped exits 2 before deferral: the run filed nothing. The
+        // reason is on stdout's first line, so the headline doesn't repeat it.
+        if (result.filing.status === "skipped")
+          throw new RunFailure({
+            stage: "preflight",
+            cause: "tracker-unusable",
+            headline:
+              "nightly: no tickets filed: the autobuild tracker is unusable",
+            hint: "fix the tracker (ab ticket states --json), set nightly.triageState, or use --tracker directory",
+          });
         handleDeferral(
           result.flows.some((flow) => flow.deferred === true),
           options.deferred,

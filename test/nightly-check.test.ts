@@ -60,7 +60,8 @@ const fs = require("node:fs");
 const argv = process.argv.slice(2);
 fs.appendFileSync(process.env.AB_LOG, JSON.stringify(argv) + "\\n");
 const flag = (name) => argv[argv.indexOf(name) + 1];
-if (argv[1] === "states") process.stdout.write(JSON.stringify([{ name: "triage", roles: ["create", "triage"], tickets: 0 }]));
+if (argv[1] === "states" && process.env.AB_STATES_FAIL) { process.stderr.write(process.env.AB_STATES_FAIL); process.exit(1); }
+else if (argv[1] === "states") process.stdout.write(JSON.stringify([{ name: "triage", roles: ["create", "triage"], tickets: 0 }]));
 else if (argv[1] === "list") process.stdout.write("[]");
 else if (argv[1] === "create") {
   if (!fs.existsSync(process.env.AB_LOG + ".body")) fs.writeFileSync(process.env.AB_LOG + ".body", fs.readFileSync(flag("--body"), "utf8"));
@@ -118,11 +119,12 @@ else if (argv[1] === "create") {
     .map((line) => JSON.parse(line) as string[]);
   // The finding files first; then the two setup breaks, one ticket each:
   // booking has no baseline, and studio's expectation no longer matches.
+  // Conditions reuse the resolved triage state: one `states` call.
+  expect(result.filing).toEqual({ status: "filed" });
   expect(calls.map((argv) => argv[1])).toEqual([
     "states",
     "list",
     "create",
-    "states",
     "list",
     "create",
     "create",
@@ -142,4 +144,42 @@ else if (argv[1] === "create") {
   expect(body).toContain("Done when `idiom check studio --since-baseline`");
   // A stored --from run carries no run record, so it digests as partial.
   expect(result.digest).toEqual([]);
+
+  // A tracker that cannot discover states: the same checks, the same
+  // unchecked entries and digest, and proposals instead of tickets.
+  await writeFile(log, "");
+  const fallback = await nightlyCommand({
+    project,
+    cwd: project,
+    dependencies: {
+      environment: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        AB_LOG: log,
+        AB_STATES_FAIL: 'ticket source "jira" does not support state discovery',
+      },
+      check: (options) => checkWithReview({ ...options, from: "later" }),
+    },
+  });
+  expect(fallback.filing).toEqual({
+    status: "fallback",
+    reason: expect.stringContaining("does not support state discovery"),
+  });
+  expect(fallback.flows.map((flow) => flow.status)).toEqual(
+    result.flows.map((flow) => flow.status),
+  );
+  expect(fallback.unchecked).toEqual(result.unchecked);
+  expect(fallback.digest).toEqual(result.digest);
+  expect(fallback.outcomes.map((outcome) => outcome.kind)).toEqual(["created"]);
+  const fallbackLines = renderNightly(fallback).split("\n");
+  expect(fallbackLines[0]).toMatch(/^filing: autobuild tracker unusable \(/);
+  expect(fallbackLines[1]).toMatch(
+    /^not checked: booking \(baseline-missing: /,
+  );
+  expect(
+    (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => (JSON.parse(line) as string[])[1]),
+  ).toEqual(["states"]);
 }, 60_000);

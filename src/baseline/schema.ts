@@ -25,6 +25,11 @@ export const baselineTupleSchema = z
 export const baselineRecordSchema = z
   .object({
     commit: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/),
+    /** The commit's git tree id: lets `baseline rebase` re-anchor after a history move. */
+    tree: z
+      .string()
+      .regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/)
+      .optional(),
     recordedAt: z.iso.datetime(),
     idiomVersion: z.string().min(1),
     configHash: z.string().regex(/^sha256:[0-9a-f]{64}$/),

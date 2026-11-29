@@ -38,16 +38,16 @@ var init_presentation = __esm({
 
 // src/baseline/render.ts
 function comparisonHeadline(baseline) {
-  const short7 = (commit) => commit.slice(0, 12);
+  const short8 = (commit) => commit.slice(0, 12);
   const behindHead = `${baseline.distance} commit(s) behind HEAD`;
   const notes = baseline.notes ?? [];
   if (baseline.source === void 0 || baseline.base === void 0)
     return [
-      `Baseline: ${short7(baseline.commit)} (${behindHead}, recorded ${baseline.recordedAt})`
+      `Baseline: ${short8(baseline.commit)} (${behindHead}, recorded ${baseline.recordedAt})`
     ];
-  const base = short7(baseline.base);
-  const stored = baseline.baselineCommit === void 0 ? void 0 : `${short7(baseline.baselineCommit)}, ${baseline.behindBase ?? 0} commit(s) behind base with no UI changes since`;
-  const line4 = baseline.source === "fallback" ? `Baseline: ${short7(baseline.baselineCommit ?? baseline.commit)} (${baseline.behindBase ?? "?"} commit(s) behind base ${base}; findings already at the base may be counted as new)` : baseline.source === "base-capture" ? `Base: ${base} (captured at the base; ${behindHead})` : baseline.source === "base-cache" ? `Base: ${base} (cached base capture${stored === void 0 ? "" : ` of ${stored}`}; ${behindHead})` : `Base: ${base} (baseline ${stored ?? "recorded at the base"}; ${behindHead})`;
+  const base = short8(baseline.base);
+  const stored = baseline.baselineCommit === void 0 ? void 0 : `${short8(baseline.baselineCommit)}, ${baseline.behindBase ?? 0} commit(s) behind base with no UI changes since`;
+  const line4 = baseline.source === "fallback" ? `Baseline: ${short8(baseline.baselineCommit ?? baseline.commit)} (${baseline.behindBase ?? "?"} commit(s) behind base ${base}; findings already at the base may be counted as new)` : baseline.source === "base-capture" ? `Base: ${base} (captured at the base; ${behindHead})` : baseline.source === "base-cache" ? `Base: ${base} (cached base capture${stored === void 0 ? "" : ` of ${stored}`}; ${behindHead})` : `Base: ${base} (baseline ${stored ?? "recorded at the base"}; ${behindHead})`;
   return [line4, ...notes.map((note) => `Note: ${note}`)];
 }
 function baselineStaleWarning(baseline) {
@@ -2980,7 +2980,9 @@ var init_project = __esm({
           )
         ).min(1).optional(),
         /** Proposal directory without autobuild; default .idiom/reports/nightly. */
-        out: z9.string().min(1).optional()
+        out: z9.string().min(1).optional(),
+        /** The state nightly creates tickets in when `ab ticket states` is unavailable; must be a triage-role state when discovery works. */
+        triageState: z9.string().min(1).optional()
       }).strict().optional(),
       /** `idiom escalations`: whether `idiom watch` answers settled escalations each pass. */
       escalations: z9.object({
@@ -13190,6 +13192,8 @@ var init_schema2 = __esm({
     }).strict();
     baselineRecordSchema = z27.object({
       commit: z27.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/),
+      /** The commit's git tree id: lets `baseline rebase` re-anchor after a history move. */
+      tree: z27.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).optional(),
       recordedAt: z27.iso.datetime(),
       idiomVersion: z27.string().min(1),
       configHash: z27.string().regex(/^sha256:[0-9a-f]{64}$/),
@@ -13270,7 +13274,7 @@ async function writeBaselineRecord(path, flow, record5) {
       (a, b) => tupleCoordinateKey(a).localeCompare(tupleCoordinateKey(b))
     )
   };
-  const file = baselineFileSchema.parse({
+  await writeBaselineFile(path, {
     version: 1,
     flow,
     records: [
@@ -13278,6 +13282,10 @@ async function writeBaselineRecord(path, flow, record5) {
       ...existing?.records.filter((item) => item.commit !== record5.commit) ?? []
     ].slice(0, MAX_RECORDS)
   });
+  return { replaced };
+}
+async function writeBaselineFile(path, contents) {
+  const file = baselineFileSchema.parse(contents);
   await mkdir9(dirname15(path), { recursive: true });
   const temporary = `${path}.${randomUUID5()}.tmp`;
   try {
@@ -13287,7 +13295,6 @@ async function writeBaselineRecord(path, flow, record5) {
   } finally {
     await rm8(temporary, { force: true });
   }
-  return { replaced };
 }
 var MAX_RECORDS;
 var init_store = __esm({
@@ -21050,8 +21057,8 @@ function keycap(element) {
   if (text7 === "" || element.rect.height > 32) return false;
   if (element.tag === "kbd")
     return text7.length <= 12 && element.rect.width <= 96;
-  const short7 = [...graphemes.segment(text7)].length <= 2 || keyNames.has(text7.toLowerCase());
-  return short7 && element.rect.width <= 64;
+  const short8 = [...graphemes.segment(text7)].length <= 2 || keyNames.has(text7.toLowerCase());
+  return short8 && element.rect.width <= 64;
 }
 function illustrationTest(elements) {
   const holdsControl = /* @__PURE__ */ new Set();
@@ -32882,9 +32889,9 @@ var init_negative_spacing = __esm({
 // src/checks/nested-border.ts
 function cornerRadius(value, element) {
   const first = value.trim().split(/\s+/)[0] ?? "";
-  const short7 = Math.min(element.rect.width, element.rect.height);
-  const raw = first.endsWith("%") ? px(first) / 100 * short7 : px(first);
-  return Math.max(0, Math.min(raw, short7 / 2));
+  const short8 = Math.min(element.rect.width, element.rect.height);
+  const raw = first.endsWith("%") ? px(first) / 100 * short8 : px(first);
+  return Math.max(0, Math.min(raw, short8 / 2));
 }
 function frame(element) {
   const styles = element.styles;
@@ -35019,8 +35026,8 @@ function dividerKind(element, wrappers) {
 }
 function radiusOf(element) {
   const { width, height } = element.rect;
-  const short7 = Math.min(width, height);
-  if (short7 < 1) return void 0;
+  const short8 = Math.min(width, height);
+  if (short8 < 1) return void 0;
   const square = Math.abs(width - height) <= 1;
   const styles = element.styles;
   let largest;
@@ -35036,11 +35043,11 @@ function radiusOf(element) {
     let value;
     let effective;
     if (first.endsWith("%")) {
-      effective = amount / 100 * short7;
+      effective = amount / 100 * short8;
       value = square && amount >= 50 ? { kind: "full" } : amount === 0 ? { kind: "px", px: 0 } : { kind: "ellipse", percent: round(amount) };
     } else {
       effective = amount;
-      value = amount > 0 && amount >= short7 / 2 - 0.5 ? { kind: "full", px: amount } : { kind: "px", px: Math.round(amount * 2) / 2 };
+      value = amount > 0 && amount >= short8 / 2 - 0.5 ? { kind: "full", px: amount } : { kind: "px", px: Math.round(amount * 2) / 2 };
     }
     if (largest === void 0 || effective > largest.effective)
       largest = { value, effective };
@@ -40518,7 +40525,7 @@ async function selectBaselineRecord(options) {
     );
     if (ancestor === void 0)
       throw new IdiomError(
-        `cannot establish baseline ancestry for ${record5.commit}; fetch the missing commit and full Git history (git fetch --unshallow for shallow clones) and retry`
+        `cannot establish baseline ancestry for ${record5.commit}; fetch the missing commit and full Git history (git fetch --unshallow for shallow clones) and retry${record5.tree === void 0 ? "" : `; if the repository moved to new history, run idiom baseline rebase ${options.file.flow}`}`
       );
     if (!ancestor) continue;
     reachable.push({
@@ -40568,6 +40575,141 @@ var init_resolve2 = __esm({
         );
       }
     };
+  }
+});
+
+// src/baseline/rebase.ts
+async function commitTree(cwd, commit, git2 = readGit) {
+  try {
+    const tree2 = (await git2(cwd, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`])).trim();
+    return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tree2) ? tree2 : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function recordTree(cwd, flow, record5, git2 = readGit) {
+  if (record5.tree !== void 0) return { tree: record5.tree };
+  const tree2 = await commitTree(cwd, record5.commit, git2);
+  return tree2 === void 0 ? {
+    reason: `no tree recorded; re-record with idiom baseline record ${flow}`
+  } : { tree: tree2 };
+}
+async function firstParentTrees(cwd, onto, git2 = readGit) {
+  const output2 = await git2(cwd, [
+    "log",
+    "--first-parent",
+    "-n",
+    String(REBASE_SEARCH_LIMIT),
+    "--format=%H %T",
+    onto
+  ]);
+  const trees = /* @__PURE__ */ new Map();
+  for (const line4 of output2.split("\n")) {
+    const [commit, tree2] = line4.trim().split(" ");
+    if (commit === void 0 || tree2 === void 0) continue;
+    if (!trees.has(tree2)) trees.set(tree2, commit);
+  }
+  return trees;
+}
+async function resolveOnto(cwd, rev, git2 = readGit) {
+  try {
+    return (await git2(cwd, ["rev-parse", "--verify", `${rev}^{commit}`])).trim();
+  } catch (error) {
+    throw new IdiomError(
+      `cannot resolve --onto ${rev}: ${error instanceof Error ? error.message.trim() : String(error)}`
+    );
+  }
+}
+async function planRebase(options) {
+  const git2 = options.git ?? readGit;
+  const ancestry = options.ancestry ?? gitAncestry;
+  const cwd = options.projectDirectory;
+  const label7 = options.ontoLabel ?? short2(options.onto);
+  const reachable = /* @__PURE__ */ new Set();
+  const candidates = [];
+  for (const record5 of options.file.records) {
+    const ancestor = await ancestry.isAncestor(cwd, record5.commit, options.onto).catch(() => void 0);
+    if (ancestor === true) reachable.add(record5.commit);
+    else candidates.push(record5);
+  }
+  const trees = candidates.length === 0 ? /* @__PURE__ */ new Map() : await firstParentTrees(cwd, options.onto, git2);
+  const claimed = new Set(reachable);
+  const outcomes = /* @__PURE__ */ new Map();
+  for (const record5 of candidates) {
+    const found2 = await recordTree(cwd, options.file.flow, record5, git2);
+    if ("reason" in found2) {
+      outcomes.set(record5, {
+        status: "unchanged",
+        commit: record5.commit,
+        reason: found2.reason
+      });
+      continue;
+    }
+    const target3 = trees.get(found2.tree);
+    if (target3 === void 0) {
+      outcomes.set(record5, {
+        status: "unchanged",
+        commit: record5.commit,
+        reason: `no commit with tree ${short2(found2.tree)} in the last ${REBASE_SEARCH_LIMIT.toLocaleString("en-US")} first-parent commits of ${label7}`
+      });
+      continue;
+    }
+    if (claimed.has(target3)) {
+      outcomes.set(record5, {
+        status: "unchanged",
+        commit: record5.commit,
+        reason: `a record already exists at ${short2(target3)}`
+      });
+      continue;
+    }
+    claimed.add(target3);
+    outcomes.set(record5, {
+      status: "rebased",
+      from: record5.commit,
+      to: target3,
+      tree: found2.tree
+    });
+  }
+  return options.file.records.map(
+    (record5) => outcomes.get(record5) ?? { status: "reachable", commit: record5.commit }
+  );
+}
+function applyRebase(file, outcomes) {
+  return {
+    ...file,
+    records: file.records.map((record5, index) => {
+      const outcome2 = outcomes[index];
+      if (outcome2?.status !== "rebased") return record5;
+      const { commit: _commit, tree: _tree, ...rest } = record5;
+      return { commit: outcome2.to, tree: outcome2.tree, ...rest };
+    })
+  };
+}
+async function rebaseHint(options) {
+  if (options.file === void 0 || options.file.records.length === 0)
+    return void 0;
+  try {
+    const first = (await planRebase({
+      projectDirectory: options.projectDirectory,
+      file: options.file,
+      onto: options.onto,
+      git: options.git,
+      ancestry: options.ancestry
+    })).find((outcome2) => outcome2.status === "rebased");
+    return first?.status === "rebased" ? `idiom baseline rebase ${options.file.flow} (same content at ${short2(first.to)})` : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var REBASE_SEARCH_LIMIT, short2;
+var init_rebase = __esm({
+  "src/baseline/rebase.ts"() {
+    "use strict";
+    init_git();
+    init_errors();
+    init_resolve2();
+    REBASE_SEARCH_LIMIT = 1e4;
+    short2 = (sha) => sha.slice(0, 12);
   }
 });
 
@@ -40655,11 +40797,12 @@ async function resolveRunBaseline(options) {
     git: options.git,
     comparisonCommit: options.comparisonCommit
   });
-  return { path, selected: selected2 };
+  return { path, selected: selected2, file };
 }
 async function compareRunToBaseline(options) {
   const { validated, flow } = options;
-  const { path, selected: selected2 } = options.comparison === void 0 ? await resolveRunBaseline(options) : {
+  const { path, selected: selected2, file } = options.comparison === void 0 ? await resolveRunBaseline(options) : {
+    file: void 0,
     path: options.comparison.path,
     selected: {
       record: options.comparison.record,
@@ -40672,10 +40815,16 @@ async function compareRunToBaseline(options) {
       )
     }
   };
-  if (selected2 === void 0)
+  if (selected2 === void 0) {
+    const rebase = await rebaseHint({
+      projectDirectory: validated.projectDirectory,
+      file,
+      onto: options.comparisonCommit ?? "HEAD"
+    });
     throw new IdiomError(
-      `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; run \`idiom baseline record ${flow.id}\` on main and commit it (a shallow clone may need the baseline commit fetched)`
+      `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; ${rebase === void 0 ? `run \`idiom baseline record ${flow.id}\` on main and commit it (a shallow clone may need the baseline commit fetched)` : `Fix: ${rebase}`}`
     );
+  }
   const loaded = await loadRunTuples(validated, flow, options.runDirectory);
   const pinned = (await readDesignAssets(validated.projectDirectory)).map(
     (brief) => `idiom:brief-mismatch:${brief.slug}:`
@@ -40729,6 +40878,7 @@ var init_compare2 = __esm({
     init_evaluate();
     init_config_hash();
     init_coordinate();
+    init_rebase();
     init_resolve2();
     init_store();
     identities = (finding) => [
@@ -55252,7 +55402,16 @@ function unjudgedClause(flows) {
   ].join("; ");
 }
 function advanceFix(flows) {
-  return `idiom baseline advance ${flows[0]?.flow ?? "<flow>"}${flows.length > 1 ? " (each flow)" : ""}`;
+  const rebases = flows.flatMap(
+    (entry2) => entry2.rebase === void 0 ? [] : [entry2.rebase]
+  );
+  const rest = flows.filter((entry2) => entry2.rebase === void 0);
+  return [
+    ...rebases,
+    ...rest.length || !rebases.length ? [
+      `idiom baseline advance ${rest[0]?.flow ?? "<flow>"}${rest.length > 1 ? " (each flow)" : ""}`
+    ] : []
+  ].join("; ");
 }
 function gateVerdict(options) {
   const unjudged = [
@@ -56225,7 +56384,7 @@ var init_version2 = __esm({
     init_version();
     SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
     IDIOM_VERSION = readPackageVersion();
-    IDIOM_BUILD_COMMIT = true ? "fee61202892f63425516a31aa058fa982f731bdf" : "unknown";
+    IDIOM_BUILD_COMMIT = true ? "73f4cea7301df2d40356de79bdf43c3baedd1ffb" : "unknown";
     IDIOM_VERSION_DISPLAY = `${IDIOM_VERSION} (${IDIOM_BUILD_COMMIT.slice(0, 7)}) \xB7 interface ${INTERFACE_VERSION}`;
     IDIOM_PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
   }
@@ -82558,9 +82717,11 @@ async function assembleBaselineRecord(validated, loaded, options = {}) {
     tuples.set(key5, tuple);
   }
   for (const key5 of failed) tuples.delete(key5);
+  const tree2 = await commitTree(validated.projectDirectory, loaded.commit);
   return {
     record: {
       commit: loaded.commit,
+      ...tree2 === void 0 ? {} : { tree: tree2 },
       recordedAt: (/* @__PURE__ */ new Date()).toISOString(),
       idiomVersion: IDIOM_VERSION,
       configHash: checksConfigHash(validated.project.checks),
@@ -82673,6 +82834,7 @@ var init_record3 = __esm({
     init_version2();
     init_config_hash();
     init_coordinate();
+    init_rebase();
     init_resolve2();
     init_store();
     STATE_BUDGET_STAGE = "state-budget";
@@ -82768,7 +82930,7 @@ async function resolveBaseComparison(options) {
     if (ancestor !== true) {
       if (ancestor === void 0 && entry2.source === "baseline")
         notes.push(
-          `cannot establish ancestry of baseline ${entry2.record.commit.slice(0, 12)}; ignored (fetch full history to use it)`
+          `cannot establish ancestry of baseline ${entry2.record.commit.slice(0, 12)}; ignored (fetch full history to use it${entry2.record.tree === void 0 ? "" : `, or if the repository moved to new history, run idiom baseline rebase ${options.flow}`})`
         );
       continue;
     }
@@ -82818,7 +82980,7 @@ async function resolveBaseComparison(options) {
     notes
   };
 }
-function composeBaseRecord(base, layers) {
+function composeBaseRecord(base, layers, baseTree) {
   const first = layers[0];
   if (first === void 0)
     throw new IdiomError("a base record needs at least one layer");
@@ -82828,9 +82990,12 @@ function composeBaseRecord(base, layers) {
       const key5 = tupleCoordinateKey(tuple);
       if (!tuples.has(key5)) tuples.set(key5, tuple);
     }
+  const { commit: _commit, tree: firstTree, ...rest } = first;
+  const tree2 = baseTree ?? (first.commit === base ? firstTree : void 0);
   return {
-    ...first,
     commit: base,
+    ...tree2 === void 0 ? {} : { tree: tree2 },
+    ...rest,
     tuples: [...tuples.values()]
   };
 }
@@ -83185,6 +83350,8 @@ async function advanceBaselines(options) {
       for (const { file, flow } of validated.flows) {
         const id2 = flow.id;
         const flowFile = `.idiom/flows/${basename10(file)}`;
+        const start = flows.length;
+        let rebase;
         try {
           if (!await exists24(flowFile)) {
             flows.push({
@@ -83200,7 +83367,7 @@ async function advanceBaselines(options) {
                 return parse11(JSON.parse(await at(path2)));
               } catch (error) {
                 throw new TargetConfigError(
-                  `${path2} at ${target3} ${short2(commit)} cannot be read: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+                  `${path2} at ${target3} ${short3(commit)} cannot be read: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
                 );
               }
             };
@@ -83221,7 +83388,7 @@ async function advanceBaselines(options) {
               }).selected;
             } catch (error) {
               throw new TargetConfigError(
-                `${flowFile} at ${target3} ${short2(commit)} selects no tuples: ${error instanceof Error ? error.message : String(error)}`
+                `${flowFile} at ${target3} ${short3(commit)} selects no tuples: ${error instanceof Error ? error.message : String(error)}`
               );
             }
             return selected2.map((tuple) => ({
@@ -83252,6 +83419,16 @@ async function advanceBaselines(options) {
             git: git2,
             ancestry
           });
+          if (resolution.fallback === void 0 && resolution.covering.length === 0)
+            rebase = await rebaseHint({
+              projectDirectory,
+              file: await readBaselineFile(committedPath(id2)).catch(
+                () => void 0
+              ),
+              onto: commit,
+              git: git2,
+              ancestry
+            });
           const onlyTarget = (record6) => ({
             ...record6,
             tuples: record6.tuples.filter(
@@ -83281,7 +83458,7 @@ async function advanceBaselines(options) {
                 flow: id2,
                 status: "current",
                 ...resolution.covering[0] === void 0 ? {} : {
-                  reason: `covered by ${short2(resolution.covering[0].record.commit)}`
+                  reason: `covered by ${short3(resolution.covering[0].record.commit)}`
                 }
               });
               continue;
@@ -83289,7 +83466,8 @@ async function advanceBaselines(options) {
             const record6 = onlyTarget(
               composeBaseRecord(
                 commit,
-                resolution.covering.map((candidate2) => candidate2.record)
+                resolution.covering.map((candidate2) => candidate2.record),
+                await commitTree(repository, commit, git2)
               )
             );
             const path2 = committedPath(id2);
@@ -83359,10 +83537,14 @@ async function advanceBaselines(options) {
             continue;
           }
           const composed = onlyTarget(
-            composeBaseRecord(commit, [
-              record5,
-              ...resolution.covering.map((candidate2) => candidate2.record)
-            ])
+            composeBaseRecord(
+              commit,
+              [
+                record5,
+                ...resolution.covering.map((candidate2) => candidate2.record)
+              ],
+              await commitTree(repository, commit, git2)
+            )
           );
           const newer3 = await newerRecord(id2);
           if (newer3 !== void 0) {
@@ -83395,6 +83577,9 @@ async function advanceBaselines(options) {
             failedTuples: [],
             reason: error.message
           });
+        } finally {
+          if (rebase !== void 0)
+            for (const entry2 of flows.slice(start)) entry2.rebase = rebase;
         }
       }
       return {
@@ -83432,7 +83617,7 @@ async function fetchTarget(repository, target3, git2) {
   }
   return `fetched ${remote}/${branch}`;
 }
-var DEFAULT_ADVANCE_WAIT_MS, ADVANCE_STALE_MS, short2, advanceFailed, TargetConfigError;
+var DEFAULT_ADVANCE_WAIT_MS, ADVANCE_STALE_MS, short3, advanceFailed, TargetConfigError;
 var init_advance = __esm({
   "src/baseline/advance.ts"() {
     "use strict";
@@ -83445,11 +83630,12 @@ var init_advance = __esm({
     init_base();
     init_base_cache();
     init_lock();
+    init_rebase();
     init_resolve2();
     init_store();
     DEFAULT_ADVANCE_WAIT_MS = 30 * 60 * 1e3;
     ADVANCE_STALE_MS = 2 * 60 * 60 * 1e3;
-    short2 = (commit) => commit.slice(0, 12);
+    short3 = (commit) => commit.slice(0, 12);
     advanceFailed = (result2) => result2.flows.some((flow) => flow.status === "failed");
     TargetConfigError = class extends Error {
     };
@@ -83525,7 +83711,7 @@ function resumeRefusal(record5, current) {
   if (record5.captureSettingsIdentity === void 0)
     return "it predates resumable captures (no capture settings identity recorded)";
   if (record5.source.commit !== current.commit)
-    return `it captured ${short3(record5.source.commit)} but HEAD is ${short3(current.commit)}`;
+    return `it captured ${short4(record5.source.commit)} but HEAD is ${short4(current.commit)}`;
   if (record5.source.dirty) return "its captured tree was dirty";
   if (current.dirty) return "the working tree is dirty";
   if (record5.idiomVersion !== void 0 && record5.idiomVersion !== current.idiomVersion)
@@ -83876,7 +84062,7 @@ async function composeResumedRun(options) {
     throw error;
   }
 }
-var short3, label6;
+var short4, label6;
 var init_resume = __esm({
   "src/baseline/resume.ts"() {
     "use strict";
@@ -83886,7 +84072,7 @@ var init_resume = __esm({
     init_run_record();
     init_errors();
     init_record3();
-    short3 = (commit) => commit.slice(0, 12);
+    short4 = (commit) => commit.slice(0, 12);
     label6 = (tuple) => `${tuple.state}/${tuple.viewport}/${tuple.colorScheme}`;
   }
 });
@@ -84165,33 +84351,101 @@ function renderBaselineAdvance(result2) {
   const lines2 = result2.flows.map((flow) => {
     switch (flow.status) {
       case "advanced":
-        return `advanced ${flow.flow} to ${result2.target} ${short4(result2.commit)}: ${flow.findingCount ?? 0} finding(s) across ${flow.tupleCount ?? 0} tuple(s) ${flow.reason === "from the base cache" ? "from the base cache" : "\u2192 base cache"}${flow.path === void 0 ? "" : `; committed baseline \u2192 ${flow.path}. Commit it.`}`;
+        return `advanced ${flow.flow} to ${result2.target} ${short5(result2.commit)}: ${flow.findingCount ?? 0} finding(s) across ${flow.tupleCount ?? 0} tuple(s) ${flow.reason === "from the base cache" ? "from the base cache" : "\u2192 base cache"}${flow.path === void 0 ? "" : `; committed baseline \u2192 ${flow.path}. Commit it.`}`;
       case "current":
-        return `current ${flow.flow} at ${short4(result2.commit)}: the stored baseline already covers it`;
+        return `current ${flow.flow} at ${short5(result2.commit)}: the stored baseline already covers it`;
       case "superseded":
-        return `superseded ${flow.flow}: baseline ${short4(flow.supersededBy)} is newer than ${short4(result2.commit)}; left unchanged`;
+        return `superseded ${flow.flow}: baseline ${short5(flow.supersededBy)} is newer than ${short5(result2.commit)}; left unchanged`;
       case "absent":
         return `absent ${flow.flow}: ${flow.reason ?? `not on ${result2.target} yet`}`;
       case "failed":
-        return `FAILED ${flow.flow} at ${short4(result2.commit)}: ${flow.reason ?? "capture failed"}; ${flow.previous === void 0 ? "no baseline recorded yet" : `kept baseline ${short4(flow.previous)}`}`;
+        return `FAILED ${flow.flow} at ${short5(result2.commit)}: ${flow.reason ?? "capture failed"}; ${flow.previous === void 0 ? "no baseline recorded yet" : `kept baseline ${short5(flow.previous)}`}`;
     }
     return "";
   });
+  for (const [index, flow] of [...result2.flows.entries()].reverse())
+    if (flow.rebase !== void 0)
+      lines2.splice(
+        index + 1,
+        0,
+        `  ${flow.flow}: no baseline reaches ${short5(result2.commit)}, but the same content is in its history \u2014 Fix: ${flow.rebase}`
+      );
   if (result2.flows.length === 0) lines2.push("No flows to advance.");
   return lines2.join("\n");
 }
 function advanceFailureLines(result2) {
   return result2.flows.filter((flow) => flow.status === "failed").map(
-    (flow) => `idiom: baseline advance failed for ${flow.flow} at ${short4(result2.commit)}: ${flow.reason ?? "capture failed"}; the previous baseline is unchanged`
+    (flow) => `idiom: baseline advance failed for ${flow.flow} at ${short5(result2.commit)}: ${flow.reason ?? "capture failed"}; the previous baseline is unchanged`
   );
 }
-var reportsOf, short4;
+async function baselineRebaseCommand(options) {
+  const validated = await validateForRun(options);
+  const flow = validated.flows[0]?.flow;
+  if (flow === void 0) throw new IdiomError(`unknown flow ${options.flow}`);
+  const onto = options.onto ?? "HEAD";
+  const ontoCommit = await resolveOnto(validated.projectDirectory, onto);
+  const path = baselinePath(
+    baselineDirectory(
+      validated.stateProjectDirectory ?? validated.projectDirectory,
+      validated.project
+    ),
+    flow.id
+  );
+  const file = await readBaselineFile(path);
+  if (file === void 0)
+    throw new IdiomError(
+      `no baseline file for ${flow.id} at ${path}; record one with idiom baseline record ${flow.id}`
+    );
+  if (file.flow !== flow.id)
+    throw new IdiomError(
+      `baseline ${path} belongs to flow ${file.flow}, not ${flow.id}`
+    );
+  const outcomes = await planRebase({
+    projectDirectory: validated.projectDirectory,
+    file,
+    onto: ontoCommit,
+    ontoLabel: onto
+  });
+  const rebased = outcomes.flatMap(
+    (outcome2) => outcome2.status === "rebased" ? [{ from: outcome2.from, to: outcome2.to, tree: outcome2.tree }] : []
+  );
+  const dryRun = options.dryRun === true;
+  const written = !dryRun && rebased.length > 0;
+  if (written) await writeBaselineFile(path, applyRebase(file, outcomes));
+  return {
+    flow: flow.id,
+    path,
+    onto,
+    ontoCommit,
+    dryRun,
+    written,
+    rebased,
+    unchanged: outcomes.flatMap(
+      (outcome2) => outcome2.status === "unchanged" ? [{ commit: outcome2.commit, reason: outcome2.reason }] : []
+    ),
+    reachable: outcomes.filter((outcome2) => outcome2.status === "reachable").length
+  };
+}
+function renderBaselineRebase(result2) {
+  return [
+    ...result2.rebased.map(
+      (entry2) => `${result2.dryRun ? "would re-anchor" : "re-anchored"} ${short5(entry2.from)} \u2192 ${short5(entry2.to)} (tree ${short5(entry2.tree)})`
+    ),
+    ...result2.unchanged.map(
+      (entry2) => `left ${short5(entry2.commit)}: ${entry2.reason}`
+    ),
+    `${result2.rebased.length} ${result2.dryRun ? "would be re-anchored" : "re-anchored"}, ${result2.unchanged.length} left unchanged, ${result2.reachable} already reachable${result2.written ? `; commit ${result2.path}` : ""}`
+  ].join("\n");
+}
+var reportsOf, short5;
 var init_baseline2 = __esm({
   "src/commands/baseline.ts"() {
     "use strict";
     init_advance();
+    init_rebase();
     init_record3();
     init_resume();
+    init_store();
     init_resolve();
     init_run();
     init_run_record();
@@ -84204,7 +84458,7 @@ var init_baseline2 = __esm({
     init_version2();
     init_advance();
     reportsOf = (validated) => join59(validated.projectDirectory, ".idiom", "reports");
-    short4 = (commit) => (commit ?? "").slice(0, 12);
+    short5 = (commit) => (commit ?? "").slice(0, 12);
   }
 });
 
@@ -90257,7 +90511,7 @@ async function checkWithReview(options) {
     baselineNotApplied = `baseline not applied: ${comparisonUnavailable}`;
   }
   if (recordedMode && comparison2 === void 0) {
-    const { selected: selected2, path } = await resolveRunBaseline({
+    const { selected: selected2, path, file } = await resolveRunBaseline({
       validated,
       flow,
       baselineFile,
@@ -90265,16 +90519,22 @@ async function checkWithReview(options) {
       cwd: options.cwd
     });
     if (selected2 === void 0) {
+      const rebase = await rebaseHint({
+        projectDirectory: validated.projectDirectory,
+        file,
+        onto: options.executionContext?.commit ?? "HEAD"
+      });
       if (sinceBaseline === true || baselineFile !== void 0)
         throw new RunFailure({
           stage: "preflight",
           cause: "baseline-missing",
           headline: `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}`,
-          hint: `run idiom baseline record ${flow.id} on a clean committed tree and commit it`
+          // The same content is in history: re-anchor rather than re-record.
+          hint: rebase ?? `run idiom baseline record ${flow.id} on a clean committed tree and commit it`
         });
       if (bootstrapBaseline === false) {
         recordedMode = false;
-        baselineNotApplied = "baseline not applied: no reachable recorded baseline; changed checks never initialize one";
+        baselineNotApplied = `baseline not applied: no reachable recorded baseline; changed checks never initialize one${rebase === void 0 ? "" : `; Fix: ${rebase}`}`;
       } else
         bootstrap = {
           validated,
@@ -91013,6 +91273,7 @@ var init_check2 = __esm({
     "use strict";
     init_check_state();
     init_compare2();
+    init_rebase();
     init_record3();
     init_render();
     init_summary();
@@ -91118,16 +91379,22 @@ async function checkChanged(options) {
         `production capture requires server.production; ${productionConfigExample}`
       );
     if (!options.all && options.baseline === void 0 && (options.sinceBaseline || options.baselineFile !== void 0)) {
-      const { selected: selected2, path } = await resolveRunBaseline({
+      const { selected: selected2, path, file } = await resolveRunBaseline({
         validated,
         flow,
         baselineFile: options.baselineFile,
         cwd: options.cwd
       });
-      if (!selected2)
+      if (!selected2) {
+        const rebase = await rebaseHint({
+          projectDirectory: validated.projectDirectory,
+          file,
+          onto: "HEAD"
+        });
         throw new IdiomError(
-          `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; run idiom baseline record ${flow.id}`
+          `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; ${rebase === void 0 ? `run idiom baseline record ${flow.id}` : `Fix: ${rebase}`}`
         );
+      }
     } else if (options.baseline !== void 0) {
       await loadRunTuples(
         validated,
@@ -91323,6 +91590,7 @@ var init_check_changed = __esm({
     init_base();
     init_compare2();
     init_config_hash();
+    init_rebase();
     init_run_budget();
     init_scope();
     init_git();
@@ -91411,9 +91679,13 @@ function fromRunFailure(error, options) {
     return baselineMissing({
       mode: options.mode,
       flow: options.flow,
-      what: error.headline
+      what: error.headline,
+      fix: rebaseFix(error)
     });
   return void 0;
+}
+function rebaseFix(error) {
+  return error.cause === "baseline-missing" && error.hint.startsWith("idiom baseline rebase ") ? error.hint : void 0;
 }
 function baselineMissing(options) {
   return {
@@ -91423,7 +91695,7 @@ function baselineMissing(options) {
     flows: [options.flow],
     subcause: "baseline-missing",
     what: oneLine(options.what),
-    fix: `idiom baseline record ${options.flow} on a clean main and commit .idiom/baselines`
+    fix: options.fix ?? `idiom baseline record ${options.flow} on a clean main and commit .idiom/baselines`
   };
 }
 function mergeAppStart(conditions) {
@@ -110705,7 +110977,7 @@ init_evaluate();
 init_git2();
 init_lookup();
 init_tickets();
-var short5 = (sha) => sha.slice(0, 7);
+var short6 = (sha) => sha.slice(0, 7);
 function refuse(headline, hint) {
   return new RunFailure({
     stage: "preflight",
@@ -110744,7 +111016,7 @@ async function bisectFinding(options) {
   const repository = await repositoryRoot(state, git2);
   const { range } = introduction;
   const missingHistory = (sha) => refuse(
-    `bisect needs local history for ${short5(sha)}`,
+    `bisect needs local history for ${short6(sha)}`,
     "fetch it and retry"
   );
   if (repository === void 0) throw missingHistory(range.from);
@@ -110755,7 +111027,7 @@ async function bisectFinding(options) {
   if (!range.linear || from !== to && !await isAncestor(repository, from, to, git2))
     throw refuse(
       "the recorded range is not linear",
-      `bisect needs ${short5(from)} to be an ancestor of ${short5(to)}`
+      `bisect needs ${short6(from)} to be an ancestor of ${short6(to)}`
     );
   const commits = from === to ? [] : await firstParentCommits(repository, from, to, git2);
   if (commits.length === 0)
@@ -110772,7 +111044,7 @@ async function bisectFinding(options) {
     await git2(repository, ["cat-file", "-e", `${to}:${configPath}`]);
   } catch {
     throw refuse(
-      `bisect needs --ref worktree capture: no committed ${configPath} at ${short5(to)}`,
+      `bisect needs --ref worktree capture: no committed ${configPath} at ${short6(to)}`,
       "commit the project configuration, then run idiom check again to record a new range"
     );
   }
@@ -110786,12 +111058,12 @@ async function bisectFinding(options) {
   const total = Math.ceil(Math.log2(commits.length + 1));
   let lo = -1;
   let hi = commits.length - 1;
-  const bounds2 = () => `known absent at ${short5(lo < 0 ? from : commits[lo])}, present at ${short5(commits[hi])}`;
+  const bounds2 = () => `known absent at ${short6(lo < 0 ? from : commits[lo])}, present at ${short6(commits[hi])}`;
   const probe = async (commit) => {
     say(
-      `bisect ${lineage.id}: probing ${short5(commit)} (${probes.length + 1} of ~${Math.max(total, probes.length + 1)})`
+      `bisect ${lineage.id}: probing ${short6(commit)} (${probes.length + 1} of ~${Math.max(total, probes.length + 1)})`
     );
-    const out = join60(scratch, short5(commit));
+    const out = join60(scratch, short6(commit));
     try {
       const captured = await capture({
         flow: flowId,
@@ -110831,7 +111103,7 @@ async function bisectFinding(options) {
       return present3;
     } catch (error) {
       throw new IdiomError(
-        `bisect probe at ${short5(commit)} failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}; ${bounds2()}`
+        `bisect probe at ${short6(commit)} failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}; ${bounds2()}`
       );
     } finally {
       await rm20(out, { recursive: true, force: true });
@@ -110875,10 +111147,10 @@ ${info.body}`,
     )
   };
   say(
-    `first appears at ${short5(firstBad.commit)} "${firstBad.subject}"${firstBad.tickets.length === 0 ? "" : ` (${firstBad.tickets.join(", ")})`}`
+    `first appears at ${short6(firstBad.commit)} "${firstBad.subject}"${firstBad.tickets.length === 0 ? "" : ` (${firstBad.tickets.join(", ")})`}`
   );
   say(
-    `range ${short5(from)}..${short5(to)}, ${commits.length} commit${commits.length === 1 ? "" : "s"}, ${probes.length} probe${probes.length === 1 ? "" : "s"}`
+    `range ${short6(from)}..${short6(to)}, ${commits.length} commit${commits.length === 1 ? "" : "s"}, ${probes.length} probe${probes.length === 1 ? "" : "s"}`
   );
   return result2(firstBad, "found");
 }
@@ -110909,6 +111181,8 @@ import { relative as relative35 } from "path";
 // src/gate/plan.ts
 init_base();
 init_config_hash();
+init_rebase();
+init_store();
 init_design_asset();
 init_host_pressure();
 init_lanes();
@@ -112477,6 +112751,24 @@ async function planGate(options) {
       git: git2
     });
     notes.push(...resolution.notes);
+    const rebase = resolution.fallback === void 0 && resolution.covering.length === 0 ? await rebaseHint({
+      projectDirectory: validated.projectDirectory,
+      file: await readBaselineFile(
+        baselinePath(
+          baselineDirectory(
+            validated.stateProjectDirectory ?? validated.projectDirectory,
+            project
+          ),
+          flow.id
+        )
+      ).catch(() => void 0),
+      onto: changes2.resolvedBase,
+      git: git2
+    }) : void 0;
+    if (rebase !== void 0)
+      notes.push(
+        `${flow.id}: no baseline reaches the base, but the same content is in its history \u2014 Fix: ${rebase}`
+      );
     let settled;
     let estimateMs;
     if (resolution.missing.length === 0) {
@@ -112533,7 +112825,8 @@ async function planGate(options) {
       },
       missingTuples: resolution.missing.length,
       ...estimateMs === void 0 ? {} : { estimateMs },
-      ...settled?.stale ? { stale: true } : {}
+      ...settled?.stale ? { stale: true } : {},
+      ...rebase === void 0 ? {} : { rebase }
     };
     baselines[flow.id] = mode !== "none";
     baseComparisons.set(flow.id, { resolution, settled });
@@ -113191,7 +113484,8 @@ function unjudgedOf(comparisons, flows) {
       {
         flow,
         base: comparison2.base,
-        ...comparison2.stale ? { stale: true } : {}
+        ...comparison2.stale ? { stale: true } : {},
+        ...comparison2.rebase === void 0 ? {} : { rebase: comparison2.rebase }
       }
     ];
   });
@@ -121044,7 +121338,7 @@ async function fileToTracker(options) {
   const ticket = await sink.tracker.show(entry2.ticket);
   if (ticket === void 0) return create("refiled-missing", entry2.ticket);
   if (ticket.resolved) return create("reopened-as-new", entry2.ticket);
-  if (ticket.state === void 0 || !sink.triageStates.includes(ticket.state)) {
+  if (sink.triageStates !== void 0 && (ticket.state === void 0 || !sink.triageStates.includes(ticket.state))) {
     replaceEntry(ledger, entry2, merged(entry2, item, {}));
     return {
       kind: "in-progress",
@@ -121324,14 +121618,15 @@ async function reportConditions(options) {
     )
   ];
   const label7 = labels[0];
-  let triageState;
-  try {
-    triageState = (await tracker.triageStates())[0];
-  } catch (error) {
-    messages.push(
-      `idiom ${options.mode}: could not read ticket states: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
+  let triageState = options.triageState;
+  if (triageState === void 0)
+    try {
+      triageState = (await tracker.triageStates())[0];
+    } catch (error) {
+      messages.push(
+        `idiom ${options.mode}: could not read ticket states: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   const tickets = /* @__PURE__ */ new Map();
   const listed3 = {};
   for (const condition of filed) {
@@ -121535,7 +121830,9 @@ async function nightlyCommand(options) {
       unchecked.push({
         flow,
         cause: error.cause,
-        detail: oneLine(error.headline)
+        detail: oneLine(
+          rebaseFix(error) === void 0 ? error.headline : `${error.headline}; Fix: ${rebaseFix(error)}`
+        )
       });
       results.push({
         flow,
@@ -121545,7 +121842,12 @@ async function nightlyCommand(options) {
       });
     }
   }
-  const filed = await fileNightly({
+  const filed = sink.sink === void 0 ? {
+    ledgerPath: filing.ledgerPath,
+    dryRun: options.dryRun === true,
+    belowSeverity: 0,
+    outcomes: []
+  } : await fileNightly({
     project: projectDirectory,
     cwd: options.cwd,
     isolatedRegistry: options.isolatedRegistry,
@@ -121557,6 +121859,7 @@ async function nightlyCommand(options) {
     dryRun: options.dryRun,
     now: options.dependencies?.now
   });
+  const trackerSink = sink.sink?.kind === "autobuild" ? sink.sink : void 0;
   if (appStarted) cleared.push({ key: appStartKey() });
   const conditions = options.dryRun === true ? {
     conditions: mergeAppStart(observed3).map((condition) => ({
@@ -121575,9 +121878,13 @@ async function nightlyCommand(options) {
     cleared,
     environment: options.dependencies?.environment,
     now: options.dependencies?.now?.(),
-    ...sink.sink.kind === "autobuild" ? { tracker: sink.sink.tracker } : {},
-    // A directory sink records for doctor but files nothing.
-    file: sink.sink.kind === "autobuild"
+    ...trackerSink === void 0 ? {} : {
+      tracker: trackerSink.tracker,
+      triageState: trackerSink.triageState
+    },
+    // A directory sink, or skipped filing, records for doctor but
+    // files nothing.
+    file: trackerSink !== void 0
   });
   const digest3 = [];
   for (const result2 of results) {
@@ -121596,10 +121903,14 @@ async function nightlyCommand(options) {
   return {
     flows: results,
     unchecked,
-    sink: sink.sink.kind,
+    sink: sink.sink?.kind ?? "autobuild",
+    filing: {
+      status: sink.filing.status,
+      ...sink.filing.reason === void 0 ? {} : { reason: sink.filing.reason }
+    },
     severity: severity3,
     labels,
-    ...sink.sink.kind === "autobuild" ? { triageState: sink.sink.triageState } : { outDirectory },
+    ...trackerSink !== void 0 ? { triageState: trackerSink.triageState } : sink.sink?.kind === "directory" ? { outDirectory } : {},
     ledgerPath: filed.ledgerPath,
     dryRun: filed.dryRun,
     belowSeverity: filed.belowSeverity,
@@ -121609,6 +121920,12 @@ async function nightlyCommand(options) {
     conditionOutcomes: conditions.outcomes,
     conditionMessages: conditions.messages
   };
+}
+function requireUsableFiling(filing) {
+  const { sink } = filing;
+  if (sink.filing.status !== "filed" || sink.sink === void 0)
+    throw new IdiomError(sink.filing.reason ?? "the tracker is unusable");
+  return { ...filing, sink: { sink: sink.sink } };
 }
 async function resolveFiling(input) {
   const { validated, options } = input;
@@ -121630,7 +121947,8 @@ async function resolveFiling(input) {
     tracker: options.tracker ?? "auto",
     projectDirectory,
     outDirectory,
-    environment: input.environment
+    environment: input.environment,
+    triageState: options.triageState !== void 0 ? { name: options.triageState, source: "--triage-state" } : config?.triageState !== void 0 ? { name: config.triageState, source: "nightly.triageState" } : void 0
   });
   return {
     severity: severity3,
@@ -121642,25 +121960,50 @@ async function resolveFiling(input) {
 }
 async function resolveSink(options) {
   const directory = {
-    sink: { kind: "directory", out: options.outDirectory }
+    kind: "directory",
+    out: options.outDirectory
   };
-  if (options.tracker === "directory") return directory;
+  const unusable = (reason2) => options.tracker === "auto" ? { sink: directory, filing: { status: "fallback", reason: reason2 } } : { sink: void 0, filing: { status: "skipped", reason: reason2 } };
+  if (options.tracker === "directory")
+    return { sink: directory, filing: { status: "filed" } };
   const root2 = await findAutobuildRoot(options.projectDirectory);
   const ab2 = root2 !== void 0 && await executableOnPath("ab", { environment: options.environment });
   if (root2 === void 0 || !ab2) {
-    if (options.tracker === "auto") return directory;
-    throw new IdiomError(
+    if (options.tracker === "auto")
+      return { sink: directory, filing: { status: "filed" } };
+    return unusable(
       root2 === void 0 ? `--tracker autobuild needs an autobuild project (no autobuild.toml above ${options.projectDirectory}); use --tracker directory to write proposals to ${options.outDirectory}` : "--tracker autobuild needs the autobuild CLI (ab) on PATH; use --tracker directory to write proposals instead"
     );
   }
   const tracker = autobuildTracker({ root: root2, environment: options.environment });
-  const triageStates = await tracker.triageStates();
-  const triageState = triageStates[0];
-  if (triageState === void 0)
-    throw new IdiomError(
-      "no autobuild ticket state has the triage role (ab ticket states --json); nightly files only into triage, so it filed nothing. Give a state the triage role, or use --tracker directory"
-    );
-  return { sink: { kind: "autobuild", tracker, triageState, triageStates } };
+  const configured = options.triageState;
+  let triageStates;
+  let discovery2;
+  try {
+    triageStates = await tracker.triageStates();
+    discovery2 = "no autobuild ticket state has the triage role (ab ticket states --json)";
+  } catch (error) {
+    discovery2 = oneLine(error instanceof Error ? error.message : String(error));
+  }
+  if (triageStates !== void 0 && triageStates.length > 0) {
+    if (configured !== void 0 && !triageStates.includes(configured.name))
+      return unusable(
+        `${configured.source} ${JSON.stringify(configured.name)} is not a triage-role state (triage states: ${triageStates.join(", ")})`
+      );
+    const triageState = configured?.name ?? triageStates[0];
+    return {
+      sink: { kind: "autobuild", tracker, triageState, triageStates },
+      filing: { status: "filed" }
+    };
+  }
+  if (configured === void 0) return unusable(discovery2);
+  return {
+    sink: { kind: "autobuild", tracker, triageState: configured.name },
+    filing: {
+      status: "filed",
+      reason: `ticket states unavailable (${discovery2}); filing into ${configured.name} from ${configured.source}, without in-progress detection`
+    }
+  };
 }
 var outcomeVerb = {
   created: "filed",
@@ -121697,10 +122040,15 @@ function outcomeLine(outcome2, dryRun) {
 }
 function renderNightly(result2) {
   const count8 = (kind) => result2.outcomes.filter((outcome2) => outcome2.kind === kind).length;
-  const target3 = result2.sink === "autobuild" ? `autobuild triage (${result2.triageState})` : `proposals in ${result2.outDirectory}`;
+  const target3 = result2.triageState !== void 0 ? `autobuild triage (${result2.triageState})` : `proposals in ${result2.outDirectory}`;
+  const { filing } = result2;
+  const skipped3 = filing.status === "skipped";
   return [
-    // A flow that was asked for and not checked leads, so the run can never
+    // The filing verdict leads, then unchecked flows, so the run can never
     // read as a clean night.
+    ...filing.status === "fallback" ? [
+      `filing: autobuild tracker unusable (${filing.reason}); ${result2.dryRun ? "would write" : "wrote"} proposals to ${result2.outDirectory}`
+    ] : skipped3 ? [`filing skipped: ${filing.reason}`] : [],
     ...result2.unchecked.length === 0 ? [] : [
       `not checked: ${result2.unchecked.map((entry2) => `${entry2.flow} (${entry2.cause}: ${entry2.detail})`).join(", ")}`
     ],
@@ -121709,7 +122057,10 @@ function renderNightly(result2) {
       ...flow.probeCoverage === void 0 ? [] : [`  ${probeReachLine(flow.probeCoverage).line}`]
     ]),
     ...result2.conditions.filter((condition) => condition.advisory === true).map((condition) => `warning: ${condition.line}`),
-    `${result2.dryRun ? "Dry run \u2014 " : ""}Filing at ${result2.severity} and above to ${target3}: ${count8("created") + count8("reopened-as-new") + count8("refiled-missing")} filed, ${count8("updated")} updated, ${count8("unchanged")} unchanged, ${count8("in-progress")} in progress, ${count8("skipped")} skipped, ${count8("conflict")} conflict(s), ${count8("error")} error(s)${result2.belowSeverity > 0 ? `; ${result2.belowSeverity} below ${result2.severity}` : ""}`,
+    ...filing.status === "filed" && filing.reason !== void 0 ? [`note: ${filing.reason}`] : [],
+    ...skipped3 ? [] : [
+      `${result2.dryRun ? "Dry run \u2014 " : ""}Filing at ${result2.severity} and above to ${target3}: ${count8("created") + count8("reopened-as-new") + count8("refiled-missing")} filed, ${count8("updated")} updated, ${count8("unchanged")} unchanged, ${count8("in-progress")} in progress, ${count8("skipped")} skipped, ${count8("conflict")} conflict(s), ${count8("error")} error(s)${result2.belowSeverity > 0 ? `; ${result2.belowSeverity} below ${result2.severity}` : ""}`
+    ],
     ...result2.outcomes.map((outcome2) => outcomeLine(outcome2, result2.dryRun)),
     ...result2.conditionOutcomes.map(conditionOutcomeLine),
     ...result2.dryRun ? [] : [`Ledger: ${result2.ledgerPath} (commit it)`],
@@ -125313,7 +125664,7 @@ async function processMerge(merge2, context2, steps = defaultWatchSteps, now2 = 
 // src/watch/merges.ts
 init_git();
 init_errors();
-var short6 = (commit) => commit.slice(0, 12);
+var short7 = (commit) => commit.slice(0, 12);
 async function resolveTip(repository, target3, git2 = readGit) {
   try {
     return (await git2(repository, [
@@ -125393,17 +125744,19 @@ async function runWatch(options) {
   });
   const { projectDirectory } = validated;
   const stateProject = validated.stateProjectDirectory ?? projectDirectory;
-  const filing = await resolveFiling({
-    validated,
-    options: {
-      severity: options.severity,
-      labels: options.labels,
-      tracker: options.tracker,
-      out: options.out,
-      cwd: options.cwd
-    },
-    environment
-  });
+  const filing = requireUsableFiling(
+    await resolveFiling({
+      validated,
+      options: {
+        severity: options.severity,
+        labels: options.labels,
+        tracker: options.tracker,
+        out: options.out,
+        cwd: options.cwd
+      },
+      environment
+    })
+  );
   const { repository, projectRelative: projectRelative2 } = await repositoryProjectPath(
     projectDirectory,
     git2
@@ -125644,7 +125997,7 @@ function renderWatchLine(outcome2) {
   const baseline = `${statusText2[outcome2.baseline.status]}${outcome2.baseline.reason === void 0 || outcome2.baseline.status === "current" ? "" : ` (${outcome2.baseline.reason})`}`;
   const harvest = outcome2.harvest.status === "recorded" ? `${outcome2.harvest.recorded ?? 0} recorded` : `${outcome2.harvest.status}${outcome2.harvest.reason === void 0 ? "" : ` (${outcome2.harvest.reason})`}`;
   return [
-    `${outcome2.finishedAt} ${short6(outcome2.commit)} ${JSON.stringify(outcome2.subject)}`,
+    `${outcome2.finishedAt} ${short7(outcome2.commit)} ${JSON.stringify(outcome2.subject)}`,
     `gate: ${gate};`,
     `tickets: ${tickets};`,
     `baseline: ${baseline};`,
@@ -125661,17 +126014,17 @@ function renderWatchEvent(event, json6 = false) {
       return renderWatchLine(outcome2);
     }
     case "start":
-      return `${event.at} watching ${event.target} from ${short6(event.cursor)}`;
+      return `${event.at} watching ${event.target} from ${short7(event.cursor)}`;
     case "resume":
-      return `${event.at} resuming ${short6(event.commit)} (interrupted)`;
+      return `${event.at} resuming ${short7(event.commit)} (interrupted)`;
     case "since-ignored":
-      return `${event.at} --since ignored: already watching from ${short6(event.cursor)} (delete the watch state to restart)`;
+      return `${event.at} --since ignored: already watching from ${short7(event.cursor)} (delete the watch state to restart)`;
     case "rewritten":
-      return `${event.at} history rewritten: ${short6(event.from)} is not on the branch; continuing from ${short6(event.to)}`;
+      return `${event.at} history rewritten: ${short7(event.from)} is not on the branch; continuing from ${short7(event.to)}`;
     case "fetch-failed":
       return `${event.at} fetch failed; watching the local ref until it recovers: ${event.reason}`;
     case "retry":
-      return `${event.at} ${short6(event.commit)} attempt ${event.attempt} failed (${event.error}); retrying`;
+      return `${event.at} ${short7(event.commit)} attempt ${event.attempt} failed (${event.error}); retrying`;
     case "escalations": {
       if (event.answered.length === 0)
         return `${event.at} escalations not answered: ${event.reason ?? "nothing settled"}`;
@@ -125679,7 +126032,7 @@ function renderWatchEvent(event, json6 = false) {
       return `${event.at} escalations: answered ${event.answered.length} (${answered}); ${event.open} left open${event.reason === void 0 ? "" : ` (${event.reason})`}`;
     }
     case "stop":
-      return `${event.at} stopped${event.inFlight === void 0 ? "" : `; ${short6(event.inFlight)} will be redone`}`;
+      return `${event.at} stopped${event.inFlight === void 0 ? "" : `; ${short7(event.inFlight)} will be redone`}`;
   }
 }
 
@@ -126513,6 +126866,30 @@ function createProgram(dependencies = {}, notices = createUpdateNotices(dependen
           "baseline advance failed; the previous baseline is unchanged"
         );
       }
+    }
+  );
+  baselineCommand2.command("rebase <flow>").description(
+    "re-anchor baseline records whose commit left history to a commit with the same tree"
+  ).option(
+    "--onto <rev>",
+    "rev whose first-parent history is searched (default HEAD)"
+  ).option("--dry-run", "print each re-anchor and write nothing").action(
+    async (flow, options, command) => {
+      const shared = command.optsWithGlobals();
+      const result2 = await baselineRebaseCommand({
+        flow,
+        onto: options.onto,
+        dryRun: options.dryRun,
+        project: shared.project,
+        cwd: dependencies.cwd
+      });
+      writeOut(renderBaselineRebase(result2));
+      if (result2.rebased.length === 0)
+        throw new CommanderError(
+          EXIT_CODES.failed,
+          "idiom.baseline-rebase-none",
+          "nothing was re-anchored"
+        );
     }
   );
   program.command("review").description(
@@ -127374,6 +127751,9 @@ function createProgram(dependencies = {}, notices = createUpdateNotices(dependen
     "--out <dir>",
     "proposal directory without autobuild (default nightly.out, then .idiom/reports/nightly)"
   ).option(
+    "--triage-state <name>",
+    "the triage state to create tickets in when ab ticket states is unavailable (default nightly.triageState)"
+  ).option(
     "--dry-run",
     "print what would be filed or updated; write no ticket, proposal or ledger"
   ).addOption(
@@ -127414,6 +127794,7 @@ function createProgram(dependencies = {}, notices = createUpdateNotices(dependen
         labels: options.label,
         tracker: options.tracker,
         out: options.out,
+        triageState: options.triageState,
         dryRun: options.dryRun,
         probeBudgetMs: options.probeBudget,
         dependencies: {
@@ -127442,6 +127823,13 @@ function createProgram(dependencies = {}, notices = createUpdateNotices(dependen
           hint: first?.hint ?? ""
         });
       }
+      if (result2.filing.status === "skipped")
+        throw new RunFailure({
+          stage: "preflight",
+          cause: "tracker-unusable",
+          headline: "nightly: no tickets filed: the autobuild tracker is unusable",
+          hint: "fix the tracker (ab ticket states --json), set nightly.triageState, or use --tracker directory"
+        });
       handleDeferral(
         result2.flows.some((flow) => flow.deferred === true),
         options.deferred,

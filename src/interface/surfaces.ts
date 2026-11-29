@@ -57,6 +57,7 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   "baseline record": "stable",
   "baseline accept": "stable",
   "baseline advance": "stable",
+  "baseline rebase": "experimental",
   review: "stable",
   fix: "stable",
   check: "stable",

@@ -62,6 +62,11 @@ What you must do after moving past each release, newest first. Everything else i
 
 None.
 
+### v0.25.1
+
+- **Baseline records gain a `tree` field.** Every new record in `.idiom/baselines/<flow>.json` stores its commit's Git tree id; older records stay valid. Nothing to do now. If you plan to move the repository to a new history (a squash, a filter, a move to another organisation), re-record or advance each flow first, or run `idiom baseline rebase <flow>` before the old commits are deleted: a record without `tree` can be re-anchored only while its old commit object exists. After the move, run `idiom baseline rebase <flow>` and commit the file ([baselines](commands.md#check)).
+- **`idiom nightly --tracker autobuild` no longer aborts on an unusable tracker.** When `ab` is missing, `ab ticket states` fails or prints output nightly can't parse, or no state has the triage role, it used to exit `1` before checking any flow. It now checks every flow, writes the digest, prints `filing skipped: <reason>` first and exits `2`. A script that matched the old error should check for exit `2` or `filing.status` in `--json` instead. A ticket source that can't discover states (Jira, for example) can set `nightly.triageState` (or pass `--triage-state`) to file into a named state ([nightly](commands.md#nightly)).
+
 ### v0.25.0
 
 - **`idiom upgrade` asks one new question.** It asks whether to send anonymous usage reports to the Idiom maintainers, and stores the answer as `report` in `.idiom/project.json`; commit it, since one answer covers everyone using the checkout. Non-interactive runs (`--yes`, `--json`, CI, Autobuild) never ask and send nothing. `IDIOM_NO_REPORT=1` blocks sending, and `idiom report --off` turns reports off later ([reports to the maintainers](architecture.md#reports-to-the-maintainers)).

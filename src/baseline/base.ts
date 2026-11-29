@@ -228,7 +228,7 @@ export async function resolveBaseComparison(options: {
     if (ancestor !== true) {
       if (ancestor === undefined && entry.source === "baseline")
         notes.push(
-          `cannot establish ancestry of baseline ${entry.record.commit.slice(0, 12)}; ignored (fetch full history to use it)`,
+          `cannot establish ancestry of baseline ${entry.record.commit.slice(0, 12)}; ignored (fetch full history to use it${entry.record.tree === undefined ? "" : `, or if the repository moved to new history, run idiom baseline rebase ${options.flow}`})`,
         );
       continue;
     }
@@ -303,6 +303,8 @@ export async function resolveBaseComparison(options: {
 export function composeBaseRecord(
   base: string,
   layers: BaselineRecord[],
+  /** The base's tree; a layer's own tree only stands when it is the base. */
+  baseTree?: string | undefined,
 ): BaselineRecord {
   const first = layers[0];
   if (first === undefined)
@@ -313,9 +315,12 @@ export function composeBaseRecord(
       const key = tupleCoordinateKey(tuple);
       if (!tuples.has(key)) tuples.set(key, tuple);
     }
+  const { commit: _commit, tree: firstTree, ...rest } = first;
+  const tree = baseTree ?? (first.commit === base ? firstTree : undefined);
   return {
-    ...first,
     commit: base,
+    ...(tree === undefined ? {} : { tree }),
+    ...rest,
     tuples: [...tuples.values()],
   };
 }

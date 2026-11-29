@@ -5,6 +5,7 @@ import {
   completeCheckRecording,
 } from "../agent/check-state.js";
 import { resolveRunBaseline } from "../baseline/compare.js";
+import { rebaseHint } from "../baseline/rebase.js";
 import {
   type BaselineNotRecorded,
   baselineGapDiagnostic,
@@ -330,7 +331,7 @@ export async function checkWithReview(
     baselineNotApplied = `baseline not applied: ${comparisonUnavailable}`;
   }
   if (recordedMode && comparison === undefined) {
-    const { selected, path } = await resolveRunBaseline({
+    const { selected, path, file } = await resolveRunBaseline({
       validated,
       flow,
       baselineFile,
@@ -338,17 +339,24 @@ export async function checkWithReview(
       cwd: options.cwd,
     });
     if (selected === undefined) {
+      const rebase = await rebaseHint({
+        projectDirectory: validated.projectDirectory,
+        file,
+        onto: options.executionContext?.commit ?? "HEAD",
+      });
       if (sinceBaseline === true || baselineFile !== undefined)
         throw new RunFailure({
           stage: "preflight",
           cause: "baseline-missing",
           headline: `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}`,
-          hint: `run idiom baseline record ${flow.id} on a clean committed tree and commit it`,
+          // The same content is in history: re-anchor rather than re-record.
+          hint:
+            rebase ??
+            `run idiom baseline record ${flow.id} on a clean committed tree and commit it`,
         });
       if (bootstrapBaseline === false) {
         recordedMode = false;
-        baselineNotApplied =
-          "baseline not applied: no reachable recorded baseline; changed checks never initialize one";
+        baselineNotApplied = `baseline not applied: no reachable recorded baseline; changed checks never initialize one${rebase === undefined ? "" : `; Fix: ${rebase}`}`;
       } else
         bootstrap = {
           validated,

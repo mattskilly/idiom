@@ -6,6 +6,12 @@ import {
   advanceBaselines,
   type BaselineAdvanceResult,
 } from "../baseline/advance.js";
+import {
+  applyRebase,
+  planRebase,
+  type RebaseOutcome,
+  resolveOnto,
+} from "../baseline/rebase.js";
 import { recordBaseline } from "../baseline/record.js";
 import {
   composeResumedRun,
@@ -14,6 +20,12 @@ import {
   resumePlan,
   resumeRefusal,
 } from "../baseline/resume.js";
+import {
+  baselineDirectory,
+  baselinePath,
+  readBaselineFile,
+  writeBaselineFile,
+} from "../baseline/store.js";
 import { snapshotSource } from "../capture/resolve.js";
 import {
   runCapture,
@@ -334,6 +346,13 @@ export function renderBaselineAdvance(result: BaselineAdvanceResult): string {
     }
     return "";
   });
+  for (const [index, flow] of [...result.flows.entries()].reverse())
+    if (flow.rebase !== undefined)
+      lines.splice(
+        index + 1,
+        0,
+        `  ${flow.flow}: no baseline reaches ${short(result.commit)}, but the same content is in its history — Fix: ${flow.rebase}`,
+      );
   if (result.flows.length === 0) lines.push("No flows to advance.");
   return lines.join("\n");
 }
@@ -346,4 +365,95 @@ export function advanceFailureLines(result: BaselineAdvanceResult): string[] {
       (flow) =>
         `idiom: baseline advance failed for ${flow.flow} at ${short(result.commit)}: ${flow.reason ?? "capture failed"}; the previous baseline is unchanged`,
     );
+}
+
+export type BaselineRebaseResult = {
+  flow: string;
+  path: string;
+  onto: string;
+  ontoCommit: string;
+  dryRun: boolean;
+  written: boolean;
+  rebased: Array<{ from: string; to: string; tree: string }>;
+  unchanged: Array<{ commit: string; reason: string }>;
+  reachable: number;
+};
+
+/**
+ * `idiom baseline rebase`: re-anchor records whose commit left history (the
+ * repository moved to new commits with the same content) to the nearest
+ * first-parent commit of `--onto` with the identical tree. Only `commit` and
+ * `tree` change; findings, tuples and pixel baselines are untouched.
+ */
+export async function baselineRebaseCommand(options: {
+  flow: string;
+  onto?: string | undefined;
+  dryRun?: boolean | undefined;
+  project?: string | undefined;
+  cwd?: string | undefined;
+}): Promise<BaselineRebaseResult> {
+  const validated = await validateForRun(options);
+  const flow = validated.flows[0]?.flow;
+  if (flow === undefined) throw new IdiomError(`unknown flow ${options.flow}`);
+  const onto = options.onto ?? "HEAD";
+  const ontoCommit = await resolveOnto(validated.projectDirectory, onto);
+  const path = baselinePath(
+    baselineDirectory(
+      validated.stateProjectDirectory ?? validated.projectDirectory,
+      validated.project,
+    ),
+    flow.id,
+  );
+  const file = await readBaselineFile(path);
+  if (file === undefined)
+    throw new IdiomError(
+      `no baseline file for ${flow.id} at ${path}; record one with idiom baseline record ${flow.id}`,
+    );
+  if (file.flow !== flow.id)
+    throw new IdiomError(
+      `baseline ${path} belongs to flow ${file.flow}, not ${flow.id}`,
+    );
+  const outcomes = await planRebase({
+    projectDirectory: validated.projectDirectory,
+    file,
+    onto: ontoCommit,
+    ontoLabel: onto,
+  });
+  const rebased = outcomes.flatMap((outcome) =>
+    outcome.status === "rebased"
+      ? [{ from: outcome.from, to: outcome.to, tree: outcome.tree }]
+      : [],
+  );
+  const dryRun = options.dryRun === true;
+  const written = !dryRun && rebased.length > 0;
+  if (written) await writeBaselineFile(path, applyRebase(file, outcomes));
+  return {
+    flow: flow.id,
+    path,
+    onto,
+    ontoCommit,
+    dryRun,
+    written,
+    rebased,
+    unchanged: outcomes.flatMap((outcome: RebaseOutcome) =>
+      outcome.status === "unchanged"
+        ? [{ commit: outcome.commit, reason: outcome.reason }]
+        : [],
+    ),
+    reachable: outcomes.filter((outcome) => outcome.status === "reachable")
+      .length,
+  };
+}
+
+export function renderBaselineRebase(result: BaselineRebaseResult): string {
+  return [
+    ...result.rebased.map(
+      (entry) =>
+        `${result.dryRun ? "would re-anchor" : "re-anchored"} ${short(entry.from)} → ${short(entry.to)} (tree ${short(entry.tree)})`,
+    ),
+    ...result.unchanged.map(
+      (entry) => `left ${short(entry.commit)}: ${entry.reason}`,
+    ),
+    `${result.rebased.length} ${result.dryRun ? "would be re-anchored" : "re-anchored"}, ${result.unchanged.length} left unchanged, ${result.reachable} already reachable${result.written ? `; commit ${result.path}` : ""}`,
+  ].join("\n");
 }

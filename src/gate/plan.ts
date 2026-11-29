@@ -7,6 +7,12 @@ import {
   settleBaseComparison,
 } from "../baseline/base.js";
 import { checksConfigHash } from "../baseline/config-hash.js";
+import { rebaseHint } from "../baseline/rebase.js";
+import {
+  baselineDirectory,
+  baselinePath,
+  readBaselineFile,
+} from "../baseline/store.js";
 import { assertedStates, readDesignAssets } from "../brief/design-asset.js";
 import { readHost } from "../capture/host-pressure.js";
 import { captureConcurrency } from "../capture/lanes.js";
@@ -710,6 +716,28 @@ export async function planGate(
       git,
     });
     notes.push(...resolution.notes);
+    // No record reaches the base: the same content may sit under new commits.
+    const rebase =
+      resolution.fallback === undefined && resolution.covering.length === 0
+        ? await rebaseHint({
+            projectDirectory: validated.projectDirectory,
+            file: await readBaselineFile(
+              baselinePath(
+                baselineDirectory(
+                  validated.stateProjectDirectory ?? validated.projectDirectory,
+                  project,
+                ),
+                flow.id,
+              ),
+            ).catch(() => undefined),
+            onto: changes.resolvedBase,
+            git,
+          })
+        : undefined;
+    if (rebase !== undefined)
+      notes.push(
+        `${flow.id}: no baseline reaches the base, but the same content is in its history — Fix: ${rebase}`,
+      );
     let settled: SettledComparison | undefined;
     let estimateMs: number | undefined;
     if (resolution.missing.length === 0) {
@@ -780,6 +808,7 @@ export async function planGate(
       missingTuples: resolution.missing.length,
       ...(estimateMs === undefined ? {} : { estimateMs }),
       ...(settled?.stale ? { stale: true as const } : {}),
+      ...(rebase === undefined ? {} : { rebase }),
     };
     baselines[flow.id] = mode !== "none";
     baseComparisons.set(flow.id, { resolution, settled });

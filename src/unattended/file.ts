@@ -165,6 +165,8 @@ export async function reportConditions(options: {
   now?: Date | undefined;
   /** Test seam and nightly's own sink: file through this tracker. */
   tracker?: AutobuildTracker | undefined;
+  /** Nightly's resolved create-state; skips `ab ticket states`. */
+  triageState?: string | undefined;
   /** Set false to record without filing (nightly's directory sink). */
   file?: boolean | undefined;
   gitTopology?: GitTopology | undefined;
@@ -240,14 +242,15 @@ export async function reportConditions(options: {
     ),
   ];
   const label = labels[0] as string;
-  let triageState: string | undefined;
-  try {
-    triageState = (await tracker.triageStates())[0];
-  } catch (error) {
-    messages.push(
-      `idiom ${options.mode}: could not read ticket states: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  let triageState: string | undefined = options.triageState;
+  if (triageState === undefined)
+    try {
+      triageState = (await tracker.triageStates())[0];
+    } catch (error) {
+      messages.push(
+        `idiom ${options.mode}: could not read ticket states: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   const tickets = new Map<string, string>();
   const listed: { tickets?: TrackerTicket[] } = {};
   for (const condition of filed) {

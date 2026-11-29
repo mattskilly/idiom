@@ -6,7 +6,7 @@ import {
 } from "../commands/check.js";
 import { checkGate } from "../commands/check-gate.js";
 import { learnHarvestCommand } from "../commands/learn-harvest.js";
-import type { ResolvedFiling } from "../commands/nightly.js";
+import type { UsableFiling } from "../commands/nightly.js";
 import { RunFailure } from "../errors.js";
 import { severityGateEligible } from "../findings/gate.js";
 import { fileNightly, type NightlyOutcome } from "../nightly/file.js";
@@ -25,7 +25,7 @@ export type WatchContext = {
   /** The project's path inside the repository ("" at the root). */
   projectRelative: string;
   watchDir: string;
-  filing: ResolvedFiling;
+  filing: UsableFiling;
   signal: AbortSignal;
   environment: NodeJS.ProcessEnv;
   review?: ReviewDependencies | undefined;

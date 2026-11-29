@@ -23,7 +23,7 @@ Every top-level area of `.idiom/project.json`, its purpose and the default to kn
 | `brief` | Reference products and brief template | No references | [Briefs](#briefs) |
 | `findingNames` | Whether a worktree consults the primary's names | Shared with the primary checkout | [Finding names](#finding-names) |
 | `attribution` | Ticket-id pattern for a new finding's likely cause | `[A-Z]+-\d+` or `file-\d+` | [Attribution](#attribution) |
-| `nightly` | What `idiom nightly` files: severity, labels, proposal directory | `major`, `["idiom"]`, `.idiom/reports/nightly` | [Nightly](#nightly) |
+| `nightly` | What `idiom nightly` files: severity, labels, proposal directory, triage state | `major`, `["idiom"]`, `.idiom/reports/nightly` | [Nightly](#nightly) |
 | `escalations` | Whether `idiom watch` answers Autobuild design escalations precedent settles | Off | [Escalations](#escalations) |
 | `unattended` | Where nightly, the gate and the verify step file their setup breaks | tracker `auto`, labels `["idiom", "idiom-condition"]` | [Unattended conditions](#unattended-conditions) |
 | `updateCheck` | The once-a-day check for a newer release | On | [Update check](#update-check) |
@@ -1265,12 +1265,13 @@ Every distinct match is recorded, in order; the first is shown. The default `[A-
   "nightly": {
     "severity": "major",
     "labels": ["idiom", "design-qa"],
-    "out": ".idiom/reports/nightly"
+    "out": ".idiom/reports/nightly",
+    "triageState": "Inbox"
   }
 }
 ```
 
-`severity` is `blocker`, `major` (default) or `minor`. `labels` are added to every ticket (default `["idiom"]`), each starting with a letter or digit and using only letters, digits, `:`, `.`, `_` and `-`; the first is the label nightly lists to recover what it filed when `.idiom/filed-tickets.json` is missing, so keep it stable. Each finding's category is added as a label too. `out` is where proposals go without autobuild, relative to the project. Commit `.idiom/filed-tickets.json` after a run.
+`severity` is `blocker`, `major` (default) or `minor`. `labels` are added to every ticket (default `["idiom"]`), each starting with a letter or digit and using only letters, digits, `:`, `.`, `_` and `-`; the first is the label nightly lists to recover what it filed when `.idiom/filed-tickets.json` is missing, so keep it stable. Each finding's category is added as a label too. `out` is where proposals go without autobuild, relative to the project. `triageState` names the state nightly creates tickets in when the ticket source can't discover states (`ab ticket states` fails); in-progress detection is then skipped. When discovery works, it must be a triage-role state, and nightly files there instead of the first one. `--triage-state` overrides it, and `idiom watch` reads it too. Commit `.idiom/filed-tickets.json` after a run.
 
 ## Escalations
 

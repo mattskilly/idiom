@@ -196,6 +196,10 @@ type FakeStore = {
   next: number;
   creates: number;
   failCreate?: number;
+  /** `states` exits 1 with this stderr. */
+  statesError?: string;
+  /** `states` prints this verbatim. */
+  statesRaw?: string;
 };
 
 /** An `ab` that answers ticket verbs from a JSON store and logs every call. */
@@ -226,7 +230,11 @@ const save = () => fs.writeFileSync(process.env.AB_STORE, JSON.stringify(store))
 const flag = (name) => { const i = rest.indexOf(name); return i === -1 ? undefined : rest[i + 1]; };
 const print = (value) => process.stdout.write(JSON.stringify(value));
 if (group !== "ticket") { process.stderr.write("unknown"); process.exit(2); }
-if (verb === "states") print(store.states.map((s) => ({ ...s, tickets: 0 })));
+if (verb === "states") {
+  if (store.statesError !== undefined) { process.stderr.write(store.statesError); process.exit(1); }
+  if (store.statesRaw !== undefined) process.stdout.write(store.statesRaw);
+  else print(store.states.map((s) => ({ ...s, tickets: 0 })));
+}
 else if (verb === "list") print(store.tickets.filter((t) => t.labels.includes(flag("--labels"))));
 else if (verb === "show" || verb === "update") {
   const ticket = store.tickets.find((t) => t.ref.id === rest[0]);
@@ -718,23 +726,28 @@ test("nightly with autobuild: config labels, --label, triage resolution, no tria
   expect(err).not.toContain("flow(s) not checked");
   expect(out).toMatch(/condition baseline:booking: (filed|updated|unchanged) /);
 
-  // No triage-role state: refused before any check or create.
+  // No triage-role state: auto falls back to proposals, and still checks.
   const bare = await fakeAb([{ name: "ready", roles: ["create", "ready"] }]);
   let checked = false;
-  await expect(
-    nightlyCommand({
-      project,
-      cwd: project,
-      dependencies: {
-        check: (async () => {
-          checked = true;
-          throw new Error("unreachable");
-        }) as unknown as typeof check,
-        environment: bare.environment,
-      },
-    }),
-  ).rejects.toThrow(/no autobuild ticket state has the triage role/);
-  expect(checked).toBe(false);
+  const fallback = await nightlyCommand({
+    project,
+    cwd: project,
+    dependencies: {
+      check: (async (options: { flow: string }) => {
+        checked = true;
+        return check(options as Parameters<typeof check>[0]);
+      }) as unknown as typeof check,
+      environment: bare.environment,
+    },
+  });
+  expect(fallback.filing).toEqual({
+    status: "fallback",
+    reason: expect.stringMatching(
+      /no autobuild ticket state has the triage role/,
+    ),
+  });
+  expect(fallback.sink).toBe("directory");
+  expect(checked).toBe(true);
   expect(verbs(await bare.calls())).toEqual(["states"]);
 });
 
@@ -789,24 +802,359 @@ test("without autobuild, proposals go to a directory and dedupe; --tracker autob
   expect(await readdir(out)).toHaveLength(2);
   expect(await ab.calls()).toEqual([]);
 
-  await expect(
-    nightlyCommand({
-      project,
-      cwd: project,
-      tracker: "autobuild",
-      dependencies,
-    }),
-  ).rejects.toThrow(/needs an autobuild project.*--tracker directory/);
+  const noRoot = await nightlyCommand({
+    project,
+    cwd: project,
+    tracker: "autobuild",
+    dependencies,
+  });
+  expect(noRoot.filing).toEqual({
+    status: "skipped",
+    reason: expect.stringMatching(
+      /needs an autobuild project.*--tracker directory/,
+    ),
+  });
+  expect(noRoot.flows.every((flow) => flow.status === "checked")).toBe(true);
   await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const noAb = await nightlyCommand({
+    project,
+    cwd: project,
+    tracker: "autobuild",
+    dependencies: { check, environment: { PATH: "/usr/bin:/bin" } },
+  });
+  expect(noAb.filing).toEqual({
+    status: "skipped",
+    reason: expect.stringMatching(/needs the autobuild CLI \(ab\) on PATH/),
+  });
+  expect(noAb.outcomes).toEqual([]);
+});
+
+const JIRA = 'ticket source "jira" does not support state discovery';
+
+/** Runs the CLI; returns the exit code, stdout lines and stderr. */
+async function cli(
+  project: string,
+  args: string[],
+  nightly: { check: unknown; environment: NodeJS.ProcessEnv },
+) {
+  let out = "";
+  let err = "";
+  const code = await run(
+    ["node", "idiom", "--project", project, "nightly", ...args],
+    {
+      cwd: project,
+      stdout: (message) => {
+        out += message;
+      },
+      stderr: (message) => {
+        err += message;
+      },
+      nightly: nightly as never,
+    },
+  );
+  return { code, out, lines: out.split("\n"), err };
+}
+
+/** A check that records every flow it was asked for. */
+async function recordingCheck(
+  project: string,
+  byFlow: Record<string, Finding[] | "baseline-missing">,
+) {
+  const inner = await injectedCheck(project, byFlow);
+  const asked: string[] = [];
+  const check = (async (options: { flow: string }) => {
+    asked.push(options.flow);
+    return inner(options as Parameters<typeof inner>[0]);
+  }) as unknown as typeof inner;
+  return { check, asked };
+}
+
+test("a tracker without state discovery: auto checks every flow and falls back to proposals", async () => {
+  const project = await nightlyProject(["booking", "studio"]);
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const ab = await fakeAb();
+  await ab.edit((store) => {
+    store.statesError = JIRA;
+  });
+  const { check, asked } = await recordingCheck(project, {
+    booking: [finding(5, { flow: "booking" })],
+    studio: [finding(1)],
+  });
+  const out = join(project, ".idiom/reports/nightly");
+  const result = await cli(project, [], {
+    check,
+    environment: ab.environment,
+  });
+  expect(result.code).toBe(0);
+  expect(asked).toEqual(["booking", "studio"]);
+  expect(result.lines[0]).toBe(
+    `filing: autobuild tracker unusable (ab ticket states failed (exit 1): ${JIRA}); wrote proposals to ${out}`,
+  );
+  expect(await readdir(out)).toHaveLength(2);
+  expect(verbs(await ab.calls())).toEqual(["states"]);
+
+  // --json carries the verdict.
+  const json = await cli(project, ["--json"], {
+    check,
+    environment: ab.environment,
+  });
+  expect(JSON.parse(json.out).filing).toEqual({
+    status: "fallback",
+    reason: `ab ticket states failed (exit 1): ${JIRA}`,
+  });
+
+  // A flow without a baseline still exits 2, and its line comes second.
+  const missing = await recordingCheck(project, {
+    booking: "baseline-missing",
+    studio: [finding(1)],
+  });
+  const broken = await cli(project, [], {
+    check: missing.check,
+    environment: ab.environment,
+  });
+  expect(broken.code).toBe(2);
+  expect(missing.asked).toEqual(["booking", "studio"]);
+  expect(broken.lines[0]).toMatch(/^filing: autobuild tracker unusable \(/);
+  expect(broken.lines[1]).toMatch(/^not checked: booking \(baseline-missing: /);
+});
+
+test("a tracker without state discovery: --tracker autobuild checks every flow, files nothing and exits 2", async () => {
+  const project = await nightlyProject(["booking", "studio"]);
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const ab = await fakeAb();
+  await ab.edit((store) => {
+    store.statesError = JIRA;
+  });
+  const { check, asked } = await recordingCheck(project, {
+    booking: [finding(5, { flow: "booking" })],
+    studio: [finding(1)],
+  });
+  const result = await cli(project, ["--tracker", "autobuild"], {
+    check,
+    environment: ab.environment,
+  });
+  expect(result.code).toBe(2);
+  expect(asked).toEqual(["booking", "studio"]);
+  expect(result.lines[0]).toBe(
+    `filing skipped: ab ticket states failed (exit 1): ${JIRA}`,
+  );
+  expect(result.out).not.toContain("Filing at");
+  expect(`${result.out}${result.err}`.split(JIRA)).toHaveLength(2);
+  expect(result.err).toContain("the autobuild tracker is unusable");
+  expect(verbs(await ab.calls())).toEqual(["states"]);
   await expect(
-    nightlyCommand({
+    readdir(join(project, ".idiom/reports/nightly")),
+  ).rejects.toThrow();
+
+  const json = await cli(project, ["--tracker", "autobuild", "--json"], {
+    check,
+    environment: ab.environment,
+  });
+  expect(json.code).toBe(2);
+  const parsed = JSON.parse(json.out);
+  expect(parsed.filing).toEqual({
+    status: "skipped",
+    reason: `ab ticket states failed (exit 1): ${JIRA}`,
+  });
+  expect(parsed.outcomes).toEqual([]);
+  expect(parsed.triageState).toBeUndefined();
+  expect(parsed.outDirectory).toBeUndefined();
+});
+
+test("a configured triage state files without discovery; the ledger updates the same ticket and in-progress detection is skipped", async () => {
+  const project = await nightlyProject(["booking", "studio"]);
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const configPath = join(project, ".idiom/project.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.nightly = { triageState: "Inbox" };
+  await writeFile(configPath, JSON.stringify(config));
+  const ab = await fakeAb();
+  await ab.edit((store) => {
+    store.statesError = JIRA;
+  });
+  const first = await recordingCheck(project, {
+    booking: "baseline-missing",
+    studio: [finding(1)],
+  });
+  const one = await cli(project, ["--json"], {
+    check: first.check,
+    environment: ab.environment,
+  });
+  expect(one.code).toBe(2);
+  const parsed = JSON.parse(one.out);
+  expect(parsed.filing).toEqual({
+    status: "filed",
+    reason: expect.stringMatching(
+      /^ticket states unavailable \(ab ticket states failed .*jira.*\); filing into Inbox from nightly\.triageState, without in-progress detection$/,
+    ),
+  });
+  expect(parsed.outcomes).toEqual([
+    expect.objectContaining({ kind: "created", state: "Inbox" }),
+  ]);
+  // The missing baseline's condition files into the same state, without
+  // asking ab for states again.
+  expect(parsed.conditionOutcomes).toEqual([
+    expect.objectContaining({ key: "baseline:booking", kind: "created" }),
+  ]);
+  let store = await ab.store();
+  expect(store.tickets.map((ticket) => ticket.state)).toEqual([
+    "Inbox",
+    "Inbox",
+  ]);
+  expect(verbs(await ab.calls()).filter((verb) => verb === "states")).toEqual([
+    "states",
+  ]);
+  const ticket = parsed.outcomes[0].ticket as string;
+
+  // Run 2: the finding changes; the same ticket is updated through the ledger.
+  const second = await recordingCheck(project, {
+    booking: [],
+    studio: [finding(1, { explanation: "Action 1 is still too small." })],
+  });
+  const two = await cli(project, [], {
+    check: second.check,
+    environment: ab.environment,
+  });
+  const noteLines = two.lines.filter((line) => line.startsWith("note: "));
+  expect(noteLines).toHaveLength(1);
+  expect(two.lines.indexOf(noteLines[0] as string)).toBe(
+    two.lines.findIndex((line) => line.startsWith("Filing at")) - 1,
+  );
+  expect(two.out).toContain(`updated ${ticket}`);
+  store = await ab.store();
+  expect(
+    store.tickets.filter((t) => t.body.includes("finding-1")),
+  ).toHaveLength(1);
+  const createsAfterTwo = verbs(await ab.calls()).filter(
+    (verb) => verb === "create",
+  ).length;
+  expect(createsAfterTwo).toBe(2);
+
+  // Run 3: someone moved it to doing; without roles it still reads as triage.
+  await ab.edit((value) => {
+    const filed = value.tickets.find((t) => t.ref.id === ticket);
+    if (filed !== undefined) filed.state = "doing";
+  });
+  const third = await recordingCheck(project, {
+    booking: [],
+    studio: [finding(1, { explanation: "Action 1 is far too small." })],
+  });
+  const three = JSON.parse(
+    (
+      await cli(project, ["--json"], {
+        check: third.check,
+        environment: ab.environment,
+      })
+    ).out,
+  );
+  expect(three.outcomes).toEqual([
+    expect.objectContaining({ kind: "updated", ticket }),
+  ]);
+
+  // --triage-state overrides the config.
+  const override = JSON.parse(
+    (
+      await cli(project, ["--json", "--triage-state", "Later"], {
+        check: (
+          await recordingCheck(project, { booking: [], studio: [finding(9)] })
+        ).check,
+        environment: ab.environment,
+      })
+    ).out,
+  );
+  expect(override.filing.reason).toContain(
+    "filing into Later from --triage-state",
+  );
+  expect(override.outcomes).toEqual([
+    expect.objectContaining({ kind: "created", state: "Later" }),
+  ]);
+});
+
+test("with discovery working, a configured state that is not triage falls back under auto", async () => {
+  const project = await nightlyProject();
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const configPath = join(project, ".idiom/project.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.nightly = { triageState: "ready" };
+  await writeFile(configPath, JSON.stringify(config));
+  const ab = await fakeAb();
+  const result = await nightlyCommand({
+    project,
+    cwd: project,
+    dependencies: {
+      check: await injectedCheck(project, { studio: [finding(1)] }),
+      environment: ab.environment,
+    },
+  });
+  expect(result.filing).toEqual({
+    status: "fallback",
+    reason:
+      'nightly.triageState "ready" is not a triage-role state (triage states: Inbox)',
+  });
+  expect(verbs(await ab.calls())).toEqual(["states"]);
+});
+
+test.each([
+  {
+    name: "no triage-role state",
+    store: { states: [{ name: "ready", roles: ["ready"] }] },
+    reason: /no autobuild ticket state has the triage role/,
+  },
+  {
+    name: "states prints no JSON",
+    store: { statesRaw: "not json" },
+    reason: /ab ticket states printed no JSON: not json/,
+  },
+  {
+    name: "states prints unexpected JSON",
+    store: { statesRaw: '[{"nope":1}]' },
+    reason: /ab ticket states printed unexpected JSON/,
+  },
+  { name: "ab missing", missingAb: true, reason: /needs the autobuild CLI/ },
+  {
+    name: "no autobuild.toml",
+    noRoot: true,
+    reason: /needs an autobuild project/,
+  },
+] as Array<{
+  name: string;
+  store?: Partial<FakeStore>;
+  missingAb?: boolean;
+  noRoot?: boolean;
+  reason: RegExp;
+}>)(
+  "--tracker autobuild skips filing, after checking, when $name",
+  async (item) => {
+    const project = await nightlyProject(["booking", "studio"]);
+    if (item.noRoot !== true)
+      await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+    const ab = await fakeAb();
+    if (item.store !== undefined)
+      await ab.edit((store) => Object.assign(store, item.store));
+    const { check, asked } = await recordingCheck(project, {
+      booking: [],
+      studio: [finding(1)],
+    });
+    const result = await nightlyCommand({
       project,
       cwd: project,
       tracker: "autobuild",
-      dependencies: { check, environment: { PATH: "/usr/bin:/bin" } },
-    }),
-  ).rejects.toThrow(/needs the autobuild CLI \(ab\) on PATH/);
-});
+      dependencies: {
+        check,
+        environment:
+          item.missingAb === true ? { PATH: "/usr/bin:/bin" } : ab.environment,
+      },
+    });
+    expect(asked).toEqual(["booking", "studio"]);
+    expect(result.flows.every((flow) => flow.status === "checked")).toBe(true);
+    expect(result.filing.status).toBe("skipped");
+    expect(result.filing.reason).toMatch(item.reason);
+    expect(result.outcomes).toEqual([]);
+    expect(verbs(await ab.calls()).filter((verb) => verb === "create")).toEqual(
+      [],
+    );
+  },
+);
 
 test.each([false, true])(
   "directory proposals recover from a retained ledger when reports are wiped (cluster grows: %s)",

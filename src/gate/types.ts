@@ -171,6 +171,8 @@ export type GateComparisonPlan = {
   baseCaptureMs?: number | undefined;
   /** mode "none" because the only reachable baseline is stale (checks configuration changed). */
   stale?: true | undefined;
+  /** No record reaches the base, but one's tree is in its history: the re-anchor to run. */
+  rebase?: string | undefined;
 };
 
 /**

@@ -56,6 +56,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 | `baseline record` | stable | — |
 | `baseline accept` | stable | — |
 | `baseline advance` | stable | `--commit-file`, `--fetch` and `--wait` are experimental: the unattended-advance wiring is still changing |
+| `baseline rebase` | experimental | new: its output and reasons may still change after the first history moves it repairs |
 | `review` | stable | — |
 | `report` | stable | — |
 | `decide` | stable | — |

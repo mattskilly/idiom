@@ -29,6 +29,7 @@ import {
   mergeAppStart,
   oneLine,
   probeCleared,
+  rebaseFix,
 } from "../unattended/condition.js";
 import { type ConditionOutcome, reportConditions } from "../unattended/file.js";
 import { validateProject } from "../validation.js";
@@ -53,6 +54,8 @@ export type NightlyOptions = {
   labels?: string[] | undefined;
   tracker?: NightlyTracker | undefined;
   out?: string | undefined;
+  /** The create-state when `ab ticket states` is unavailable; overrides nightly.triageState. */
+  triageState?: string | undefined;
   dryRun?: boolean | undefined;
   probeBudgetMs?: number | undefined;
   isolatedRegistry?: boolean | undefined;
@@ -84,7 +87,10 @@ export type NightlyResult = {
   flows: NightlyFlowResult[];
   /** Requested flows that were not checked; any entry makes the CLI exit 2. */
   unchecked: NightlyUnchecked[];
+  /** The requested sink; "autobuild" when filing was skipped. */
   sink: NightlySink["kind"];
+  /** What filing did with the tracker: filed, fell back to proposals, or skipped. */
+  filing: { status: NightlyFilingStatus["status"]; reason?: string };
   severity: NightlySeverity;
   labels: string[];
   triageState?: string | undefined;
@@ -139,7 +145,8 @@ export async function nightlyCommand(
     requested.length === 0 ? [...ids].sort() : [...new Set(requested)];
   if (flows.length === 0)
     throw new IdiomError("no flows to check; add one under .idiom/flows/");
-  // Every refusal happens here, before any capture.
+  // Every refusal happens here, before any capture. An unusable tracker is
+  // a verdict, not a refusal: the checks and the digest still run.
   const filing = await resolveFiling({
     validated,
     options,
@@ -222,7 +229,11 @@ export async function nightlyCommand(
       unchecked.push({
         flow,
         cause: error.cause,
-        detail: oneLine(error.headline),
+        detail: oneLine(
+          rebaseFix(error) === undefined
+            ? error.headline
+            : `${error.headline}; Fix: ${rebaseFix(error)}`,
+        ),
       });
       results.push({
         flow,
@@ -232,18 +243,27 @@ export async function nightlyCommand(
       });
     }
   }
-  const filed: NightlyFilingResult = await fileNightly({
-    project: projectDirectory,
-    cwd: options.cwd,
-    isolatedRegistry: options.isolatedRegistry,
-    ledgerPath: filing.ledgerPath,
-    inputs,
-    severity,
-    labels,
-    sink: sink.sink,
-    dryRun: options.dryRun,
-    now: options.dependencies?.now,
-  });
+  const filed: NightlyFilingResult =
+    sink.sink === undefined
+      ? {
+          ledgerPath: filing.ledgerPath,
+          dryRun: options.dryRun === true,
+          belowSeverity: 0,
+          outcomes: [],
+        }
+      : await fileNightly({
+          project: projectDirectory,
+          cwd: options.cwd,
+          isolatedRegistry: options.isolatedRegistry,
+          ledgerPath: filing.ledgerPath,
+          inputs,
+          severity,
+          labels,
+          sink: sink.sink,
+          dryRun: options.dryRun,
+          now: options.dependencies?.now,
+        });
+  const trackerSink = sink.sink?.kind === "autobuild" ? sink.sink : undefined;
   if (appStarted) cleared.push({ key: appStartKey() });
   const conditions =
     options.dryRun === true
@@ -265,11 +285,15 @@ export async function nightlyCommand(
           cleared,
           environment: options.dependencies?.environment,
           now: options.dependencies?.now?.(),
-          ...(sink.sink.kind === "autobuild"
-            ? { tracker: sink.sink.tracker }
-            : {}),
-          // A directory sink records for doctor but files nothing.
-          file: sink.sink.kind === "autobuild",
+          ...(trackerSink === undefined
+            ? {}
+            : {
+                tracker: trackerSink.tracker,
+                triageState: trackerSink.triageState,
+              }),
+          // A directory sink, or skipped filing, records for doctor but
+          // files nothing.
+          file: trackerSink !== undefined,
         });
   const digest: DigestFlow[] = [];
   for (const result of results) {
@@ -289,12 +313,20 @@ export async function nightlyCommand(
   return {
     flows: results,
     unchecked,
-    sink: sink.sink.kind,
+    sink: sink.sink?.kind ?? "autobuild",
+    filing: {
+      status: sink.filing.status,
+      ...(sink.filing.reason === undefined
+        ? {}
+        : { reason: sink.filing.reason }),
+    },
     severity,
     labels,
-    ...(sink.sink.kind === "autobuild"
-      ? { triageState: sink.sink.triageState }
-      : { outDirectory }),
+    ...(trackerSink !== undefined
+      ? { triageState: trackerSink.triageState }
+      : sink.sink?.kind === "directory"
+        ? { outDirectory }
+        : {}),
     ledgerPath: filed.ledgerPath,
     dryRun: filed.dryRun,
     belowSeverity: filed.belowSeverity,
@@ -306,14 +338,48 @@ export async function nightlyCommand(
   };
 }
 
+export type NightlyFilingStatus =
+  /** reason: set when state discovery failed and a configured state is used. */
+  | { status: "filed"; reason?: string | undefined }
+  /** `--tracker auto` with an unusable tracker: proposals instead. */
+  | { status: "fallback"; reason: string }
+  /** `--tracker autobuild` with an unusable tracker: nothing filed. */
+  | { status: "skipped"; reason: string };
+
+export type ResolvedSink =
+  | {
+      sink: NightlySink;
+      filing: Extract<NightlyFilingStatus, { status: "filed" | "fallback" }>;
+    }
+  | {
+      sink: undefined;
+      filing: Extract<NightlyFilingStatus, { status: "skipped" }>;
+    };
+
 export type ResolvedFiling = {
   severity: NightlySeverity;
   labels: string[];
   outDirectory: string;
-  sink: { sink: NightlySink };
+  sink: ResolvedSink;
   /** The shared filed-tickets ledger in the primary project. */
   ledgerPath: string;
 };
+
+/** A filing whose sink is usable as resolved: no fallback, no skip. */
+export type UsableFiling = Omit<ResolvedFiling, "sink"> & {
+  sink: { sink: NightlySink };
+};
+
+/**
+ * `idiom watch` refuses an unusable tracker before it starts, as it always
+ * has; nightly reports the verdict and checks anyway.
+ */
+export function requireUsableFiling(filing: ResolvedFiling): UsableFiling {
+  const { sink } = filing;
+  if (sink.filing.status !== "filed" || sink.sink === undefined)
+    throw new IdiomError(sink.filing.reason ?? "the tracker is unusable");
+  return { ...filing, sink: { sink: sink.sink } };
+}
 
 /**
  * Nightly's filing configuration: severity, labels, proposal directory,
@@ -331,6 +397,7 @@ export async function resolveFiling(input: {
     tracker?: NightlyTracker | undefined;
     out?: string | undefined;
     cwd?: string | undefined;
+    triageState?: string | undefined;
   };
   environment: NodeJS.ProcessEnv;
 }): Promise<ResolvedFiling> {
@@ -360,6 +427,12 @@ export async function resolveFiling(input: {
     projectDirectory,
     outDirectory,
     environment: input.environment,
+    triageState:
+      options.triageState !== undefined
+        ? { name: options.triageState, source: "--triage-state" }
+        : config?.triageState !== undefined
+          ? { name: config.triageState, source: "nightly.triageState" }
+          : undefined,
   });
   return {
     severity,
@@ -370,36 +443,76 @@ export async function resolveFiling(input: {
   };
 }
 
+/**
+ * Where nightly files. Never throws: a tracker that cannot be used is a
+ * verdict (`fallback` under auto, `skipped` under autobuild), so the checks
+ * and the digest run either way.
+ */
 export async function resolveSink(options: {
   tracker: NightlyTracker;
   projectDirectory: string;
   outDirectory: string;
   environment: NodeJS.ProcessEnv;
-}): Promise<{ sink: NightlySink }> {
-  const directory = {
-    sink: { kind: "directory", out: options.outDirectory },
-  } as const;
-  if (options.tracker === "directory") return directory;
+  /** A configured create-state and where it came from. */
+  triageState?:
+    | { name: string; source: "--triage-state" | "nightly.triageState" }
+    | undefined;
+}): Promise<ResolvedSink> {
+  const directory: NightlySink = {
+    kind: "directory",
+    out: options.outDirectory,
+  };
+  const unusable = (reason: string): ResolvedSink =>
+    options.tracker === "auto"
+      ? { sink: directory, filing: { status: "fallback", reason } }
+      : { sink: undefined, filing: { status: "skipped", reason } };
+  if (options.tracker === "directory")
+    return { sink: directory, filing: { status: "filed" } };
   const root = await findAutobuildRoot(options.projectDirectory);
   const ab =
     root !== undefined &&
     (await executableOnPath("ab", { environment: options.environment }));
   if (root === undefined || !ab) {
-    if (options.tracker === "auto") return directory;
-    throw new IdiomError(
+    // Auto in a project without autobuild is the directory, quietly.
+    if (options.tracker === "auto")
+      return { sink: directory, filing: { status: "filed" } };
+    return unusable(
       root === undefined
         ? `--tracker autobuild needs an autobuild project (no autobuild.toml above ${options.projectDirectory}); use --tracker directory to write proposals to ${options.outDirectory}`
         : "--tracker autobuild needs the autobuild CLI (ab) on PATH; use --tracker directory to write proposals instead",
     );
   }
   const tracker = autobuildTracker({ root, environment: options.environment });
-  const triageStates = await tracker.triageStates();
-  const triageState = triageStates[0];
-  if (triageState === undefined)
-    throw new IdiomError(
-      "no autobuild ticket state has the triage role (ab ticket states --json); nightly files only into triage, so it filed nothing. Give a state the triage role, or use --tracker directory",
-    );
-  return { sink: { kind: "autobuild", tracker, triageState, triageStates } };
+  const configured = options.triageState;
+  let triageStates: string[] | undefined;
+  let discovery: string;
+  try {
+    triageStates = await tracker.triageStates();
+    discovery =
+      "no autobuild ticket state has the triage role (ab ticket states --json)";
+  } catch (error) {
+    discovery = oneLine(error instanceof Error ? error.message : String(error));
+  }
+  if (triageStates !== undefined && triageStates.length > 0) {
+    if (configured !== undefined && !triageStates.includes(configured.name))
+      return unusable(
+        `${configured.source} ${JSON.stringify(configured.name)} is not a triage-role state (triage states: ${triageStates.join(", ")})`,
+      );
+    const triageState = configured?.name ?? (triageStates[0] as string);
+    return {
+      sink: { kind: "autobuild", tracker, triageState, triageStates },
+      filing: { status: "filed" },
+    };
+  }
+  if (configured === undefined) return unusable(discovery);
+  // No discovery: file into the named state; the ledger keeps updating by id.
+  return {
+    sink: { kind: "autobuild", tracker, triageState: configured.name },
+    filing: {
+      status: "filed",
+      reason: `ticket states unavailable (${discovery}); filing into ${configured.name} from ${configured.source}, without in-progress detection`,
+    },
+  };
 }
 
 const outcomeVerb: Record<NightlyOutcome["kind"], string> = {
@@ -445,12 +558,21 @@ export function renderNightly(result: NightlyResult): string {
   const count = (kind: NightlyOutcome["kind"]) =>
     result.outcomes.filter((outcome) => outcome.kind === kind).length;
   const target =
-    result.sink === "autobuild"
+    result.triageState !== undefined
       ? `autobuild triage (${result.triageState})`
       : `proposals in ${result.outDirectory}`;
+  const { filing } = result;
+  const skipped = filing.status === "skipped";
   return [
-    // A flow that was asked for and not checked leads, so the run can never
+    // The filing verdict leads, then unchecked flows, so the run can never
     // read as a clean night.
+    ...(filing.status === "fallback"
+      ? [
+          `filing: autobuild tracker unusable (${filing.reason}); ${result.dryRun ? "would write" : "wrote"} proposals to ${result.outDirectory}`,
+        ]
+      : skipped
+        ? [`filing skipped: ${filing.reason}`]
+        : []),
     ...(result.unchecked.length === 0
       ? []
       : [
@@ -467,7 +589,14 @@ export function renderNightly(result: NightlyResult): string {
     ...result.conditions
       .filter((condition) => condition.advisory === true)
       .map((condition) => `warning: ${condition.line}`),
-    `${result.dryRun ? "Dry run — " : ""}Filing at ${result.severity} and above to ${target}: ${count("created") + count("reopened-as-new") + count("refiled-missing")} filed, ${count("updated")} updated, ${count("unchanged")} unchanged, ${count("in-progress")} in progress, ${count("skipped")} skipped, ${count("conflict")} conflict(s), ${count("error")} error(s)${result.belowSeverity > 0 ? `; ${result.belowSeverity} below ${result.severity}` : ""}`,
+    ...(filing.status === "filed" && filing.reason !== undefined
+      ? [`note: ${filing.reason}`]
+      : []),
+    ...(skipped
+      ? []
+      : [
+          `${result.dryRun ? "Dry run — " : ""}Filing at ${result.severity} and above to ${target}: ${count("created") + count("reopened-as-new") + count("refiled-missing")} filed, ${count("updated")} updated, ${count("unchanged")} unchanged, ${count("in-progress")} in progress, ${count("skipped")} skipped, ${count("conflict")} conflict(s), ${count("error")} error(s)${result.belowSeverity > 0 ? `; ${result.belowSeverity} below ${result.severity}` : ""}`,
+        ]),
     ...result.outcomes.map((outcome) => outcomeLine(outcome, result.dryRun)),
     ...result.conditionOutcomes.map(conditionOutcomeLine),
     ...(result.dryRun ? [] : [`Ledger: ${result.ledgerPath} (commit it)`]),

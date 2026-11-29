@@ -11,6 +11,7 @@ import {
 } from "../baseline/base.js";
 import { resolveRunBaseline } from "../baseline/compare.js";
 import { checksConfigHash } from "../baseline/config-hash.js";
+import { rebaseHint } from "../baseline/rebase.js";
 import { BASE_BUDGET_SHARE, RunBudget } from "../capture/run-budget.js";
 import { resolveCaptureScope } from "../capture/scope.js";
 import { collectChanges } from "../changed/git.js";
@@ -176,16 +177,22 @@ export async function checkChanged(
       options.baseline === undefined &&
       (options.sinceBaseline || options.baselineFile !== undefined)
     ) {
-      const { selected, path } = await resolveRunBaseline({
+      const { selected, path, file } = await resolveRunBaseline({
         validated,
         flow,
         baselineFile: options.baselineFile,
         cwd: options.cwd,
       });
-      if (!selected)
+      if (!selected) {
+        const rebase = await rebaseHint({
+          projectDirectory: validated.projectDirectory,
+          file,
+          onto: "HEAD",
+        });
         throw new IdiomError(
-          `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; run idiom baseline record ${flow.id}`,
+          `no recorded baseline for "${flow.id}" reachable from HEAD in ${path}; ${rebase === undefined ? `run idiom baseline record ${flow.id}` : `Fix: ${rebase}`}`,
         );
+      }
     } else if (options.baseline !== undefined) {
       await loadRunTuples(
         validated,

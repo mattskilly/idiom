@@ -23,6 +23,7 @@ import {
   writeBaseCacheRecord,
 } from "./base-cache.js";
 import { type LockOptions, withFileLock } from "./lock.js";
+import { commitTree, rebaseHint } from "./rebase.js";
 import { type GitAncestry, gitAncestry } from "./resolve.js";
 import type { BaselineRecord } from "./schema.js";
 import {
@@ -54,6 +55,8 @@ export type FlowAdvance = {
   reason?: string | undefined;
   /** The committed baseline file, when written. */
   path?: string | undefined;
+  /** No record reaches the target, but one's tree is in its history: the re-anchor to run first. */
+  rebase?: string | undefined;
 };
 
 export type BaselineAdvanceResult = {
@@ -197,6 +200,8 @@ export async function advanceBaselines(options: {
       for (const { file, flow } of validated.flows) {
         const id = flow.id;
         const flowFile = `.idiom/flows/${basename(file)}`;
+        const start = flows.length;
+        let rebase: string | undefined;
         try {
           if (!(await exists(flowFile))) {
             flows.push({
@@ -267,6 +272,19 @@ export async function advanceBaselines(options: {
             git,
             ancestry,
           });
+          if (
+            resolution.fallback === undefined &&
+            resolution.covering.length === 0
+          )
+            rebase = await rebaseHint({
+              projectDirectory,
+              file: await readBaselineFile(committedPath(id)).catch(
+                () => undefined,
+              ),
+              onto: commit,
+              git,
+              ancestry,
+            });
           const onlyTarget = (record: BaselineRecord): BaselineRecord => ({
             ...record,
             tuples: record.tuples.filter((tuple) =>
@@ -312,6 +330,7 @@ export async function advanceBaselines(options: {
               composeBaseRecord(
                 commit,
                 resolution.covering.map((candidate) => candidate.record),
+                await commitTree(repository, commit, git),
               ),
             );
             const path = committedPath(id);
@@ -387,10 +406,14 @@ export async function advanceBaselines(options: {
             continue;
           }
           const composed = onlyTarget(
-            composeBaseRecord(commit, [
-              record,
-              ...resolution.covering.map((candidate) => candidate.record),
-            ]),
+            composeBaseRecord(
+              commit,
+              [
+                record,
+                ...resolution.covering.map((candidate) => candidate.record),
+              ],
+              await commitTree(repository, commit, git),
+            ),
           );
           const newer = await newerRecord(id);
           if (newer !== undefined) {
@@ -423,6 +446,9 @@ export async function advanceBaselines(options: {
             failedTuples: [],
             reason: error.message,
           });
+        } finally {
+          if (rebase !== undefined)
+            for (const entry of flows.slice(start)) entry.rebase = rebase;
         }
       }
       return {

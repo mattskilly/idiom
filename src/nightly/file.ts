@@ -48,10 +48,14 @@ export type NightlySink =
   | {
       kind: "autobuild";
       tracker: AutobuildTracker;
-      /** The state new tickets are created in: the first triage-role state. */
+      /** The state new tickets are created in: a configured or the first triage-role state. */
       triageState: string;
-      /** Every triage-role state; a ticket in one of them may be updated. */
-      triageStates: readonly string[];
+      /**
+       * Every triage-role state; a ticket in one of them may be updated.
+       * undefined: the source cannot discover states, so in-progress
+       * detection is skipped.
+       */
+      triageStates?: readonly string[] | undefined;
     }
   | { kind: "directory"; out: string };
 
@@ -580,7 +584,10 @@ async function fileToTracker(
   const ticket = await sink.tracker.show(entry.ticket);
   if (ticket === undefined) return create("refiled-missing", entry.ticket);
   if (ticket.resolved) return create("reopened-as-new", entry.ticket);
-  if (ticket.state === undefined || !sink.triageStates.includes(ticket.state)) {
+  if (
+    sink.triageStates !== undefined &&
+    (ticket.state === undefined || !sink.triageStates.includes(ticket.state))
+  ) {
     // Work someone is building is never touched.
     replaceEntry(ledger, entry, merged(entry, item, {}));
     return {

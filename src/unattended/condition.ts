@@ -186,14 +186,25 @@ export function fromRunFailure(
       mode: options.mode,
       flow: options.flow,
       what: error.headline,
+      fix: rebaseFix(error),
     });
   return undefined;
+}
+
+/** A baseline-missing failure's `idiom baseline rebase` fix, when it has one. */
+export function rebaseFix(error: RunFailure): string | undefined {
+  return error.cause === "baseline-missing" &&
+    error.hint.startsWith("idiom baseline rebase ")
+    ? error.hint
+    : undefined;
 }
 
 export function baselineMissing(options: {
   mode: UnattendedMode;
   flow: string;
   what: string;
+  /** Overrides the record fix (a re-anchor when the content is in history). */
+  fix?: string | undefined;
 }): Condition {
   return {
     key: baselineKey(options.flow),
@@ -202,7 +213,9 @@ export function baselineMissing(options: {
     flows: [options.flow],
     subcause: "baseline-missing",
     what: oneLine(options.what),
-    fix: `idiom baseline record ${options.flow} on a clean main and commit .idiom/baselines`,
+    fix:
+      options.fix ??
+      `idiom baseline record ${options.flow} on a clean main and commit .idiom/baselines`,
   };
 }
 

@@ -964,8 +964,10 @@ fields; other captures omit them, and older artifacts load without them
 
 The strict version-1 schema lives in `src/baseline/schema.ts`. A file has
 `version: 1`, `flow`, and `records` (newest recordings first, capped at 20).
-Each record contains `commit` (40- or 64-character lowercase hex), ISO
-`recordedAt`, `idiomVersion`, `configHash` (`sha256:<64 hex>`), and `tuples`.
+Each record contains `commit` (40- or 64-character lowercase hex), optional
+`tree` (the commit's Git tree id, same shape; written by Idiom 0.26 and later
+and used by `idiom baseline rebase` to re-anchor a record after a history
+move; older records omit it), ISO `recordedAt`, `idiomVersion`, `configHash` (`sha256:<64 hex>`), and `tuples`.
 Each tuple has `state`, `viewport`, optional `colorScheme` and `combination`,
 and `findings`: fingerprint, aliases, category, rule, raw severity, selector.
 Empty captured tuples are retained. Screenshots and observation artifacts are

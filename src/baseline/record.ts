@@ -20,6 +20,7 @@ import { deterministicCandidateRecords } from "../verify/evaluate.js";
 import { IDIOM_VERSION } from "../version.js";
 import { checksConfigHash } from "./config-hash.js";
 import { tupleCoordinate, tupleCoordinateKey } from "./coordinate.js";
+import { commitTree } from "./rebase.js";
 import { gitAncestry } from "./resolve.js";
 import type { BaselineRecord, BaselineTuple } from "./schema.js";
 import {
@@ -179,9 +180,11 @@ async function assembleBaselineRecord(
     tuples.set(key, tuple);
   }
   for (const key of failed) tuples.delete(key);
+  const tree = await commitTree(validated.projectDirectory, loaded.commit);
   return {
     record: {
       commit: loaded.commit,
+      ...(tree === undefined ? {} : { tree }),
       recordedAt: new Date().toISOString(),
       idiomVersion: IDIOM_VERSION,
       configHash: checksConfigHash(validated.project.checks),

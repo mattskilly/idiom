@@ -159,6 +159,35 @@
       ]
     },
     {
+      "path": "baseline rebase",
+      "status": "experimental",
+      "arguments": [
+        {
+          "name": "flow",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "options": [
+        {
+          "long": "--dry-run",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--onto",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        }
+      ]
+    },
+    {
       "path": "baseline record",
       "status": "stable",
       "arguments": [
@@ -1923,6 +1952,14 @@
         },
         {
           "long": "--tracker",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--triage-state",
           "short": null,
           "takesValue": true,
           "valueOptional": false,
@@ -6832,6 +6869,10 @@
               "type": "object",
               "properties": {
                 "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                "tree": {
                   "type": "string",
                   "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
                 },
@@ -14836,6 +14877,10 @@
                 }
               },
               "out": {
+                "type": "string",
+                "minLength": 1
+              },
+              "triageState": {
                 "type": "string",
                 "minLength": 1
               }

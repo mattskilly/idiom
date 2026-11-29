@@ -15,6 +15,7 @@ const result = (overrides: Partial<NightlyResult> = {}): NightlyResult => ({
   ],
   unchecked: [],
   sink: "directory",
+  filing: { status: "filed" },
   severity: "major",
   labels: ["idiom"],
   outDirectory: "/tmp/nightly",

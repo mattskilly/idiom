@@ -125,7 +125,13 @@ export function renderGatePlan(plan: GatePlan): string[] {
 }
 
 /** A checked flow the gate had no usable comparison for. */
-export type UnjudgedFlow = { flow: string; base: string; stale?: boolean };
+export type UnjudgedFlow = {
+  flow: string;
+  base: string;
+  stale?: boolean;
+  /** `idiom baseline rebase …` when the flow's content is in the base's history. */
+  rebase?: string | undefined;
+};
 
 const VERDICT_PREFIX = "idiom check --gate: ";
 
@@ -148,7 +154,18 @@ function unjudgedClause(flows: UnjudgedFlow[]): string {
 }
 
 function advanceFix(flows: UnjudgedFlow[]): string {
-  return `idiom baseline advance ${flows[0]?.flow ?? "<flow>"}${flows.length > 1 ? " (each flow)" : ""}`;
+  const rebases = flows.flatMap((entry) =>
+    entry.rebase === undefined ? [] : [entry.rebase],
+  );
+  const rest = flows.filter((entry) => entry.rebase === undefined);
+  return [
+    ...rebases,
+    ...(rest.length || !rebases.length
+      ? [
+          `idiom baseline advance ${rest[0]?.flow ?? "<flow>"}${rest.length > 1 ? " (each flow)" : ""}`,
+        ]
+      : []),
+  ].join("; ");
 }
 
 /**

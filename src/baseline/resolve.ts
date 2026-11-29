@@ -64,7 +64,7 @@ export async function selectBaselineRecord(options: {
     );
     if (ancestor === undefined)
       throw new IdiomError(
-        `cannot establish baseline ancestry for ${record.commit}; fetch the missing commit and full Git history (git fetch --unshallow for shallow clones) and retry`,
+        `cannot establish baseline ancestry for ${record.commit}; fetch the missing commit and full Git history (git fetch --unshallow for shallow clones) and retry${record.tree === undefined ? "" : `; if the repository moved to new history, run idiom baseline rebase ${options.file.flow}`}`,
       );
     if (!ancestor) continue;
     reachable.push({

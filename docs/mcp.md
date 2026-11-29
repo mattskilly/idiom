@@ -29,7 +29,7 @@ For Codex (see [plugin packaging and marketplaces](https://developers.openai.com
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.25.0/mattskilly-idiom-0.25.0.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.25.1/mattskilly-idiom-0.25.1.tgz idiom mcp
 ```
 
 Codex starts a plugin's MCP server inside the plugin's own directory rather than your project, so the Codex plugin supplies the Idiom skill and `codex mcp add` registers the MCP server, which Codex starts in each thread's project directory.
@@ -239,6 +239,7 @@ Every CLI command is either reachable as an MCP tool or deliberately CLI-only. A
 | `baseline record` | `idiom_baseline` | `action:"record"`; `action:"show"` reads the file. `--out`, `--prod` and `--port` are CLI-only. |
 | `baseline accept` | `idiom_baseline` | Alias of `baseline record`. |
 | `baseline advance` | `idiom_baseline` | `action:"advance"` with optional `target` and `flow`. `--commit-file`, `--fetch`, `--wait` and `--prod` are CLI-only. |
+| `baseline rebase` | CLI-only | A one-off repair after a history move that rewrites the committed baseline file; run it, review the re-anchors and commit them. |
 | `review` | CLI-only | Page review with interactive page and brief options; use `idiom_check` (deterministic) or `idiom_sweep` (model) for flows. |
 | `fix` | `idiom_fix_plan` | MCP returns the repair prompt and selected findings; launching a repair agent is CLI-only. |
 | `check` | `idiom_check`, `idiom_issue` | `idiom_issue` reads the full evidence for findings `idiom_check` returns. |

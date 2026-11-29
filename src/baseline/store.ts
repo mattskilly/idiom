@@ -101,7 +101,7 @@ export async function writeBaselineRecord(
         tupleCoordinateKey(a).localeCompare(tupleCoordinateKey(b)),
       ),
   };
-  const file = baselineFileSchema.parse({
+  await writeBaselineFile(path, {
     version: 1,
     flow,
     records: [
@@ -110,6 +110,14 @@ export async function writeBaselineRecord(
         []),
     ].slice(0, MAX_RECORDS),
   });
+  return { replaced };
+}
+/** Validates and writes a whole baseline file atomically. */
+export async function writeBaselineFile(
+  path: string,
+  contents: BaselineFile,
+): Promise<void> {
+  const file = baselineFileSchema.parse(contents);
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
@@ -118,5 +126,4 @@ export async function writeBaselineRecord(
   } finally {
     await rm(temporary, { force: true });
   }
-  return { replaced };
 }

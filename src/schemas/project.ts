@@ -1368,6 +1368,8 @@ const projectInputSchema = z
           .optional(),
         /** Proposal directory without autobuild; default .idiom/reports/nightly. */
         out: z.string().min(1).optional(),
+        /** The state nightly creates tickets in when `ab ticket states` is unavailable; must be a triage-role state when discovery works. */
+        triageState: z.string().min(1).optional(),
       })
       .strict()
       .optional(),

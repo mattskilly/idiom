@@ -2,7 +2,11 @@ import { join } from "node:path";
 import { fetchTarget } from "../baseline/advance.js";
 import { type LockOptions, withFileLock } from "../baseline/lock.js";
 import { defaultBranch, type GitRead, readGit } from "../changed/git.js";
-import { type NightlyTracker, resolveFiling } from "../commands/nightly.js";
+import {
+  type NightlyTracker,
+  requireUsableFiling,
+  resolveFiling,
+} from "../commands/nightly.js";
 import { IdiomError } from "../errors.js";
 import { type EscalationPass, runEscalationPass } from "../escalations/run.js";
 import type { NightlySeverity } from "../nightly/file.js";
@@ -144,17 +148,19 @@ export async function runWatch(options: WatchOptions): Promise<WatchRunResult> {
   const { projectDirectory } = validated;
   const stateProject = validated.stateProjectDirectory ?? projectDirectory;
   // Every refusal happens before the lock.
-  const filing = await resolveFiling({
-    validated,
-    options: {
-      severity: options.severity,
-      labels: options.labels,
-      tracker: options.tracker,
-      out: options.out,
-      cwd: options.cwd,
-    },
-    environment,
-  });
+  const filing = requireUsableFiling(
+    await resolveFiling({
+      validated,
+      options: {
+        severity: options.severity,
+        labels: options.labels,
+        tracker: options.tracker,
+        out: options.out,
+        cwd: options.cwd,
+      },
+      environment,
+    }),
+  );
   const { repository, projectRelative } = await repositoryProjectPath(
     projectDirectory,
     git,

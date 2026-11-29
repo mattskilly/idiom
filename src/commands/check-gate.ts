@@ -20,6 +20,7 @@ import {
   gatePlanLine,
   gateVerdict,
   renderGatePlan,
+  type UnjudgedFlow,
 } from "../gate/render.js";
 import { leaseServer, serverLeaseEligible } from "../gate/server-lease.js";
 import type {
@@ -535,7 +536,7 @@ export async function checkGate(
 function unjudgedOf(
   comparisons: GatePlan["comparisons"],
   flows: string[],
-): Array<{ flow: string; base: string; stale?: boolean }> {
+): UnjudgedFlow[] {
   return flows.flatMap((flow) => {
     const comparison = comparisons[flow];
     if (comparison === undefined || comparison.mode !== "none") return [];
@@ -544,6 +545,9 @@ function unjudgedOf(
         flow,
         base: comparison.base,
         ...(comparison.stale ? { stale: true } : {}),
+        ...(comparison.rebase === undefined
+          ? {}
+          : { rebase: comparison.rebase }),
       },
     ];
   });
