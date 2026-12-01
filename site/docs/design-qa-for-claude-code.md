@@ -7,7 +7,7 @@ description: Give your coding agent a repeatable UI review: capture the intended
 
 Give your coding agent a repeatable UI review: capture the intended states, inspect the findings, repair the source and verify the same evidence.
 
-_For Idiom v0.25.1_
+_For Idiom v0.26.0_
 
 ## Start by looking
 
@@ -26,11 +26,10 @@ Repeat a **check–fix–verify** cycle after source edits. A check producing a 
 
 **Use the local CLI and a real browser.**
 
-Install Node 22.12 or newer, then Idiom and its matching Playwright Chromium. The browser pin below matches this release's package metadata.
+Install Node 22.12 or newer, then Idiom. The browser Idiom captures with installs itself on the first capture, once per machine.
 
 ```sh example=shell
 npm install -g @mattskilly/idiom
-npx playwright@1.62.1 install chromium
 idiom init --yes
 ```
 
@@ -144,7 +143,9 @@ In a Claude Code session:
 /plugin install idiom@idiom
 ```
 
-The plugin supplies MCP, the conversational `/idiom:idiom` skill and reminders together. It needs Node 22.12 or newer, npm/npx and the matching Chromium shown above. You can use it without a global CLI install. Its first MCP launch downloads the exact GitHub release named by the plugin; the server inherits your application's working directory.
+The plugin supplies MCP, the conversational `/idiom:idiom` skill and reminders together. It needs Node 22.12 or newer and npm/npx; the first capture installs the browser. You can use it without a global CLI install. Its first MCP launch downloads the exact GitHub release named by the plugin; the server inherits your application's working directory.
+
+The skill loads in two parts. `SKILL.md` is a short entry, under 3 KB: the common path (`idiom`, `idiom check --changed`, `idiom verify`), the rule that UI work is not done while blocking findings remain, and a table of task manuals. Claude reads only the manual its task needs, such as `references/fix.md` when the turn-end check blocks or `references/decisions.md` for a review, so the rest stays out of context until it is used. The manuals carry the same check, repair and verify authority the single file did. A project's vendored copy keeps `references/` beside `.agents/skills/idiom/SKILL.md`; `idiom upgrade` refreshes it.
 
 Update Claude Code with `/plugin marketplace update idiom`, then `/plugin update idiom@idiom`. Run `/reload-plugins` or start a new session to apply it. For Codex, run `codex plugin marketplace upgrade idiom`, then `codex plugin add idiom@idiom`, rerun the `codex mcp add` line above with the new release (it replaces the entry), and start a new session.
 
@@ -153,7 +154,7 @@ In Codex, the plugin supplies the portable skill and one more line adds the MCP 
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.25.1/mattskilly-idiom-0.25.1.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.0/mattskilly-idiom-0.26.0.tgz idiom mcp
 ```
 
 Codex starts a plugin's MCP server inside the plugin's own directory rather than your project, so the Codex plugin supplies the Idiom skill and `codex mcp add` registers the MCP server, which Codex starts in each thread's project directory.
@@ -181,11 +182,35 @@ The release manifest still starts the pinned release server. To develop changed 
 
 ## Reminders
 
-**Hooks prompt; the agent performs the review.**
+**The Stop hook checks the change; the agent fixes it before it's done.**
 
-The plugin's PostToolUse hook reminds Claude after Edit, Write or legacy MultiEdit changes a matching UI file. It names files and configured flows/states, with a changed-check suggestion. With no usable flow it points to initialization. Neither hook launches captures.
+The plugin's PostToolUse hook reminds Claude after Edit, Write or legacy MultiEdit changes a matching UI file. It names files and configured flows/states, with a changed-check suggestion. With no usable flow it points to initialization. On the first UI edit of each flow in a session it also adds the project's design brief from `idiom context`, ending with the Idiom design floor; with no Idiom project, or when the CLI is unavailable, it adds the floor alone, once per session. `IDIOM_HOOK_BRIEF=off` turns this off. PostToolUse never launches a capture.
 
-The Stop hook blocks once per reminder epoch when UI differs from the last successful live check, asking the agent to check or explain why that is impractical. Further edits do not reset that reminder. A successful check begins a new epoch. The hook does not inspect the quality of the explanation; a check that finds problems still counts as checking.
+When Claude finishes a turn that changed UI, the Stop hook runs a bounded check of that change:
+
+- **A project with flows and a running app:** `idiom check --changed` against the app already answering at `server.readyUrl`, within 90 seconds by default. It never starts a server and never captures a base. A flow with no baseline is unjudged: its findings are listed, never blocking.
+- **No project, a dev server answering locally:** `idiom quick` on the routes the changed files own, when a route can be inferred.
+- **Otherwise:** the reminder. It blocks once per reminder epoch when UI differs from the last successful live check, asking Claude to check or explain why that is impractical. The hook does not inspect the quality of the explanation.
+
+If findings at or above `major` are new against the baseline, the hook blocks with one status line (`idiom: FAIL 2 of 9 states`), each finding's id, rule, element, measurement and the condition under which it counts as fixed, and the report path. Claude fixes them and reruns `idiom check --changed` before finishing. A passing check doesn't block and starts a new epoch.
+
+It is bounded, never a trap. The hook blocks at most three times per epoch (`checks.turnEnd.rounds`), counting continuation Stops within the same turn: when Claude fixes a finding and tries to finish again, the hook re-checks the repair, so the loop can close inside one turn; after that it says `idiom: OPEN 1 finding after 3 rounds` and lets Claude finish. A busy host, no app answering, a capture error or a timeout never blocks; one line says what was skipped (`idiom: DEFERRED: …`, `idiom: SKIPPED: …`). When no state renders the changed files the line is `idiom: NOT COVERED: <files>`.
+
+**Ship it anyway.** When you tell Claude to ship despite a finding, the skill records an acknowledgement with your words: `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<your words>"` (at least 12 characters). That stops the block and keeps your words in `.idiom/decisions.jsonl`. An accept means the repair is worth doing, so it does not stop the block. Claude never records an acknowledgement on its own.
+
+Change the budget, the blocking severity or the round count, or turn the check off and keep the reminder (`IDIOM_NO_TURN_END=1` in the environment does the same for one machine):
+
+```json example=project-partial
+{
+  "checks": {
+    "turnEnd": {
+      "enabled": false
+    }
+  }
+}
+```
+
+The keys are `enabled`, `budgetMs` (1000–100000), `failOn` (`blocker`, `major` or `minor`) and `rounds` (1–8); see the [configuration reference](/docs/configuration#turn-end-check).
 
 These are partial project settings to merge into `.idiom/project.json`. This example replaces the default matching patterns:
 
@@ -200,7 +225,7 @@ These are partial project settings to merge into `.idiom/project.json`. This exa
 }
 ```
 
-Or opt out of the reminders and their bookkeeping:
+Or opt out of both hooks, the turn-end check and their bookkeeping:
 
 ```json example=project-partial
 {
@@ -210,7 +235,7 @@ Or opt out of the reminders and their bookkeeping:
 }
 ```
 
-Set a separate findings-completion policy in the agent's task instructions: blocking measured or observed findings must be resolved and verified, or explicitly waived by the human before UI work is declared complete. An acknowledgment of a reminder provides no repair evidence.
+The turn-end check covers the change Claude just made, within its budget. Keep a findings-completion policy in the agent's task instructions for the rest: blocking measured or observed findings must be resolved and verified, or explicitly waived by the human before UI work is declared complete. An acknowledgment of a reminder, or a deferred or skipped turn-end check, provides no repair evidence.
 
 ## Before you spec UI
 

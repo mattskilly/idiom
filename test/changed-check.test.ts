@@ -4,6 +4,11 @@ import { expect, test } from "vitest";
 import { run } from "../src/cli.js";
 import { checkCommand } from "../src/commands/check.js";
 import { checkChanged } from "../src/commands/check-changed.js";
+import type { GateRunResult } from "../src/commands/check-gate.js";
+import {
+  changedDesignVerdict,
+  gateDesignVerdict,
+} from "../src/commands/design-verdict.js";
 import { checkChangedJsonContract } from "../src/interface/surfaces.js";
 import { changedFixture } from "./changed-support.js";
 import { mcpClient, toolData } from "./mcp-support.js";
@@ -97,6 +102,7 @@ test("no-op and explicit empty intersections launch nothing; invalid combination
       expect(response.status, response.err).toBe(0);
       const output = JSON.parse(response.out);
       expect(output.checkedStates).toBe(0);
+      expect(output.designVerdict.status).toBe("pass");
       expect(output.checks).toEqual([
         { flow: "site", status: "not-checked", reason: expect.any(String) },
       ]);
@@ -110,6 +116,10 @@ test("no-op and explicit empty intersections launch nothing; invalid combination
     });
     expect(empty.selection.selected).toEqual([]);
     expect(empty.checks[0]?.status).toBe("not-checked");
+    expect(
+      changedDesignVerdict(empty, { base: f.directory, failOn: "major" })
+        .status,
+    ).toBe("pass");
     for (const flags of [
       [],
       ["--changed", "--from", "old"],
@@ -144,6 +154,7 @@ test("a docs-only change selects nothing, names the gate's reason and launches n
     const json = await cli(f.directory, ["--changed", "--json"]);
     expect(json.status, json.err).toBe(0);
     const output = JSON.parse(json.out);
+    expect(output.designVerdict.status).toBe("pass");
     expect(output.checkedStates).toBe(0);
     expect(output.checks).toEqual([
       { flow: "site", status: "not-checked", reason: expect.any(String) },
@@ -166,6 +177,65 @@ test("a docs-only change selects nothing, names the gate's reason and launches n
     expect(text.out).toContain(
       "No affected states selected; no capture or review was run.",
     );
+    await expect(access(join(f.directory, "audit.txt"))).rejects.toThrow();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("unmapped routes stay not-covered despite unaffected flows; selected flows that cannot run stay unjudged", async () => {
+  const f = await changedFixture();
+  const options = { base: f.directory, failOn: "major" } as const;
+  try {
+    await f.write("app/new/page.tsx", "export default 2");
+    const unmapped = await checkChanged({
+      project: f.directory,
+      changed: true,
+    });
+    expect(unmapped.selection.selected).toEqual([]);
+    expect(unmapped.checks).toEqual([
+      { flow: "site", status: "not-checked", reason: expect.any(String) },
+    ]);
+    expect(changedDesignVerdict(unmapped, options)).toMatchObject({
+      status: "not-covered",
+      notCoveredFiles: ["app/new/page.tsx"],
+    });
+    // The gate shares the same changed result and must keep its coverage verdict.
+    expect(
+      gateDesignVerdict(
+        {
+          changed: unmapped,
+          verdict: {
+            kind: "not-covered",
+            reason: "No configured state renders app/new/page.tsx",
+            line: "",
+            files: ["app/new/page.tsx"],
+            unjudgedFlows: [],
+          },
+        } as unknown as GateRunResult,
+        options,
+      ),
+    ).toMatchObject({ status: "not-covered" });
+
+    await f.write("app/r0/page.tsx", "export default 2");
+    const ineligible = await checkChanged({
+      project: f.directory,
+      changed: true,
+      flowEligible: () => "needs its own build",
+    });
+    expect(ineligible.selection.selected).toEqual([
+      { flow: "site", state: "s0" },
+    ]);
+    expect(changedDesignVerdict(ineligible, options)).toMatchObject({
+      status: "unjudged",
+      reason: "site not checked: needs its own build",
+    });
+    expect(
+      gateDesignVerdict(
+        { changed: ineligible } as unknown as GateRunResult,
+        options,
+      ),
+    ).toMatchObject({ status: "unjudged" });
     await expect(access(join(f.directory, "audit.txt"))).rejects.toThrow();
   } finally {
     await f.cleanup();
@@ -199,6 +269,7 @@ test("flowless checking skips unaffected flows and MCP shares selection and regi
     ]);
     expect(response.status, response.err).toBe(0);
     const output = JSON.parse(response.out);
+    expect(output.designVerdict.status).toBe("pass");
     expect(
       output.checks.find((entry: { flow: string }) => entry.flow === "other"),
     ).toEqual({

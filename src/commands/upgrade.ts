@@ -9,7 +9,9 @@ import {
   setupAutobuild,
   setupBaselineAdvance,
   setupFixStep,
+  setupMergeRule,
 } from "../autobuild/setup.js";
+import { detectAutobuildVersion } from "../autobuild/version.js";
 import {
   migrateProjectFiles,
   type ProjectFileOutcome,
@@ -26,6 +28,7 @@ import { inspect } from "../skills/paths.js";
 import { skillSummaryLine } from "../skills/rollup.js";
 import type { PreviousVersion, UpgradeReport } from "../skills/types.js";
 import { type UpgradeDependencies, upgradeSkills } from "../skills/upgrade.js";
+import { setupClaudeHook } from "../wiring/claude-hook.js";
 export async function upgradeCommand(
   options: {
     project?: string | undefined;
@@ -91,6 +94,29 @@ export async function upgradeCommand(
     projectDirectory,
     skip: options.skipWiring?.includes("autobuild-baseline"),
   });
+  // The installed Autobuild, detected once for this run.
+  const hasAutobuild = await inspect(projectDirectory, "autobuild.toml").then(
+    (entry) => entry.kind === "file",
+    () => false,
+  );
+  const autobuildVersion = hasAutobuild
+    ? (
+        await (dependencies.autobuildVersion ?? detectAutobuildVersion)(
+          projectDirectory,
+        )
+      )?.version
+    : undefined;
+  const mergeRule = await setupMergeRule({
+    ...options,
+    projectDirectory,
+    autobuildVersion,
+    skip: options.skipWiring?.includes("autobuild-landing"),
+  });
+  const claudeHook = await setupClaudeHook({
+    ...options,
+    projectDirectory,
+    skip: options.skipWiring?.includes("claude-hook"),
+  });
   // A declined/conflicting migration must not modify either verifier copy.
   // Other skills still upgrade independently.
   let legacyRemains = true;
@@ -115,6 +141,8 @@ export async function upgradeCommand(
     autobuild,
     ...(fixStep === undefined ? {} : { fixStep }),
     baselineAdvance,
+    ...(mergeRule.kind === "not-detected" ? {} : { mergeRule }),
+    ...(claudeHook.kind === "not-detected" ? {} : { claudeHook }),
     ...(firstBaseline === undefined ? {} : { firstBaseline }),
     projectFiles,
     stateIds,
@@ -173,6 +201,8 @@ export function upgradeHintLine(
   const offered =
     report.autobuild?.kind === "available-noninteractive" ||
     report.baselineAdvance?.kind === "available-noninteractive" ||
+    report.mergeRule?.kind === "available-noninteractive" ||
+    report.claudeHook?.kind === "available-noninteractive" ||
     report.stateIds?.kind === "available-noninteractive" ||
     briefInstruction.some((outcome) => outcome.kind === "available");
   return offered ? UPGRADE_HINT_LINE : undefined;
@@ -207,6 +237,20 @@ export function renderUpgrade(report: UpgradeReport): string {
     if ("diff" in advance && advance.kind !== "applied" && advance.diff)
       lines.push(advance.diff);
     if (advance.kind === "manual") lines.push(advance.reason, advance.addition);
+  }
+  const merge = report.mergeRule;
+  if (merge !== undefined && merge.kind !== "not-detected") {
+    lines.push(`Autobuild merge rule: ${merge.kind}`);
+    if ("diff" in merge && merge.kind !== "applied" && merge.diff)
+      lines.push(merge.diff);
+    if (merge.kind === "manual") lines.push(merge.reason, merge.addition);
+  }
+  const hook = report.claudeHook;
+  if (hook !== undefined && hook.kind !== "not-detected") {
+    lines.push(`Claude Code hook: ${hook.kind}`);
+    if ("diff" in hook && hook.kind !== "applied" && hook.diff)
+      lines.push(hook.diff);
+    if (hook.kind === "manual") lines.push(hook.reason, hook.addition);
   }
   lines.push(...stateIdLines(report.stateIds));
   for (const conflict of report.discoveryConflicts)

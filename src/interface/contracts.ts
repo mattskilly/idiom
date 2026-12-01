@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { SURFACE_IDS, SURFACE_STATUSES } from "../doctor/surfaces.js";
+import { findingSeveritySchema } from "../schemas/severity.js";
 import { INTERFACE_VERSION } from "./version.js";
 
 export const runFailureContract = z.looseObject({
@@ -19,6 +20,14 @@ export const surfacesContract = z.looseObject({
   root: z.string(),
   initialized: z.boolean(),
   notice: z.string().optional(),
+  autobuild: z
+    .looseObject({
+      version: z.string(),
+      source: z.enum(["node_modules", "package.json", "ab"]),
+      tested: z.string(),
+      advisory: z.string().optional(),
+    })
+    .optional(),
   ms: z.number(),
   entries: z.array(
     z.looseObject({
@@ -129,3 +138,51 @@ export const changedSelectionContract = z.looseObject({
   skipped: z.array(stateIdentityContract),
   fallbackFiles: z.array(z.string()),
 });
+
+/** The design verdict's own version; see docs/schemas.md for its semver rules. */
+export const DESIGN_VERDICT_VERSION = 1 as const;
+
+/** One finding of the design verdict: what failed, where, and when it is fixed. */
+export const designVerdictFindingContract = z.looseObject({
+  id: z.string(),
+  /** The check id docs/rules.md documents. */
+  rule: z.string(),
+  severity: findingSeveritySchema,
+  /** Counts toward `blocking` at the verdict's `failOn`. */
+  blocking: z.boolean(),
+  /** Absent for quick. */
+  flow: z.string().optional(),
+  /** `state/viewport[/scheme]`. */
+  where: z.string(),
+  /** The element's selector, when the finding has one. */
+  element: z.string().optional(),
+  measurement: z.string(),
+  /** The conditions that hold once the finding is fixed. */
+  fixedWhen: z.array(z.string()),
+  /** Absolute paths: crop or screenshot, filmstrip, action timeline. */
+  evidence: z.array(z.string()),
+});
+
+/**
+ * The versioned design verdict: `designVerdict` in check and quick --json,
+ * and the idiom_verdict MCP tool's output.
+ */
+export const designVerdictContract = z.looseObject({
+  version: z.literal(DESIGN_VERDICT_VERSION),
+  status: z.enum(["pass", "fail", "unjudged", "not-covered"]),
+  reason: z.string().optional(),
+  failOn: z.enum(["blocker", "major", "minor", "never"]),
+  blocking: z.number().int().nonnegative(),
+  findings: z.array(designVerdictFindingContract),
+  unjudgedFlows: z.array(z.string()).optional(),
+  notCoveredFiles: z.array(z.string()).optional(),
+});
+/** A loose object's declared keys, without its index signature. */
+type Declared<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
+export type DesignVerdictFinding = Declared<
+  z.infer<typeof designVerdictFindingContract>
+>;
+export type DesignVerdict = Omit<
+  Declared<z.infer<typeof designVerdictContract>>,
+  "findings"
+> & { findings: DesignVerdictFinding[] };

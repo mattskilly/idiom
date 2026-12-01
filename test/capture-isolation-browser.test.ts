@@ -133,10 +133,14 @@ function stepState(steps: unknown[]) {
 
 async function motionText(
   state: ReturnType<typeof stepState>,
-  options: { project?: boolean; tuple?: boolean },
+  options: { project?: boolean; tuple?: boolean; sniffing?: boolean },
 ) {
   const configured = projectSchema.parse({
     ...project,
+    checks: {
+      ...project.checks,
+      automationSniffing: { enabled: options.sniffing ?? true },
+    },
     capture: {
       ...project.capture,
       ...(options.project === undefined
@@ -160,12 +164,21 @@ async function motionText(
 test("hideWebdriver lets an automation-aware app run its motion in route and step flows", async () => {
   const route = routeState();
   const steps = stepState([{ action: "click", selector: "#again" }]);
-  // Without the option, behaviour is unchanged.
-  expect(await motionText(route, {})).toBe("motion off");
-  expect(await motionText(steps, {})).toBe("motion off");
+  // With automation-sniffing off and no option, the app sees automation.
+  expect(await motionText(route, { sniffing: false })).toBe("motion off");
+  expect(await motionText(steps, { sniffing: false })).toBe("motion off");
+  // With the check on (the default), capture masks webdriver.
+  expect(await motionText(route, {})).toBe("motion on");
+  expect(await motionText(steps, {})).toBe("motion on");
+  // An explicit false shows the real value, whatever the check says.
+  expect(await motionText(route, { project: false })).toBe("motion off");
   // Project-wide, and per flow (the resolved tuple value wins).
-  expect(await motionText(route, { project: true })).toBe("motion on");
-  expect(await motionText(steps, { tuple: true })).toBe("motion on");
+  expect(await motionText(route, { project: true, sniffing: false })).toBe(
+    "motion on",
+  );
+  expect(await motionText(steps, { tuple: true, sniffing: false })).toBe(
+    "motion on",
+  );
   expect(await motionText(steps, { project: true, tuple: false })).toBe(
     "motion off",
   );

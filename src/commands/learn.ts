@@ -363,7 +363,7 @@ export async function learnCommand(options: {
       recordedAt,
       launch: options.dependencies?.launch,
       gitTopology: options.dependencies?.gitTopology,
-      // The explanation never fails learn: an unexpected error gives no line.
+      // Best-effort explanation: even a failed browser install must not block learning.
       explain: (selector, entry) =>
         explainSilence({
           validated,

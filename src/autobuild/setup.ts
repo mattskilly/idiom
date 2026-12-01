@@ -25,17 +25,25 @@ import {
   readAutobuildTemplate,
   readAutobuildVerifierSkillTemplate,
 } from "../templates.js";
-import { validateProject } from "../validation.js";
+import {
+  validateProject,
+  validateProjectConfiguration,
+} from "../validation.js";
 import { IDIOM_VERSION } from "../version.js";
+import { landingWriter } from "../wiring/landing.js";
+import { markers, sectionSpan } from "../wiring/sections.js";
+import { type AutobuildFeatures, autobuildFeatures } from "./version.js";
 import {
   baselineFinalizeAddition,
   createAutobuildDiff,
   fixStepAddition,
   isValidAutobuildPath,
+  migrateVerifierCommand,
   planAutobuildWiring,
   planBaselineFinalize,
   planFixStep,
   renameVerifierReferences,
+  verifierCommand,
 } from "./wiring.js";
 
 export type AutobuildSetupOutcome =
@@ -64,6 +72,8 @@ export type SetupOptions = {
   confirm?: Confirmation | undefined;
   write?: ((message: string) => void) | undefined;
   apply?: ApplyDependencies | undefined;
+  /** The installed Autobuild, detected once per run by the caller. */
+  autobuildVersion?: string | undefined;
 };
 export type PreparedAutobuild = {
   legacyMigration?: boolean;
@@ -77,6 +87,18 @@ export type PreparedAutobuild = {
     dependencies?: ApplyDependencies,
   ) => Promise<void>;
 };
+/** The project's configured UI globs; none when its configuration is invalid. */
+export async function projectUiGlobs(root: string): Promise<string[]> {
+  try {
+    return (
+      (await validateProjectConfiguration({ project: root })).project.agent
+        ?.uiGlobs ?? []
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** The skill the gate step runs in a configuration, when it is one of ours. */
 function gateSkill(source: string): StepSkill {
   try {
@@ -103,7 +125,9 @@ export async function prepareAutobuild(
   const migration = await planVerifierMigration(root);
   const original = source ?? config.content;
   const plan = planAutobuildWiring(
-    migration ? renameVerifierReferences(original) : original,
+    migrateVerifierCommand(
+      migration ? renameVerifierReferences(original) : original,
+    ),
     await readAutobuildTemplate(),
   );
   if (plan.kind === "manual") throw new Error(plan.reason);
@@ -249,6 +273,89 @@ export async function setupBaselineAdvance(
       addition: baselineFinalizeAddition,
     };
   }
+}
+
+/**
+ * Move an Idiom-written design-review rule to the spelling the installed
+ * Autobuild supports (`[[merge]]` on 1.1+, with UI `paths` on 1.8+). Never
+ * adds the opt-in rule and never touches hand-written rules.
+ */
+export async function setupMergeRule(
+  options: SetupOptions,
+): Promise<AutobuildSetupOutcome> {
+  if (options.skip) return { kind: "skipped" };
+  const addition = mergeRuleAddition(
+    autobuildFeatures(options.autobuildVersion),
+  );
+  try {
+    const snapshots = new Map<string, string>();
+    const config = await inspect(
+      options.projectDirectory,
+      "autobuild.toml",
+      snapshots,
+    );
+    if (config.kind === "absent") return { kind: "not-detected" };
+    if (config.kind !== "file")
+      throw new Error("autobuild.toml is not a regular file");
+    if (!sectionSpan(config.content, markers("autobuild-landing")))
+      return { kind: "not-detected" };
+    const { candidate } = landingWriter(config.content, {
+      features: autobuildFeatures(options.autobuildVersion),
+      uiGlobs: await projectUiGlobs(options.projectDirectory),
+    });
+    const diff = createAutobuildDiff(config.content, candidate);
+    if (!diff) return { kind: "already-wired" };
+    const apply = async (): Promise<AutobuildSetupOutcome> => {
+      await unchanged(options.projectDirectory, snapshots);
+      await applyWrites(
+        options.projectDirectory,
+        [{ path: "autobuild.toml", content: candidate }],
+        options.apply,
+      );
+      return { kind: "applied", diff };
+    };
+    if (options.dryRun) return { kind: "available-noninteractive", diff };
+    if (options.yes) {
+      options.write?.(diff);
+      return await apply();
+    }
+    if (
+      !(options.interactive ?? (options.confirm !== undefined || stdin.isTTY))
+    )
+      return { kind: "available-noninteractive", diff };
+    const confirm = options.confirm ?? defaultConfirmation;
+    if (
+      !(await confirm({
+        kind: "offer-merge-rule",
+        path: "autobuild.toml",
+        prompt:
+          "Update Idiom's design-review rule to the merge-rule form this Autobuild supports? [y/N] ",
+      }))
+    )
+      return { kind: "declined" };
+    (options.write ?? ((message) => stdout.write(message)))(diff);
+    if (
+      !(await confirm({
+        kind: "apply-autobuild-config",
+        path: "autobuild.toml",
+        diff,
+        prompt: "Apply the configuration change shown above? [y/N] ",
+      }))
+    )
+      return { kind: "declined" };
+    return await apply();
+  } catch (error) {
+    return {
+      kind: "manual",
+      reason: `Autobuild merge rule could not be edited safely: ${(error as Error).message}`,
+      addition,
+    };
+  }
+}
+
+function mergeRuleAddition(features: AutobuildFeatures): string {
+  const key = features.mergeRules ? "merge" : "landing";
+  return `[[${key}]]\nlabel = "design-review"\nmode = "consent"\n`;
 }
 
 /**
@@ -458,7 +565,7 @@ export async function prepareOptionalVerifier(
       'Optional verifier uses paths = ["**"] because narrower applicability could not be established.\n',
     );
   }
-  const template = `[commands]\nidiom-verify = "idiom verify ${selected} --spec .ab/spec.md --out .ab/idiom"\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\npaths = ${JSON.stringify(paths)}\n`;
+  const template = `[commands]\nidiom-verify = ${JSON.stringify(verifierCommand(selected))}\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\npaths = ${JSON.stringify(paths)}\n`;
   const plan = planAutobuildWiring(options.source ?? config.content, template);
   if (plan.kind === "manual") {
     write(`${plan.reason}\n${template}`);

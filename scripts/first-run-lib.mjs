@@ -5,14 +5,23 @@
 
 import { join } from "node:path";
 
-export const BUDGET_MS = 300_000;
+export const BUDGET_MS = 120_000;
 export const PACKAGE_NAME = "@mattskilly/idiom";
 export const RECORD_VERSION = 1;
+/** The self-install's start line: proof the measured run installed the browser itself. */
+export const BROWSER_INSTALL_START_LINE =
+  "Installing the browser Idiom captures with (one time, ~150 MB)…";
 
 const NPM_LINE = `npm install -g ${PACKAGE_NAME}`;
-const PLAYWRIGHT_LINE = /^npx playwright@(\d+\.\d+\.\d+) install chromium$/;
+const SKILLS_LINE = "npx skills add mattskilly/idiom --skill idiom";
+const PLAYWRIGHT_LINE = /npx playwright@(\d+\.\d+\.\d+) install chromium/;
+const ONE_LINE = new RegExp(
+  `^npx ${PACKAGE_NAME.replace("/", "\\/")} quick (https?:\\/\\/\\S+)$`,
+);
+const CI_BROWSER_LINE = /`(npx playwright@\d+\.\d+\.\d+ install chromium)`/;
 const QUICK_LINE = /^idiom quick (https?:\/\/\S+)$/;
 const FENCE_OPEN = /^```(sh|bash|shell)\s*$/;
+const ANY_FENCE_OPEN = /^```(\w*)\s*$/;
 
 /** Splits markdown into `## ` sections keyed by heading text. */
 function sections(markdown) {
@@ -28,18 +37,28 @@ function sections(markdown) {
   return result;
 }
 
+/** Every fence in a section: its language and command lines (comments and blanks dropped). */
+function fences(lines) {
+  const result = [];
+  let current;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (current === undefined) {
+      const open = ANY_FENCE_OPEN.exec(trimmed);
+      if (open) current = { lang: open[1], lines: [] };
+    } else if (trimmed.startsWith("```")) {
+      result.push(current);
+      current = undefined;
+    } else if (trimmed !== "" && !trimmed.startsWith("#"))
+      current.lines.push(trimmed);
+  }
+  return result;
+}
+
 /** The command lines of the first sh fence in a section, or undefined. */
 function firstShellBlock(lines) {
-  const open = lines.findIndex((line) => FENCE_OPEN.test(line.trim()));
-  if (open === -1) return undefined;
-  const block = [];
-  for (const line of lines.slice(open + 1)) {
-    if (line.trim().startsWith("```")) return block;
-    const trimmed = line.trim();
-    if (trimmed === "" || trimmed.startsWith("#")) continue;
-    block.push(trimmed);
-  }
-  return block;
+  return fences(lines).find((fence) => FENCE_OPEN.test(`\`\`\`${fence.lang}`))
+    ?.lines;
 }
 
 function findSection(all, number, title) {
@@ -49,9 +68,14 @@ function findSection(all, number, title) {
 }
 
 /**
- * Reads the first-run path from site/docs/getting-started.md: the install
- * block under "## 1. Install" and the review block under "## 2. Review a
- * page". Anything the check does not recognise is reported, never skipped.
+ * Reads the first-run path from site/docs/getting-started.md. "## 1. Install"
+ * is one line per surface: the Claude Code `/plugin` block, the Codex block,
+ * the any-agent `npx skills` line, the Terminal one line
+ * (`npx @mattskilly/idiom quick <url>`) and the optional keep-the-CLI npm
+ * line. A manual browser install in those blocks is drift: the browser
+ * installs itself. The CI note's inline `npx playwright@… install chromium`
+ * is the deliberate pre-install that CI setups use. Anything the check does
+ * not recognise is reported, never skipped.
  */
 export function parseGettingStarted(markdown) {
   const problems = [];
@@ -62,28 +86,57 @@ export function parseGettingStarted(markdown) {
   if (!reviewSection) problems.push('missing section "## 2. Review a page"');
 
   let npmLine;
-  let playwrightLine;
-  let playwrightPin;
+  let oneLine;
+  let ciBrowserLine;
+  const surfaces = [];
   if (installSection) {
-    const block = firstShellBlock(installSection.lines);
-    if (!block) problems.push('no sh code block under "## 1. Install"');
-    else {
-      for (const line of block) {
-        const playwright = PLAYWRIGHT_LINE.exec(line);
-        if (line === NPM_LINE && npmLine === undefined) npmLine = line;
-        else if (playwright && playwrightLine === undefined) {
-          playwrightLine = line;
-          playwrightPin = playwright[1];
-        } else
+    for (const fence of fences(installSection.lines)) {
+      if (fence.lines.length === 0) continue;
+      if (fence.lines.some((line) => PLAYWRIGHT_LINE.test(line))) {
+        problems.push(
+          "the install section still asks for a manual browser install",
+        );
+        continue;
+      }
+      if (fence.lang === "text") {
+        if (fence.lines.every((line) => line.startsWith("/plugin ")))
+          surfaces.push("claude-code");
+        else
+          problems.push(
+            `unrecognised install block: ${JSON.stringify(fence.lines.join("; "))}`,
+          );
+        continue;
+      }
+      if (!FENCE_OPEN.test(`\`\`\`${fence.lang}`)) {
+        problems.push(`unrecognised install fence language: ${fence.lang}`);
+        continue;
+      }
+      if (fence.lines.every((line) => line.startsWith("codex "))) {
+        surfaces.push("codex");
+        continue;
+      }
+      for (const line of fence.lines) {
+        const one = ONE_LINE.exec(line);
+        if (line === SKILLS_LINE) surfaces.push("any-agent");
+        else if (one && oneLine === undefined)
+          oneLine = { line, placeholderUrl: one[1] };
+        else if (line === NPM_LINE && npmLine === undefined) npmLine = line;
+        else
           problems.push(`unrecognised install line: ${JSON.stringify(line)}`);
       }
-      if (npmLine === undefined)
-        problems.push(`install block has no "${NPM_LINE}" line`);
-      if (playwrightLine === undefined)
-        problems.push(
-          'install block has no "npx playwright@<version> install chromium" line',
-        );
     }
+    if (oneLine === undefined)
+      problems.push(
+        `install section has no "npx ${PACKAGE_NAME} quick <url>" line`,
+      );
+    if (npmLine === undefined)
+      problems.push(`install section has no "${NPM_LINE}" line`);
+    const ci = CI_BROWSER_LINE.exec(installSection.lines.join("\n"));
+    if (ci) ciBrowserLine = ci[1];
+    else
+      problems.push(
+        'install section has no CI note with "npx playwright@<version> install chromium"',
+      );
   }
 
   let quickLine;
@@ -108,7 +161,7 @@ export function parseGettingStarted(markdown) {
   if (problems.length > 0) return { ok: false, problems };
   return {
     ok: true,
-    install: { npmLine, playwrightLine, playwrightPin },
+    install: { oneLine, npmLine, ciBrowserLine, surfaces },
     review: { quickLine, placeholderUrl },
   };
 }
@@ -125,6 +178,29 @@ export function installCommand({ npmLine, version, tarball }) {
   if (!version && !tarball) throw new Error("pass a version or a tarball");
   const spec = tarball ?? `${PACKAGE_NAME}@${version}`;
   return ["npm", "install", "-g", spec];
+}
+
+/**
+ * The documented one line, pinned to a version or a local tarball, with the
+ * doc's placeholder swapped for the sample. `-y` matches npx's non-TTY
+ * default; the record lists both as substitutions.
+ */
+export function oneLineCommand({
+  line,
+  placeholderUrl,
+  sampleUrl,
+  version,
+  tarball,
+}) {
+  const match = ONE_LINE.exec(line ?? "");
+  if (!match || match[1] !== placeholderUrl)
+    throw new Error(`unexpected one line: ${JSON.stringify(line)}`);
+  if (version && tarball)
+    throw new Error("pass either a version or a tarball, not both");
+  if (!version && !tarball) throw new Error("pass a version or a tarball");
+  return tarball
+    ? ["npx", "-y", `--package=${tarball}`, "idiom", "quick", sampleUrl]
+    : ["npx", "-y", `${PACKAGE_NAME}@${version}`, "quick", sampleUrl];
 }
 
 /** The quick-review argv with the doc's placeholder swapped for the sample. */

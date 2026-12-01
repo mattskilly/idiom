@@ -4,9 +4,10 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Marked } from "marked";
+import { buildRuleCatalog } from "./site-rules.mjs";
 
-const origin = "https://idiom.build";
-const repository = "https://github.com/mattskilly/idiom";
+export const origin = "https://idiom.build";
+export const repository = "https://github.com/mattskilly/idiom";
 
 export const docsGroups = [
   {
@@ -14,6 +15,12 @@ export const docsGroups = [
     pages: [
       { slug: "", source: "site/docs/index.md" },
       { slug: "getting-started", source: "site/docs/getting-started.md" },
+      { slug: "start-a-project", source: "site/docs/start-a-project.md" },
+      { slug: "github-no-terminal", source: "site/docs/github-no-terminal.md" },
+      {
+        slug: "use-idiom-from-your-skill",
+        source: "site/docs/use-idiom-from-your-skill.md",
+      },
       {
         slug: "update-and-roll-back",
         source: "site/docs/update-and-roll-back.md",
@@ -39,6 +46,7 @@ export const docsGroups = [
         slug: "testing-loading-empty-error-states",
         source: "site/docs/testing-loading-empty-error-states.md",
       },
+      { slug: "steer", source: "site/docs/steer.md" },
       {
         slug: "design-compare",
         source: "docs/design-compare.md",
@@ -61,6 +69,12 @@ export const docsGroups = [
         source: "docs/rules.md",
         description:
           "Every check Idiom runs: why it matters, its severity and how to configure it.",
+      },
+      {
+        href: "/rules",
+        title: "Rule catalog",
+        description:
+          "One page per check: what it catches, why, a failing and a passing example, and how to configure or decide it.",
       },
       {
         slug: "configuration",
@@ -95,6 +109,13 @@ export const docsGroups = [
           "Move from a 0.x release to 1.0: what 1.0 promises, what was removed, what idiom upgrade migrates, plugin and MCP updates, and how to roll back.",
       },
       {
+        slug: "benchmark",
+        source: "docs/benchmark.md",
+        title: "Benchmark",
+        description:
+          "A reproducible test of agents building UI with and without Idiom: the tasks, the two arms, scoring, the blind human rating and the latest result.",
+      },
+      {
         slug: "glossary",
         source: "docs/glossary.md",
         description:
@@ -126,10 +147,11 @@ const docBySource = new Map(
   docPages.map((page) => [page.source.split("/").pop(), page]),
 );
 
-const pagePath = (page) => (page.slug === "" ? "/docs" : `/docs/${page.slug}`);
+const pagePath = (page) =>
+  page.path ?? (page.slug === "" ? "/docs" : `/docs/${page.slug}`);
 const markdownPath = (page) => `${pagePath(page)}.md`;
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return value.replace(
     /[&<>"']/g,
     (character) =>
@@ -201,7 +223,7 @@ async function loadPage(root, page) {
   return { ...page, title, description, body };
 }
 
-function render(page) {
+export function render(page) {
   const slug = slugger();
   const headings = [];
   const marked = new Marked({ gfm: true });
@@ -244,7 +266,7 @@ function render(page) {
   return { html, headings };
 }
 
-function markdownTwin(page) {
+export function markdownTwin(page) {
   const body = page.body.replace(
     /\]\(([^)\s]+)\)/g,
     (_, href) => `](${rewriteHref(href, true)})`,
@@ -321,7 +343,11 @@ function sidebar(current, titles) {
         .map((page) => {
           const href = page.href ?? pagePath(page);
           const title = page.title ?? titles.get(page.slug);
-          const here = page.source !== undefined && page.slug === current.slug;
+          const here = page.href
+            ? page.href === current.path
+            : current.path === undefined &&
+              page.source !== undefined &&
+              page.slug === current.slug;
           return `<li><a href="${href}"${here ? ' aria-current="page"' : ""}>${escapeHtml(title)}</a></li>`;
         })
         .join("");
@@ -330,7 +356,7 @@ function sidebar(current, titles) {
     .join("");
 }
 
-function documentHtml({
+export function documentHtml({
   page,
   html,
   headings,
@@ -375,7 +401,7 @@ ${themeScript}
 <details class="docs-menu" open><summary>Menu</summary><div class="search" role="search"><input type="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd><ul class="results" hidden></ul></div><nav class="sidebar" aria-label="Docs">${sidebar(page, titles)}</nav></details>
 ${menuScript}
 <main id="main" class="prose">
-<p class="crumb">${page.group} · ${escapeHtml(page.title)}</p>
+<p class="crumb">${page.group} · ${page.catalogRule ? '<a href="/rules">Rule catalog</a> · ' : ""}${escapeHtml(page.title)}</p>
 ${html}
 <nav class="pager" aria-label="Pages">${pager}</nav>
 </main>
@@ -390,7 +416,7 @@ ${behaviour}
 }
 
 // Atomic, because several test files build the site at once.
-async function write(path, content) {
+export async function write(path, content) {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}-${Date.now()}.tmp`;
   try {
@@ -449,6 +475,12 @@ export async function buildDocs({ root, outputDirectory, siteCss, meta }) {
     JSON.stringify(search),
   );
 
+  const catalog = await buildRuleCatalog({
+    root,
+    outputDirectory,
+    meta,
+    titles,
+  });
   const overview = loaded[0];
   const list = (group) =>
     group.pages
@@ -470,9 +502,13 @@ export async function buildDocs({ root, outputDirectory, siteCss, meta }) {
 
 > ${overview.description}
 
-Install with \`npm install -g @mattskilly/idiom\`, run \`idiom quick http://localhost:3000\` for a review with no setup. For Claude Code, use \`/plugin marketplace add mattskilly/idiom\` then \`/plugin install idiom@idiom\`; for Codex use \`codex plugin marketplace add mattskilly/idiom\`, \`codex plugin add idiom@idiom\` and \`codex mcp add idiom -- npx -y --package=${repository}/releases/download/v${version}/mattskilly-idiom-${version}.tgz idiom mcp\`. The plugin bundles MCP and the skill, with a runtime pinned to its release. Claude also adds UI reminders. Before writing a ticket or code that involves a design decision, agents run \`idiom brief triage\` (MCP \`idiom_brief_triage\`) and follow it. Update Claude with \`/plugin marketplace update idiom\`, \`/plugin update idiom@idiom\` and \`/reload-plugins\`; update Codex with \`codex plugin marketplace upgrade idiom\`, \`codex plugin add idiom@idiom\` and a new session. Open source under Apache-2.0: ${repository}
+Start in one line: \`npx @mattskilly/idiom quick http://localhost:3000\` reviews a running page with no setup (the browser installs itself on the first review), or \`npm install -g @mattskilly/idiom\` keeps the CLI on your PATH; other agents add the skill with \`npx skills add mattskilly/idiom --skill idiom\`. For Claude Code, use \`/plugin marketplace add mattskilly/idiom\` then \`/plugin install idiom@idiom\`; for Codex use \`codex plugin marketplace add mattskilly/idiom\`, \`codex plugin add idiom@idiom\` and \`codex mcp add idiom -- npx -y --package=${repository}/releases/download/v${version}/mattskilly-idiom-${version}.tgz idiom mcp\`. The plugin bundles MCP and the skill, with a runtime pinned to its release. Claude also adds UI reminders. Before writing a ticket or code that involves a design decision, agents run \`idiom brief triage\` (MCP \`idiom_brief_triage\`) and follow it. Update Claude with \`/plugin marketplace update idiom\`, \`/plugin update idiom@idiom\` and \`/reload-plugins\`; update Codex with \`codex plugin marketplace upgrade idiom\`, \`codex plugin add idiom@idiom\` and a new session. Open source under Apache-2.0: ${repository}
 
 ${docsGroups.map((group) => `## ${group.label}\n\n${list(group)}`).join("\n\n")}
+
+## Rules
+
+${catalog.map((r) => `- [${r.id}](${origin}/rules/${r.id}.md): ${r.description}`).join("\n")}
 
 ## Optional
 
@@ -487,6 +523,7 @@ ${docsGroups.map((group) => `## ${group.label}\n\n${list(group)}`).join("\n\n")}
 
   const urls = [
     `${origin}/`,
+    ...catalog.map((r) => `${origin}/rules/${r.id}`),
     ...loaded.map((page) => `${origin}${pagePath(page)}`),
     ...pages
       .filter((page) => page.href !== undefined)

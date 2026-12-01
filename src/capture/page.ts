@@ -16,6 +16,10 @@ import type {
 } from "../checks/types.js";
 import { inventoryBlankMedia } from "../checks/visual-blank-dom.js";
 import { classifyDocument } from "../document.js";
+import {
+  applyStressSubstitution,
+  isSubstitutionProfile,
+} from "../stress/dom.js";
 import { settleAnimations } from "./animation-settle.js";
 import { ExplanationCollector, mergeExplanations } from "./explanations.js";
 import {
@@ -62,6 +66,10 @@ function errorMessage(error: unknown): string {
 
 export async function collectPageEvidence(options: {
   page: Page;
+  /** A stress profile's tuple: DOM substitution runs after `expect`. */
+  stress?:
+    | { profile: string; injection: "data" | "dom" | "viewport" }
+    | undefined;
   signal?: AbortSignal | undefined;
   onActivity?: ((step: string) => void) | undefined;
   state: FlowState;
@@ -120,6 +128,12 @@ export async function collectPageEvidence(options: {
   nativeScrollbars?:
     | (() => Promise<
         import("../checks/chrome-defaults-dom.js").NativeScrollbarMeasurement
+      >)
+    | undefined;
+  /** Automation reads recorded during capture; collected once, after the probe. */
+  automationReads?:
+    | (() => Promise<
+        GeometryScan<import("../checks/types.js").AutomationReadObservation>
       >)
     | undefined;
   /** Development-server detection; HTML documents only, never fails a capture. */
@@ -339,6 +353,21 @@ export async function collectPageEvidence(options: {
     if (!nonHtml && options.observe?.touchReachability && !heldDrag)
       await parkPointer(options.page);
     await options.healthGuard?.checkpoint();
+    // A content stress profile without a fixture hook: rewrite the reached
+    // state, after its expectations were judged on real content.
+    if (
+      !nonHtml &&
+      options.stress?.injection === "dom" &&
+      isSubstitutionProfile(options.stress.profile)
+    ) {
+      activity("stress substitution");
+      await applyStressSubstitution(
+        options.page,
+        options.stress.profile,
+        (options.state as { mask?: string[] | undefined }).mask ?? [],
+      );
+      await options.healthGuard?.checkpoint();
+    }
     stage = "dom";
     activity(stage);
     dom = await options.page.content();
@@ -703,6 +732,27 @@ export async function collectPageEvidence(options: {
     } finally {
       probeMs = Math.max(0, clock() - probeStarted);
     }
+  }
+  if (
+    failure === undefined &&
+    !nonHtml &&
+    options.automationReads !== undefined &&
+    observations?.version === 2
+  ) {
+    // After the probe, so reads a click provokes count too.
+    let automationReads: GeometryScan<
+      import("../checks/types.js").AutomationReadObservation
+    >;
+    try {
+      automationReads = await options.automationReads();
+    } catch (error) {
+      automationReads = {
+        status: "partial",
+        reason: `automation reads unavailable: ${errorMessage(error).split("\n")[0]}`,
+        records: [],
+      };
+    }
+    observations = { ...observations, automationReads };
   }
   await options.filmstrips?.dispose();
   options.signal?.throwIfAborted();

@@ -43,6 +43,54 @@
       "mask": []
     },
     {
+      "id": "start-a-project",
+      "description": "The design-intent interview guide",
+      "url": "/docs/start-a-project",
+      "expect": {
+        "status": 200,
+        "textPresent": ["Start a project"],
+        "selectorPresent": ["main"]
+      },
+      "mask": []
+    },
+    {
+      "id": "steer",
+      "description": "The steer guide: bolder, quieter, denser, airier, polish",
+      "url": "/docs/steer",
+      "expect": {
+        "status": 200,
+        "textPresent": ["Steer a design inside your system"],
+        "selectorPresent": ["main"]
+      },
+      "mask": []
+    },
+    {
+      "id": "github-no-terminal",
+      "description": "The GitHub no-terminal quick review guide",
+      "url": "/docs/github-no-terminal",
+      "expect": {
+        "status": 200,
+        "textPresent": ["Use Idiom from GitHub, no terminal"],
+        "selectorPresent": ["main"]
+      },
+      "mask": []
+    },
+    {
+      "id": "use-idiom-from-your-skill",
+      "description": "The guide for skills and agents that call Idiom to prove their output",
+      "url": "/docs/use-idiom-from-your-skill",
+      "expect": {
+        "status": 200,
+        "textPresent": [
+          "Use Idiom from your skill"
+        ],
+        "selectorPresent": [
+          "main"
+        ]
+      },
+      "mask": []
+    },
+    {
       "id": "guide-design-qa",
       "description": "The design QA for Claude Code guide",
       "url": "/docs/design-qa-for-claude-code",

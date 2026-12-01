@@ -16,8 +16,14 @@ function stable(value: unknown): unknown {
 /** Call with the complete schema-normalized checks block, including capture settings. */
 export function checksConfigHash(checks: Project["checks"]): string {
   // The build gate changes what is selected, never what a check reports;
-  // the dev-server warning changes no finding.
-  const { gate: _gate, devServer: _devServer, ...rest } = checks;
+  // the dev-server warning changes no finding; the turn-end hook only
+  // decides when a check runs and what blocks the agent.
+  const {
+    gate: _gate,
+    devServer: _devServer,
+    turnEnd: _turnEnd,
+    ...rest
+  } = checks;
   checks = rest;
   return `sha256:${createHash("sha256")
     .update(

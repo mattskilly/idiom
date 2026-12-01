@@ -1,3 +1,4 @@
+import type { Loosened } from "../integrity/config.js";
 import type { ColorScheme } from "../schemas/project.js";
 import type { FileClass, StyleScope } from "./classify.js";
 
@@ -129,11 +130,21 @@ export type GatePlan = {
   flows: string[];
   /** Every validated flow id. */
   allFlows: string[];
+  /** `checks.stress.gate`: the profiles every kept state also captures. */
+  stress?: { profiles: string[] } | undefined;
 };
 
 export type GateSkipResult = {
   skipped: true;
+  /** The base, shortened for display. */
   base: string;
+  /** The full base commit and repository, for the integrity check. */
+  resolvedBase: string;
+  repository: string;
+  projectDirectory: string;
+  stateProjectDirectory?: string | undefined;
+  /** Loosened config and vendored edits (set by checkGate). */
+  integrity?: import("../integrity/run.js").IntegrityResult | undefined;
   reason: string;
   line: string;
   files: GateFile[];
@@ -188,6 +199,12 @@ export type GateVerdict =
       reason: string;
       line: string;
       unjudgedFlows: string[];
+      unjudgedStates?: Array<{ flow: string; state: string }> | undefined;
+      interactionContract?:
+        | import("../interaction-contract/schema.js").InteractionContract
+        | undefined;
+      /** Check settings this change loosened: exit 3 even under --deferred warn. */
+      loosened?: Loosened[] | undefined;
     }
   | {
       kind: "not-covered";
@@ -195,4 +212,9 @@ export type GateVerdict =
       line: string;
       files: string[];
       unjudgedFlows: string[];
+      unjudgedStates?: Array<{ flow: string; state: string }> | undefined;
+      interactionContract?:
+        | import("../interaction-contract/schema.js").InteractionContract
+        | undefined;
+      loosened?: Loosened[] | undefined;
     };

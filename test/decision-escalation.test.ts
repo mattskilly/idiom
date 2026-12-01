@@ -327,7 +327,15 @@ test("shared escalation text fixture includes multiple questions, citations and 
 test("an acknowledged reference is absent; accepting without choosing leaves the question open", async () => {
   const f = await fixture();
   expect(
-    (await cli(f.root, ["--finding", "finding-1", "--accept"])).status,
+    (
+      await cli(f.root, [
+        "--finding",
+        "finding-1",
+        "--accept",
+        "--reason",
+        "Accepted for this test",
+      ])
+    ).status,
   ).toBe(0);
   expect(
     (await pendingDecisions({ project: f.root })).some(

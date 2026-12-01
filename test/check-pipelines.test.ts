@@ -215,11 +215,11 @@ describe("docs parsers", () => {
   test("parseAgentInstall reports drift on a mutated page", () => {
     expect(
       parseAgentInstall(
-        gettingStarted.replace("/plugin install idiom@idiom\n", ""),
+        gettingStarted.replaceAll("/plugin install idiom@idiom\n", ""),
       ).problems,
     ).toContain('Claude Code block has no "/plugin install" line');
     const mismatched = gettingStarted.replace(
-      /download\/v(\d+\.\d+\.\d+)\//,
+      /download\/v(\d+\.\d+\.\d+)\//g,
       "download/v9.9.9/",
     );
     expect(parseAgentInstall(mismatched).problems?.[0]).toMatch(
@@ -539,10 +539,7 @@ describe("cursor", () => {
 
   test("the checklist names install, prompt, record command and every field", () => {
     const text = cursorChecklist({
-      installLines: [
-        "npm install -g @mattskilly/idiom",
-        "npx playwright@1.62.1 install chromium",
-      ],
+      installLines: ["npm install -g @mattskilly/idiom"],
       regressionBranch: "regression",
       repoPath: "/tmp/origin.git",
       taskPrompt: TASK_PROMPT,
@@ -550,7 +547,6 @@ describe("cursor", () => {
         "bun run check:pipelines --only cursor --cursor-result <file>",
     });
     expect(text).toContain("npm install -g @mattskilly/idiom");
-    expect(text).toContain("npx playwright@1.62.1 install chromium");
     expect(text).toContain(".cursor/rules/idiom.mdc");
     expect(text).toContain(TASK_PROMPT);
     expect(text).toContain("--cursor-result <file>");

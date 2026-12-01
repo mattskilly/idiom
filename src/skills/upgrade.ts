@@ -60,6 +60,8 @@ export type UpgradeDependencies = {
   projectFileFormats?: import("../migrations/formats.js").ProjectFileFormat[];
   /** Test seam: the clock that names the backup directory. */
   now?: () => Date;
+  /** Test seam: the installed Autobuild version detection. */
+  autobuildVersion?: (root: string) => Promise<{ version: string } | undefined>;
 };
 type Decision = {
   outcome: FileOutcome;

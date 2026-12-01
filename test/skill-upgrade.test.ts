@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { readDistribution, readHistory } from "../src/skills/distribution.js";
 import { digest, manifestPath, pristinePath } from "../src/skills/pristine.js";
+import type { Distribution } from "../src/skills/types.js";
 import { upgradeSkills } from "../src/skills/upgrade.js";
 import {
   base,
@@ -431,7 +432,10 @@ test("an untouched v0.16.1 install upgrades to the model-invocable skill with Be
   );
   expect(entry?.action).toBe("adopted");
   const upgraded = await read(root, live);
-  expect(upgraded).toContain("\n## Before you spec UI\n");
+  expect(upgraded).toContain("(references/brief.md)");
+  expect(
+    await read(root, ".agents/skills/idiom/references/brief.md"),
+  ).toContain("\n## Before you spec UI\n");
   expect(upgraded).not.toContain("disable-model-invocation");
   expect((await metadata(root)).files["idiom/SKILL.md"]?.version).toBe(
     incoming.version,
@@ -844,4 +848,180 @@ test("the skills option restricts processing to the named skills", async () => {
   const after = await tree(root);
   expect(after[".agents/skills/idiom"]).toBeUndefined();
   expect(after[".claude/skills/idiom"]).toBeUndefined();
+});
+
+test("an edited skill is a vendored condition, and upgrade still merges it", async () => {
+  const root = await temporary();
+  await runUpgrade(root);
+  const { vendoredEdits } = await import("../src/integrity/vendored.js");
+  const noPlugin = { env: { CLAUDE_CONFIG_DIR: join(root, "no-claude") } };
+  expect(await vendoredEdits(root, noPlugin)).toEqual([]);
+  await put(root, live, skill(original.replace("alpha", "local")));
+  expect(
+    (await vendoredEdits(root, noPlugin)).map((edit) => edit.path),
+  ).toEqual([live]);
+  const second = distribution(
+    "2.0.0",
+    files(original.replace("zeta", "upstream")),
+  );
+  expect((await runUpgrade(root, second)).files[0]?.action).toBe("merged");
+  expect(await read(root, live)).toBe(
+    skill(original.replace("alpha", "local").replace("zeta", "upstream")),
+  );
+});
+
+// The real 0.25 monolith, installed with the pristine provenance its init seeded.
+async function v025(version = "0.25.1") {
+  const history = await readHistory();
+  const release = history.releases.find((entry) => entry.version === version);
+  const { templatesDirectory } = await import("../src/templates.js");
+  const { readFile } = await import("node:fs/promises");
+  const legacy: Record<string, string> = {};
+  for (const name of ["SKILL.md", "init.md"])
+    legacy[name] = await readFile(
+      join(
+        templatesDirectory(),
+        "skill-history/blobs",
+        `${release?.files[`idiom/${name}`]}.md`,
+      ),
+      "utf8",
+    );
+  const root = await temporary();
+  await runUpgrade(root, distribution(version, legacy));
+  const real = await readDistribution();
+  const incoming: Distribution = {
+    version: real.version,
+    skills: { idiom: real.skills.idiom ?? {} },
+  };
+  return { root, history, legacy, incoming };
+}
+const idiomActions = (report: Awaited<ReturnType<typeof upgradeSkills>>) =>
+  Object.fromEntries(
+    report.files
+      .filter((file) => file.skill === "idiom")
+      .map((file) => [file.path, file.action]),
+  );
+
+test.each(["0.25.0", "0.25.1"])(
+  "an untouched %s monolith migrates to the router and its references; dry run predicts it",
+  async (version) => {
+    const { root, history, incoming } = await v025(version);
+    const before = await tree(root);
+    const preview = await upgradeSkills(
+      { projectDirectory: root, dryRun: true },
+      { distribution: incoming, history },
+    );
+    expect(await tree(root)).toEqual(before);
+    const report = await upgradeSkills(
+      { projectDirectory: root, agent: false },
+      { distribution: incoming, history },
+    );
+    expect(idiomActions(preview)).toEqual(idiomActions(report));
+    expect(idiomActions(report)).toMatchObject({
+      [live]: "adopted",
+      ".agents/skills/idiom/references/fix.md": "adopted",
+    });
+    const records = (await metadata(root)).files;
+    for (const [name, file] of Object.entries(incoming.skills.idiom ?? {})) {
+      expect(await read(root, `.agents/skills/idiom/${name}`)).toBe(
+        file.content,
+      );
+      expect(records[`idiom/${name}`]).toEqual({
+        version: incoming.version,
+        digest: digest(file.content),
+      });
+    }
+    const after = await tree(root);
+    await upgradeSkills(
+      { projectDirectory: root, agent: false },
+      { distribution: incoming, history },
+    );
+    expect(await tree(root)).toEqual(after);
+  },
+);
+
+test("a customized 0.25 monolith conflicts with the split; refusal preserves it, a resolver keeps the edit over an upstream baseline", async () => {
+  const local = "Local rule: always attach the Timing: line.";
+  const { root, history, legacy, incoming } = await v025();
+  const edited = (legacy["SKILL.md"] ?? "").replace(
+    "\nIn a build loop use",
+    `\n${local}\n\nIn a build loop use`,
+  );
+  expect(edited).toContain(local);
+  await put(root, live, edited);
+  const createResolver = vi.fn();
+  const before = await tree(root);
+  const dry = await upgradeSkills(
+    { projectDirectory: root, dryRun: true },
+    { distribution: incoming, history, createResolver },
+  );
+  expect(await tree(root)).toEqual(before);
+  expect(idiomActions(dry)[live]).toBe("conflicted");
+  const refused = await upgradeSkills(
+    { projectDirectory: root, agent: false },
+    { distribution: incoming, history, createResolver },
+  );
+  expect(createResolver).not.toHaveBeenCalled();
+  expect(idiomActions(refused)[live]).toBe("conflicted");
+  expect(await read(root, live)).toBe(edited);
+  expect(await base(root)).toBe(legacy["SKILL.md"]);
+  // Safe neighbors still arrive, so the router has its references once merged.
+  expect(
+    await read(root, ".agents/skills/idiom/references/check.md"),
+  ).toContain("## Check mode");
+
+  const resolve = vi.fn(async (input) => ({
+    decision: "resolve",
+    replacements: input.merge.conflicts.map(
+      (conflict: { id: string; incoming: string; local: string }) => ({
+        id: conflict.id,
+        text: conflict.local.includes(local)
+          ? `${conflict.incoming}\n${local}\n`
+          : conflict.incoming,
+      }),
+    ),
+    reason: "Keep the local rule beside the new router",
+  }));
+  const resolved = await upgradeSkills(
+    { projectDirectory: root, agent: true },
+    { distribution: incoming, history, createResolver: () => resolve },
+  );
+  expect(idiomActions(resolved)[live]).toBe("resolved");
+  const merged = await read(root, live);
+  expect(merged).toContain(local);
+  expect(merged).toContain("(references/check.md)");
+  expect(await base(root)).toBe(incoming.skills.idiom?.["SKILL.md"]?.content);
+});
+
+test("a later release merges a local edit to a task reference", async () => {
+  const { root, history, incoming } = await v025();
+  await upgradeSkills(
+    { projectDirectory: root, agent: false },
+    { distribution: incoming, history },
+  );
+  const path = ".agents/skills/idiom/references/check.md";
+  const shipped = incoming.skills.idiom?.["references/check.md"]?.content ?? "";
+  await put(root, path, `${shipped}\nLocal: attach the Timing: line.\n`);
+  const next = shipped.replace("# Idiom: check", "# Idiom: check findings");
+  const later = {
+    version: "99.0.0",
+    skills: {
+      idiom: {
+        ...incoming.skills.idiom,
+        "references/check.md": {
+          content: next,
+          incomingPath: "/installed/templates/idiom/references/check.md",
+        },
+      },
+    },
+  };
+  const report = await upgradeSkills(
+    { projectDirectory: root, agent: false },
+    { distribution: later, history },
+  );
+  expect(idiomActions(report)[path]).toBe("merged");
+  expect(await read(root, path)).toBe(
+    `${next}\nLocal: attach the Timing: line.\n`,
+  );
+  expect(await base(root, "idiom/references/check.md")).toBe(next);
 });

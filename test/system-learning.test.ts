@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { BROWSER_INSTALL_START_LINE } from "../src/capture/browser-install.js";
 import { runCapture } from "../src/capture/run.js";
 import { observationArtifactSchema } from "../src/checks/artifact-schema.js";
 import {
@@ -47,15 +48,28 @@ import {
   normalizeCssValues,
   normalizeInBrowser,
 } from "../src/system/learn/normalize.js";
-import { runSystemLearning } from "../src/system/learn/run.js";
+import {
+  prepareSystemLearning,
+  runSystemLearning,
+} from "../src/system/learn/run.js";
 import type { DesignToken } from "../src/system/learn/schema.js";
 import { runSystem } from "../src/system/run.js";
+import { storedRun, studioProject } from "./stored-run-support.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import {
+  armLaunch,
+  armMissingOnce,
+  disarm,
+  expectInstallFailure,
+  missing,
+  optOuts,
+} from "./support/missing-browser.js";
 import { removeTempDirectory } from "./support/temp-directory.js";
 
 const roots: string[] = [];
 const fixtures = join(import.meta.dirname, "fixtures", "system-learning");
 afterEach(async () => {
+  disarm();
   await Promise.all(roots.splice(0).map((p) => removeTempDirectory(p)));
 });
 async function temporary() {
@@ -508,6 +522,8 @@ for (const applyLearning of [false, true])
         "offer-system-learning",
         "apply-system-learning",
         "offer-flow-generation",
+        // An accepted generation then asks about the proposed surface kinds.
+        ...(generateFlows ? ["apply-surface-kinds"] : []),
       ]);
       expect(result.systemLearning.kind).toBe(
         applyLearning ? "applied" : "declined",
@@ -1240,4 +1256,85 @@ test("function-valued theme extensions retain only returned project keys and exp
   expect(proposed.checks.scales.spacing).toEqual([16]);
   expect(proposed.checks.scales.radius.control).toEqual([6]);
   expect(proposed.checks.scales.border.control).toEqual(["rgb(59, 130, 246)"]);
+});
+
+async function driftBrowserFixture() {
+  const { project, commit } = await studioProject(roots);
+  await storedRun(project, "2026-11-05T12-00-00-000Z", commit);
+  await writeFile(join(project, "tokens.css"), ":root{--space-card:8px}");
+  return project;
+}
+// The first launch normalizes the draft; only the second reaches drift.
+function armDriftLaunch(
+  error: unknown,
+  recover: boolean,
+  overrides: Parameters<typeof armLaunch>[1] = {},
+) {
+  let normalization = 0,
+    drift = 0;
+  const armed = armLaunch(async () => {
+    if (!normalization) {
+      normalization++;
+      return chromium.launch({ headless: true });
+    }
+    drift++;
+    if (drift === 1 || !recover) throw error;
+    return chromium.launch({ headless: true });
+  }, overrides);
+  return { ...armed, counts: () => ({ normalization, drift }) };
+}
+test("system drift installs and retries independently of draft normalization", async () => {
+  const root = await driftBrowserFixture();
+  const armed = armDriftLaunch(missing(), true);
+  const result = await prepareSystemLearning(root, {
+    gitTopology: async () => undefined,
+  });
+  expect(result.model.drift?.status).toBe("available");
+  expect(armed.counts()).toEqual({ normalization: 1, drift: 2 });
+  expect(armed.install).toHaveBeenCalledTimes(1);
+  expect(armed.notices).toEqual([
+    BROWSER_INSTALL_START_LINE,
+    expect.stringMatching(/^Browser installed /),
+  ]);
+});
+test("system drift does not swallow other launch errors", async () => {
+  const root = await driftBrowserFixture();
+  const armed = armDriftLaunch(new Error("boom"), false);
+  await expect(
+    prepareSystemLearning(root, { gitTopology: async () => undefined }),
+  ).rejects.toThrow("boom");
+  expect(armed.counts()).toEqual({ normalization: 1, drift: 1 });
+  expect(armed.install).not.toHaveBeenCalled();
+});
+for (const optOut of optOuts)
+  test(`system drift: ${optOut.label}`, async () => {
+    const root = await driftBrowserFixture();
+    const error = missing();
+    const armed = armDriftLaunch(error, false, optOut);
+    const failure = await prepareSystemLearning(root, {
+      gitTopology: async () => undefined,
+    }).catch((error: unknown) => error);
+    expectInstallFailure(failure);
+    expect(failure.detail).toBe(error.message);
+    expect(armed.counts()).toEqual({ normalization: 1, drift: 1 });
+    expect(armed.install).not.toHaveBeenCalled();
+    expect(armed.notices).toEqual([]);
+  });
+test("system learning bypasses install for injected normalization and drift launches", async () => {
+  const root = await driftBrowserFixture();
+  const armed = armMissingOnce();
+  let calls = 0;
+  const launchBrowser = vi.fn(async () => {
+    if (++calls === 1) return chromium.launch({ headless: true });
+    throw missing();
+  });
+  await expect(
+    prepareSystemLearning(root, {
+      launchBrowser,
+      gitTopology: async () => undefined,
+    }),
+  ).rejects.toThrow("Executable doesn't exist");
+  expect(launchBrowser).toHaveBeenCalledTimes(2);
+  expect(armed.launch).not.toHaveBeenCalled();
+  expect(armed.install).not.toHaveBeenCalled();
 });

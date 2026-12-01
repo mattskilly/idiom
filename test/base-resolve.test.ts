@@ -460,3 +460,77 @@ test("the gate refuses a stale fallback; check --changed still leans on it", asy
   expect(changed.comparison).toMatchObject({ source: "fallback" });
   expect(changed.stale).toBeUndefined();
 });
+
+test("contract coverage recaptures legacy evidence and preserves inventories through composition/cache", async () => {
+  ancestors[BASE] = true;
+  const legacy = record(BASE, [{ state: "one" }]);
+  await commitBaseline(legacy);
+  const options = {
+    validated: validated(),
+    flow: "site",
+    base: BASE,
+    tuples: planned("one"),
+    nonUi: ["src/**"],
+    git,
+    ancestry,
+  };
+  expect((await resolveBaseComparison(options)).missing).toEqual([]);
+  const missing = await resolveBaseComparison({
+    ...options,
+    requireInteractionContract: true,
+  });
+  expect(missing.missing).toEqual(planned("one"));
+  const capable = structuredClone(legacy);
+  const capableTuple = capable.tuples[0];
+  if (!capableTuple) throw new Error("missing capable tuple");
+  capableTuple.interactionContract = {
+    version: 1,
+    status: "ran",
+    entries: [],
+  };
+  const unavailable = structuredClone(capable);
+  const unavailableTuple = unavailable.tuples[0];
+  if (!unavailableTuple) throw new Error("missing unavailable tuple");
+  unavailableTuple.interactionContract = {
+    version: 1,
+    status: "unavailable",
+    reason: "non-HTML document",
+  };
+  expect(
+    composeBaseRecord(BASE, [unavailable, capable]).tuples[0]
+      ?.interactionContract?.status,
+  ).toBe("unavailable");
+  const fallback = comparisonWithCapture(
+    {
+      ...missing,
+      covering: [],
+      fallback: {
+        source: "baseline",
+        record: capable,
+        path: "stored.json",
+        behindBase: 1,
+      },
+    },
+    { failedTupleKeys: ["one/desktop"] },
+    currentHash,
+  );
+  expect(fallback.record.tuples[0]?.interactionContract).toBeUndefined();
+  const composed = composeBaseRecord(BASE, [legacy, capable]);
+  expect(composed.tuples[0]?.interactionContract).toEqual(
+    capable.tuples[0]?.interactionContract,
+  );
+  await writeBaseCacheRecord(
+    missing.cachePath,
+    "site",
+    capable,
+    engineIdentity(),
+  );
+  expect(
+    (
+      await resolveBaseComparison({
+        ...options,
+        requireInteractionContract: true,
+      })
+    ).missing,
+  ).toEqual([]);
+});

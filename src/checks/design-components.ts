@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChecksSettings, Project } from "../schemas/project.js";
+import { readDesignMd } from "../system/learn/design-md.js";
 
 /**
  * A component size stated in prose ("override dots … about 8px", "chips 24px
@@ -248,10 +249,16 @@ export async function loadDesignComponents(
   } catch {
     return [];
   }
-  return mergeInferredComponents(
-    project.checks.components,
-    inferDesignComponents(markdown, file),
+  const prose = inferDesignComponents(markdown, file);
+  const named = new Set(prose.map((component) => component.words.join(" ")));
+  // Sizes stated in the shared layout's components group; prose wins.
+  const structured = readDesignMd(markdown, file).components.filter(
+    (component) => !named.has(component.words.join(" ")),
   );
+  return mergeInferredComponents(project.checks.components, [
+    ...prose,
+    ...structured,
+  ]).slice(0, maxInferred);
 }
 
 /** Observe input for inferred components, with the default tolerance. */

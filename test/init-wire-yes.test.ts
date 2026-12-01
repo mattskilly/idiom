@@ -17,6 +17,7 @@ import {
   initProject,
   initSummaryLines,
 } from "../src/commands/init.js";
+import { CLAUDE_HOOK_COMMAND } from "../src/wiring/claude-hook.js";
 import type { WiringDependencies } from "../src/wiring/types.js";
 
 // Vitest's stdin is not a TTY: omitting `confirm` is a run with no terminal.
@@ -185,4 +186,37 @@ test("CLI: init --wire --yes exits 0 and wires the gate", async () => {
   expect(code).toBe(0);
   expect(await read(root, "autobuild.toml")).toContain("idiom-check");
   expect(stdout.join("")).not.toContain(INIT_WIRE_HINT_LINE);
+});
+
+test("init --yes merges the Claude Code hook into existing settings and lists it in the plan", async () => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "idiom-init-wire-yes-")),
+  );
+  directories.push(root);
+  const theirs = {
+    matcher: "Write",
+    hooks: [{ type: "command", command: "prettier --write" }],
+  };
+  await mkdir(join(root, ".claude"));
+  await writeFile(
+    join(root, ".claude/settings.json"),
+    JSON.stringify({ hooks: { PostToolUse: [theirs] } }),
+  );
+  let printed = "";
+  await initProject({
+    project: root,
+    yes: true,
+    write: (message) => {
+      printed += message;
+    },
+    wiringDependencies: seams,
+  });
+  expect(printed).toContain(
+    "[x] claude-hook: update .claude/settings.json — Claude Code PostToolUse hook",
+  );
+  const settings = JSON.parse(await read(root, ".claude/settings.json"));
+  expect(settings.hooks.PostToolUse[0]).toEqual(theirs);
+  expect(settings.hooks.PostToolUse[1].hooks[0].command).toBe(
+    CLAUDE_HOOK_COMMAND,
+  );
 });

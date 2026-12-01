@@ -16,7 +16,9 @@ Build every block's empty, zero, loading and error states and every row/item's h
 {"id":"editor+menu","description":"Page menu open","from":"editor","steps":[{"action":"click","selector":"[data-testid=open-menu]"}],"expect":{"selectorPresent":["[data-testid=page-menu]"]}}
 ```
 
-The plan exposes this preparation as `inventoryInstructions` and `stateChecklist` in JSON and MCP results. No-design-decision text and the research short circuit stay unchanged. See [opened-state configuration](configuration.md#capture-opened-drawers-dialogs-and-menus).
+The plan exposes this preparation as `inventoryInstructions` and `stateChecklist` in JSON and MCP results. The research short circuit stays unchanged.
+
+When the request or its open questions imply content (testimonials, reviews, quotes, stats, a landing or hero section, customer or partner logos, pricing, contact details), the plan adds **Facts this needs** (`factsNeeded` in JSON and MCP results): the real names, roles and quotes, numbers and claims with their sources, customer and partner names, plan names and prices, or contact details the screen will show, closed by "If a fact is unknown, ask the requester; never invent it. Mark anything assumed with data-assumed so the report lists it." The `invented-content` check then reports stock names, unsourced claims and leftover markers that reach the page, and lists `data-assumed` elements as assumed content. See [opened-state configuration](configuration.md#capture-opened-drawers-dialogs-and-menus).
 
 ## The flow
 
@@ -131,7 +133,7 @@ Every model triage is stored as `.idiom/briefs/triage/<id>.json` (`{ version, id
 - **recordShape**: a skeleton of the exact `record` input, with placeholders, the request prefilled verbatim and the triage carried over. **recordRules** summarizes [validation](#validation).
 - **next**: record, ask or proceed, decide.
 
-A plan for a `no design decision` triage has no questions and `noDecision: true`, and renders as "No design decision: write the ticket as usual."
+A plan for a `no design decision` triage has no questions and `noDecision: true`, and renders as "No design decision: write the ticket as usual." followed by the Facts this needs section only when the request implies content.
 
 ## Recording a brief
 
@@ -400,10 +402,10 @@ find .autobuild/tickets/triage .autobuild/tickets/ready -name '*.md' -exec idiom
 
 ```markdown
 ## Acceptance criteria lint (Idiom)
-In plan-review, after `ab context`, run `idiom brief lint .ab/spec.md` and raise each warning as a finding: the spec caps a size, time, count or length with no floor or outcome, and the build will meet the number and nothing else.
+In plan-review, after `ab context`, run `idiom brief lint "${AB_CONTEXT_DIR:-.ab}/spec.md"` and raise each warning as a finding: the spec caps a size, time, count or length with no floor or outcome, and the build will meet the number and nothing else.
 ```
 
-Like the gate, this is deliberately not a `[verify]` step: a `kind = "check"` step runs after implementation, in the build worktree where `.ab/spec.md` is not present, too late to change the criteria. The grooming recipe is also in `templates/autobuild.idiom.toml`. Add `--strict` to either recipe to make it fail.
+Like the gate, this is deliberately not a `[verify]` step: a `kind = "check"` step runs after implementation, in the build worktree where the hydrated spec is not present, too late to change the criteria. The grooming recipe is also in `templates/autobuild.idiom.toml`. Add `--strict` to either recipe to make it fail.
 
 ## Checking the build
 
@@ -465,7 +467,7 @@ A brief with no assertions exports only `README.md` and `criteria.json`; its cri
 
 Both commands refuse, with the reason, a brief that is not decided, one decided as "don't build it", one decided on an option other than the recommendation its criteria were written for, a missing screenshot (naming the state, viewport and scheme, and suggesting `--capture`) and an output directory that is not empty. `attach` also refuses, before exporting or capturing anything, when there is no `autobuild.toml` above the project or no `ab` on PATH; export the asset and attach it yourself with `ab ticket attach <id> design <dir>`. When `ab` fails, its stderr is shown and the brief is left unchanged.
 
-Inside the build, Idiom reads the asset back. `.ab/assets/design/<name>/criteria.json` is found by walking up from the project to the build's worktree root, and design assets that are not Idiom exports are ignored. A malformed Idiom export is an error rather than silently skipped. Each pinned brief joins the decided briefs everywhere they are read (capture, `idiom check`, `idiom review`, `idiom context`); when a stored brief has the same slug, the pinned asset wins, since it is what the ticket was claimed with. Findings and coverage name it: `Brief "Pinned group in the Add drawer" (pinned-group, design asset pinned-group), criterion …` and `· design asset pinned-group`. The rule ids are the same as for the stored brief.
+Inside the build, Idiom reads the asset back. `<name>/criteria.json` under `$AB_CONTEXT_DIR/assets/design/` (Autobuild 1.1+) or `.ab/assets/design/` (1.0) is found by walking up from the project to the build's worktree root, and design assets that are not Idiom exports are ignored. A malformed Idiom export is an error rather than silently skipped. Each pinned brief joins the decided briefs everywhere they are read (capture, `idiom check`, `idiom review`, `idiom context`); when a stored brief has the same slug, the pinned asset wins, since it is what the ticket was claimed with. Findings and coverage name it: `Brief "Pinned group in the Add drawer" (pinned-group, design asset pinned-group), criterion …` and `· design asset pinned-group`. The rule ids are the same as for the stored brief.
 
 - **The gate.** `idiom check --gate` adds every state the asset asserts to its plan, with a `design asset <name>: brief <slug> asserts <flow>/<state>` note, and does not skip for "no UI changes" while an asset asserts states. Those states are trimmed last when the budget is tight. The asset's `brief-mismatch` findings always count as new, even when a recorded baseline already holds them.
 - **The verifier.** `idiom verify` captures the asserted states once and judges the asset's assertions, whether or not the spec embeds findings. The report gains a `## Design asset` section naming each brief, its counts and every failure, and any mismatch fails the run. The `idiom-verify` skill does not skip a build that carries an Idiom design asset.

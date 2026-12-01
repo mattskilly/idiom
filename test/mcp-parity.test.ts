@@ -75,7 +75,8 @@ test("docs/mcp.md parity table covers every CLI command and MCP tool", async () 
   const tools = (await session.client.listTools()).tools.map(
     (tool) => tool.name,
   );
-  const commands = commandPaths(createProgram());
+  // A bare `idiom` (no command) is a CLI path of its own: idiom_next.
+  const commands = ["idiom", ...commandPaths(createProgram())];
 
   const listed = rows.map((row) => row.command);
   expect(

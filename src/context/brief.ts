@@ -11,6 +11,7 @@ import {
   loadTokenDeclarations,
   type TokenDeclarations,
 } from "../checks/observe.js";
+import { readCorrectionDecisions } from "../decisions/log.js";
 import {
   collectStandingProhibitions,
   type StandingProhibition,
@@ -18,6 +19,7 @@ import {
 import { readDecisions } from "../decisions/read.js";
 import { IdiomError } from "../errors.js";
 import { acceptanceText } from "../findings/presentation.js";
+import { readLearnedLog } from "../learn/misses.js";
 import { reachableProjectStores } from "../report/roots.js";
 import {
   anyReportRootExists,
@@ -35,20 +37,41 @@ import {
 import { compareFindingNames } from "../review/names.js";
 import { effectiveLaw } from "../rulings/effective.js";
 import type { Decision } from "../schemas/decision.js";
+import type { Flow } from "../schemas/flow.js";
 import { type Invariant, invariantLabel } from "../schemas/invariant.js";
+import type { LearnedEntry } from "../schemas/learned.js";
 import type { ChecksSettings } from "../schemas/project.js";
 import type { RuleOverride, Rules } from "../schemas/rules.js";
 import type { RulingResolution } from "../schemas/ruling.js";
-import { loadProjectContext, validateNamedFlow } from "../validation.js";
+import {
+  resolveSurfaceKind,
+  type SurfaceKind,
+  surfaceKinds,
+} from "../surface-kind.js";
+import { readIdiomFloor } from "../templates.js";
+import {
+  loadFlows,
+  loadProjectContext,
+  validateNamedFlow,
+} from "../validation.js";
 import type { GitTopology } from "../verify/baseline.js";
+import { parseFloor } from "./floor.js";
+import { floorKindLines } from "./floor-kinds.js";
 
 /** Documented hard ceiling on a rendered brief, measured in UTF-8 bytes. */
 export const BRIEF_BYTE_CEILING = 12_000;
+/** The lowest ceiling a caller may ask for: the header, the whole floor (~4 KB) and every section's skeleton must fit under it. */
+export const BRIEF_MIN_CEILING = 6_000;
+
+export const BRIEF_PRECEDENCE =
+  "Precedence: this project's design law and recorded rulings come first, then its decisions (standing prohibitions, decided briefs, project rules), then the Idiom design floor at the end, which applies only where the project is silent.";
+export const FLOOR_SECTION_TITLE = "Idiom design floor";
 
 export const REVIEW_EVIDENCE_UNAVAILABLE =
   "Review evidence: unavailable in this checkout";
 export const TRACKER_STATE_UNAVAILABLE =
   "Tracker state: unavailable in this checkout";
+export const CRAFT_NOT_CONFIGURED = "No project craft values configured.";
 export const TOKENS_NOT_CONFIGURED =
   "design.tokensFile is not configured; token coverage is unavailable.";
 
@@ -69,7 +92,6 @@ export type BriefAcceptedWork = {
 
 export type DesignBrief = {
   flow: string | undefined;
-  flowKind?: "app" | "published" | undefined;
   design: string;
   rulings: RulingResolution[];
   product: string;
@@ -78,13 +100,89 @@ export type DesignBrief = {
   prohibitions: BriefProhibition[];
   accepted: BriefAcceptedWork[];
   evidence: { review: boolean; tracker: boolean };
-  /** The deterministic craft checks, so agents avoid what review will flag. */
+  /** The project's craft check settings; only configured values render. */
   checks?: ChecksSettings | undefined;
+  /** Top-level `checks` keys set in the project's own `.idiom/project.json`. */
+  configuredChecks?: string[] | undefined;
   /** Component sizes inferred from the design file (explicit config wins). */
   inferredComponents?: InferredComponent[] | undefined;
   /** Decided design briefs relevant to the flow (all of them project-wide). */
   decidedBriefs?: BriefCheck[] | undefined;
+  /** The Idiom design floor's lines, rendered last and never truncated. */
+  floor?: string[] | undefined;
+  /** Floor lines for each surface kind present in scope, most states first. */
+  floorKinds?: FloorKindGroup[] | undefined;
+  /** The source file the flow was mapped from, with the states it reaches. */
+  mappedFrom?: { path: string; states: string[] } | undefined;
+  /** Accepted learned corrections: a person's edits Idiom now remembers. */
+  corrections?: BriefCorrection[] | undefined;
 };
+
+export type BriefCorrection = {
+  statement: string;
+  reason: string;
+  humanSha: string;
+  originSha: string;
+};
+
+export type FloorKindGroup = {
+  kind: SurfaceKind;
+  /** `<state>` in a flow brief, `<flow>/<state>` project-wide. */
+  states: string[];
+  /** Whether these are every state in the brief's scope. */
+  everyState: boolean;
+  lines: string[];
+};
+
+/** One group per kind among the labelled states, most states first. */
+export function floorKindGroups(
+  entries: ReadonlyArray<{ label: string; kind: SurfaceKind }>,
+): FloorKindGroup[] {
+  const byKind = new Map<SurfaceKind, string[]>();
+  for (const entry of entries) {
+    const states = byKind.get(entry.kind) ?? [];
+    states.push(entry.label);
+    byKind.set(entry.kind, states);
+  }
+  return [...byKind.entries()]
+    .sort(
+      (left, right) =>
+        right[1].length - left[1].length ||
+        surfaceKinds.indexOf(left[0]) - surfaceKinds.indexOf(right[0]),
+    )
+    .map(([kind, states]) => ({
+      kind,
+      states,
+      everyState: byKind.size === 1,
+      lines: floorKindLines[kind],
+    }));
+}
+
+function flowKindEntries(
+  flow: Flow,
+  label: (state: string) => string,
+): Array<{ label: string; kind: SurfaceKind }> {
+  return flow.states.map((state) => ({
+    label: label(state.id),
+    kind: resolveSurfaceKind(flow, state.id).kind,
+  }));
+}
+
+/** Narrows the kind groups to the states a file maps to. */
+function narrowFloorKinds(
+  groups: FloorKindGroup[] | undefined,
+  states: readonly string[],
+): FloorKindGroup[] | undefined {
+  if (groups === undefined || states.length === 0) return groups;
+  const wanted = new Set(states);
+  return floorKindGroups(
+    groups.flatMap((group) =>
+      group.states
+        .filter((state) => wanted.has(state))
+        .map((label) => ({ label, kind: group.kind })),
+    ),
+  );
+}
 
 export type ContextDependencies = {
   gitTopology?: GitTopology | undefined;
@@ -154,6 +252,31 @@ function selectRules(rules: Rules, flow: string | undefined): RuleOverride[] {
   );
 }
 
+async function readConfiguredCheckKeys(
+  projectDirectory: string,
+): Promise<string[]> {
+  // loadProjectContext already validated this file; read it again only to see
+  // which keys the project set, since the parsed settings carry defaults.
+  let keys: string[] = [];
+  try {
+    keys = configuredCheckKeys(
+      JSON.parse(
+        await readFile(
+          join(projectDirectory, ".idiom", "project.json"),
+          "utf8",
+        ),
+      ),
+    );
+  } catch {
+    // An unreadable file leaves only what the learned log names.
+  }
+  // `idiom learn` leaves project.json unchanged for a law that equals the
+  // default, recording it only in .idiom/learned.jsonl; it is still project
+  // law, so the check it configures counts as configured.
+  const learned = await readLearnedLog(projectDirectory).catch(() => []);
+  return [...new Set([...keys, ...learnedLawCheckKeys(learned)])];
+}
+
 export async function collectDesignBrief(options: {
   project?: string | undefined;
   cwd?: string | undefined;
@@ -212,21 +335,44 @@ export async function collectDesignBrief(options: {
     );
   });
 
+  let kindEntries: Array<{ label: string; kind: SurfaceKind }> = [];
+  if (selected !== undefined)
+    kindEntries = flowKindEntries(selected.flow, (state) => state);
+  else {
+    try {
+      kindEntries = (await loadFlows(context, undefined)).flatMap(({ flow }) =>
+        flowKindEntries(flow, (state) => `${flow.id}/${state}`),
+      );
+    } catch {
+      // A manifest that fails validation yields no kind groups; the brief
+      // itself still renders.
+    }
+  }
+  const floorKinds = floorKindGroups(kindEntries);
+  const corrections = (await readCorrectionDecisions(context.projectDirectory))
+    .filter((record) => record.outcome === "accept")
+    .map(
+      (record): BriefCorrection => ({
+        statement: record.subject.statement,
+        reason: record.reason,
+        humanSha: record.subject.evidence.humanSha,
+        originSha: record.subject.evidence.originSha,
+      }),
+    );
+
   return {
     flow: options.flow,
-    ...(selected === undefined
-      ? {}
-      : {
-          flowKind:
-            ("kind" in selected.flow ? selected.flow.kind : undefined) ?? "app",
-        }),
+    ...(floorKinds.length === 0 ? {} : { floorKinds }),
     ...(decidedBriefs.length === 0 ? {} : { decidedBriefs }),
+    ...(corrections.length === 0 ? {} : { corrections }),
+    floor: parseFloor(await readIdiomFloor()).lines,
     design: parsedLaw.prose,
     rulings: parsedLaw.resolutions,
     product,
     tokens,
     rules: selectRules(context.rules, options.flow),
     checks: context.project.checks,
+    configuredChecks: await readConfiguredCheckKeys(context.projectDirectory),
     inferredComponents: mergeInferredComponents(
       context.project.checks.components,
       inferDesignComponents(designSource, context.project.design.designFile),
@@ -375,30 +521,64 @@ function rulingEntry(ruling: RulingResolution): string[] {
   ];
 }
 
+/** The top-level `checks` keys a project's own `.idiom/project.json` sets. */
+export function configuredCheckKeys(rawProject: unknown): string[] {
+  if (typeof rawProject !== "object" || rawProject === null) return [];
+  const checks = (rawProject as { checks?: unknown }).checks;
+  if (typeof checks !== "object" || checks === null || Array.isArray(checks))
+    return [];
+  return Object.keys(checks);
+}
+
+const lawCheckKeys: Record<string, string> = {
+  "control-gap": "controlGap",
+  "negative-spacing": "negativeSpacing",
+  "toolbar-layout": "toolbarLayout",
+  "layout-invariants": "invariants",
+  "text-centering": "textCentering",
+};
+
+/** The `checks` keys the laws in a learned log configure. */
+export function learnedLawCheckKeys(
+  entries: ReadonlyArray<Pick<LearnedEntry, "kind" | "target" | "entry">>,
+): string[] {
+  return entries.flatMap((entry) => {
+    const check = entry.target.check;
+    if (entry.kind !== "law" || check === undefined) return [];
+    // An unscoped centring law sets the project-wide tolerance.
+    if (
+      check === "text-centering" &&
+      typeof entry.entry === "object" &&
+      entry.entry !== null &&
+      "centeringTolerance" in entry.entry
+    )
+      return ["centeringTolerance"];
+    const key = lawCheckKeys[check];
+    return key === undefined ? [] : [key];
+  });
+}
+
 /**
- * Preventive guidance, with rule labels where checks exist, for whoever is
- * writing the UI. Values come from the project's own configuration.
+ * The craft values this project configured, with rule labels, for whoever is
+ * writing the UI. Generic craft lives in the Idiom design floor; a line here
+ * appears only when its key is set in `.idiom/project.json`, a law in
+ * `.idiom/learned.jsonl` configures it, or it comes from `.idiom/glossary.json`
+ * or DESIGN.md, so a learned law that equals the default still shows.
  */
 export function craftCheckEntries(
   checks: ChecksSettings,
   inferred: InferredComponent[] = [],
-  flowKind?: "app" | "published",
+  configured: ReadonlySet<string> = new Set(),
 ): string[][] {
-  const entries = [
-    "- Every icon-only or single-glyph control (?, ⋮, ×, a bare icon) has a visible tooltip on hover and focus and an accessible name that says what it does; a disabled one says why.",
-    "- Every enabled button does something visible when clicked. If it cannot work yet, disable it with a reason or leave it out.",
-    '- Text that reads like a link ("View terms", "Learn more", "Help") is a real link or button; use href="#" as a visible placeholder rather than dead text.',
-    "- One persistent entry point per action. Do not add a second gear, menu item or disguised button that opens the same panel or focuses the same field.",
-    `- Neighbouring controls keep at least ${checks.minGap}px between them, including a focused field's ring; so do bordered shapes within the same group or row. Layout regions (rails, panels, dialog sections) and small indicator dots may sit flush. Joined groups (segmented controls, input groups) square their touching corners.`,
-    `- Single-line labels in chips, buttons and badges sit on the vertical centre of their box (within ${checks.centeringTolerance}px); balance padding or line-height instead of nudging.`,
-    '- Visible copy is product language: no camelCase or dotted token names (onPrimary, color.text), no Group/Token paths, no stutter ("On primary on primary"), and one casing convention per set of sibling labels.',
-    "- Icons come from the product's icon set, not Unicode glyphs (▾ ▸ ◆ ◉ ▣ ↗ ×) standing in for them.",
-    '- Failures render a designed fallback, never raw engineering text ("Renderer failed", stack traces, [object Object], JSON).',
-    "- Form controls in a view either all use the product's styled control or all use the native one.",
-    '- A button never looks like a text field: no placeholder-like copy ("Describe a change", "Search…") on a button, and no readonly or disabled field styled as editable without saying why.',
-    '- On first load nothing claims prior work: undo/redo start disabled and no "unsaved changes" indicator shows.',
-    "- In dark mode every surface follows its surroundings: no field, card or panel stays light while its container and neighbours darken. Primary-action labels reach 4.5:1 contrast in every scheme, at any text size.",
-  ].map((line) => [line]);
+  const entries: string[][] = [];
+  if (configured.has("minGap"))
+    entries.push([
+      `- Neighbouring controls keep at least ${checks.minGap}px between them, a focused field's ring included (adjacent-gap).`,
+    ]);
+  if (configured.has("centeringTolerance"))
+    entries.push([
+      `- Single-line labels in chips, buttons and badges sit within ${checks.centeringTolerance}px of their box's vertical centre (text-centering).`,
+    ]);
   if (checks.frame.selector !== undefined)
     entries.push([
       `- The page frame (${checks.frame.selector}) stands apart from what surrounds it: a fill at least ${checks.frame.minLuminanceDelta} luminance away, a visible border, or a shadow.`,
@@ -433,9 +613,9 @@ export function craftCheckEntries(
     entries.push([
       `- "${pair.name}": ${pair.a} and ${pair.b} mirror each other — same size, same kind of element (icon or text), same type, each the same distance from the canvas-facing edge of its own panel.`,
     ]);
-  // Enabled checks always state their law, so a learned law that matches
+  // A configured, enabled check states its law, so a learned law that matches
   // the defaults (or only re-enables a check) is still visible to agents.
-  if (checks.controlGap.enabled)
+  if (configured.has("controlGap") && checks.controlGap.enabled)
     entries.push([
       `- Parts inside one control (text runs, icons, nested buttons) keep at least ${checks.controlGap.min}px between them (control-gap).`,
     ]);
@@ -443,7 +623,7 @@ export function craftCheckEntries(
     entries.push([
       `- ${scope.name.replace(/[.!?]$/, "")}: inside ${scope.selector}, parts of a control keep at least ${scope.min}px apart (control-gap).`,
     ]);
-  if (checks.negativeSpacing.enabled) {
+  if (configured.has("negativeSpacing") && checks.negativeSpacing.enabled) {
     entries.push([
       checks.negativeSpacing.scope === "all"
         ? "- No negative letter- or word-spacing on any painted text (negative-spacing)."
@@ -461,7 +641,7 @@ export function craftCheckEntries(
         `- Display tracking is the exception: letter-spacing down to ${displayTracking}em is fine on text whose own computed font size is at least ${displaySize}px. Smaller text, tighter tracking and any negative word-spacing still count (negative-spacing).`,
       ]);
   }
-  if (checks.toolbarLayout.enabled) {
+  if (configured.has("toolbarLayout") && checks.toolbarLayout.enabled) {
     entries.push([
       `- Toolbars stay on one row; their controls share a vertical centre within ${checks.toolbarLayout.centreTolerance}px and match each other's border, radius and height (toolbar-layout).`,
     ]);
@@ -501,29 +681,6 @@ export function craftCheckEntries(
     ]);
   if (checks.copy.locale !== undefined)
     entries.push([`- Spell in ${checks.copy.locale}.`]);
-  const guidance =
-    flowKind === "published" || checks.page !== undefined
-      ? [
-          "- Give each page section a clear heading; heading-structure checks one visible h1 and no skipped heading levels.",
-          "- Keep an even page frame with shared content gutters; idiom:band-content-edge checks configured band-edge alignment.",
-          "- Leave no blank spacer bands between page sections.",
-        ]
-      : [
-          "- Put colour on data and status; keep routine chrome neutral.",
-          "- Make key numbers prominent through type rather than icon tiles.",
-          "- Show at most one status mark per row; use filled badges on only a small minority of rows.",
-          "- Right-align numerical columns and use tabular figures.",
-          "- Keep chips on one line and prevent them shrinking.",
-          "- Show navigation counts only for queues needing action.",
-          "- Keep an empty section's frame and give it an explanation or next step, never an empty bordered strip; empty-state checks the explanation or next step, not frame retention.",
-          "- Style scrollbars, selection, caret and focus rings from the tokens; idiom:focus-not-visible checks visible keyboard focus, not token use on every browser surface.",
-          "- Give every disclosure a visible indicator whose direction or appearance follows its expanded state.",
-          "- Use each icon for one meaning throughout the product.",
-        ];
-  entries.push(...guidance.map((line) => [line]));
-  entries.push([
-    "- After any UI change, run `idiom check <flow>` and fix every blocker and major finding before calling the work done.",
-  ]);
   return entries;
 }
 
@@ -578,6 +735,22 @@ function buildSections(brief: DesignBrief): Section[] {
             spaced: true,
           },
         ]),
+    ...(brief.corrections === undefined
+      ? []
+      : [
+          {
+            // A person's own edits of agent work, accepted as taste.
+            title: "Remembered corrections",
+            priority: 0,
+            markers: [],
+            entries: brief.corrections.map((correction) => [
+              `- ${inline(correction.statement)} (your edit ${correction.humanSha.slice(0, 7)} of agent change ${correction.originSha.slice(0, 7)}) — ${inline(correction.reason)}`,
+            ]),
+            emptyText: "",
+            unit: "entries" as const,
+            spaced: false,
+          },
+        ]),
     ...(brief.checks === undefined
       ? []
       : [
@@ -588,9 +761,9 @@ function buildSections(brief: DesignBrief): Section[] {
             entries: craftCheckEntries(
               brief.checks,
               brief.inferredComponents,
-              brief.flowKind,
+              new Set(brief.configuredChecks ?? []),
             ),
-            emptyText: "",
+            emptyText: CRAFT_NOT_CONFIGURED,
             unit: "entries" as const,
             spaced: false,
           },
@@ -649,7 +822,11 @@ function linesCost(lines: readonly string[]): number {
   return total;
 }
 
-function omissionLine(count: number, unit: Section["unit"]): string {
+function omissionLine(
+  count: number,
+  unit: Section["unit"],
+  ceiling: number,
+): string {
   const noun =
     unit === "lines"
       ? count === 1
@@ -658,13 +835,14 @@ function omissionLine(count: number, unit: Section["unit"]): string {
       : count === 1
         ? "entry"
         : "entries";
-  return `(${count} further ${noun} omitted to stay within the ${BRIEF_BYTE_CEILING}-byte ceiling)`;
+  return `(${count} further ${noun} omitted to stay within the ${ceiling}-byte ceiling)`;
 }
 
 function renderSection(
   section: Section,
   taken: readonly string[][],
   dropped: number,
+  ceiling: number,
 ): string[] {
   const body: string[] = [];
   for (const entry of taken) {
@@ -673,7 +851,7 @@ function renderSection(
   }
   if (dropped > 0) {
     if (section.spaced && body.length > 0) body.push("");
-    body.push(omissionLine(dropped, section.unit));
+    body.push(omissionLine(dropped, section.unit, ceiling));
   }
   const content = body.length === 0 ? [section.emptyText] : body;
   return [
@@ -686,12 +864,41 @@ function renderSection(
   ];
 }
 
-export function renderDesignBrief(brief: DesignBrief): string {
+function floorKindBlock(group: FloorKindGroup, groups: number): string[] {
+  const shown = group.states.slice(0, 6).join(", ");
+  const more = group.states.length - 6;
+  const applies =
+    groups === 1 && group.everyState
+      ? "every state in this scope"
+      : `${shown}${more > 0 ? `, and ${more} more` : ""}`;
+  return [
+    "",
+    `### On ${group.kind} surfaces`,
+    "",
+    `Applies to: ${inline(applies)}`,
+    "",
+    ...group.lines,
+  ];
+}
+
+function mappedLine(mapped: { path: string; states: string[] }): string {
+  const shown = mapped.states.slice(0, 8).join(", ");
+  const more = mapped.states.length - 8;
+  return `Mapped from ${inline(mapped.path)}: states ${shown}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+export function renderDesignBrief(
+  brief: DesignBrief,
+  options: { ceiling?: number | undefined } = {},
+): string {
+  const ceiling = options.ceiling ?? BRIEF_BYTE_CEILING;
   const sections = buildSections(brief);
   const header = [
     "# Design brief",
     "",
     `Scope: ${brief.flow === undefined ? "project-wide" : `flow ${brief.flow}`}`,
+    ...(brief.mappedFrom === undefined ? [] : [mappedLine(brief.mappedFrom)]),
+    BRIEF_PRECEDENCE,
     "",
     "Findings are measured (a deterministic rule with its measurement), observed (an action or probe with its timing and result), or judged (model critique with stated confidence when supplied). Treat judged findings as suggestions: severity gates count measured and observed findings by default; --fail-on-judged opts judged suggestions in.",
     "",
@@ -700,16 +907,51 @@ export function renderDesignBrief(brief: DesignBrief): string {
   // Reserve headers, markers, and one worst-case omission line per nonempty
   // section first, so law and prohibitions cannot be crowded out by prose and
   // no entry is ever cut apart from its reason.
-  let used = linesCost(header);
+  // The floor is reserved whole before anything else: it always renders last,
+  // complete, and project content is allocated in what remains.
+  const floor =
+    brief.floor === undefined
+      ? []
+      : ["", `## ${FLOOR_SECTION_TITLE}`, "", ...brief.floor];
+  const fullBrief = `Full brief: \`idiom context${brief.flow === undefined ? "" : ` ${brief.flow}`}\``;
+  const lowered = ceiling < BRIEF_BYTE_CEILING;
+  let used = linesCost(header) + linesCost(floor);
+  if (lowered) used += linesCost(["", fullBrief]);
   for (const section of sections) {
-    used += linesCost(renderSection(section, [], 0));
+    used += linesCost(renderSection(section, [], 0, ceiling));
     if (section.entries.length > 0) {
       used -= linesCost([section.emptyText]);
       used += linesCost([
-        omissionLine(section.entries.length, section.unit),
+        omissionLine(section.entries.length, section.unit, ceiling),
         ...(section.spaced ? [""] : []),
       ]);
     }
+  }
+
+  // Surface-kind groups come right after the floor and the section
+  // skeletons, before project entries, each whole or not at all.
+  const kindGroups = brief.floorKinds ?? [];
+  const kindOmission = (kinds: readonly string[]) =>
+    `Surface-kind lines omitted for: ${kinds.join(", ")}`;
+  const kindBlocks: string[][] = [];
+  const omittedKinds: SurfaceKind[] = [];
+  if (kindGroups.length > 0) {
+    const worstOmission = linesCost([
+      "",
+      kindOmission(kindGroups.map((group) => group.kind)),
+    ]);
+    used += worstOmission;
+    for (const group of kindGroups) {
+      const block = floorKindBlock(group, kindGroups.length);
+      const cost = linesCost(block);
+      if (used + cost > ceiling) {
+        omittedKinds.push(group.kind);
+        continue;
+      }
+      used += cost;
+      kindBlocks.push(block);
+    }
+    if (omittedKinds.length === 0) used -= worstOmission;
   }
 
   const taken = sections.map(() => [] as string[][]);
@@ -725,20 +967,34 @@ export function renderDesignBrief(brief: DesignBrief): string {
     for (const entry of section.entries) {
       const cost =
         linesCost(entry) + (section.spaced && chosen.length > 0 ? 1 : 0);
-      if (used + cost > BRIEF_BYTE_CEILING) break;
+      if (used + cost > ceiling) break;
       used += cost;
       chosen.push(entry);
     }
   }
 
   const lines = [...header];
+  let dropped = 0;
   for (const [index, section] of sections.entries()) {
     const chosen = taken[index] as string[][];
+    dropped += section.entries.length - chosen.length;
     lines.push(
-      ...renderSection(section, chosen, section.entries.length - chosen.length),
+      ...renderSection(
+        section,
+        chosen,
+        section.entries.length - chosen.length,
+        ceiling,
+      ),
     );
   }
   while (lines.at(-1) === "") lines.pop();
+  lines.push(...floor);
+  for (const block of kindBlocks) lines.push(...block);
+  if (omittedKinds.length > 0) {
+    lines.push("", kindOmission(omittedKinds));
+    dropped += omittedKinds.length;
+  }
+  if (lowered && dropped > 0) lines.push("", fullBrief);
   return `${lines.join("\n")}\n`;
 }
 
@@ -747,6 +1003,20 @@ export async function designBrief(options: {
   cwd?: string | undefined;
   flow?: string | undefined;
   dependencies?: ContextDependencies | undefined;
+  ceiling?: number | undefined;
+  mappedFrom?: { path: string; states: string[] } | undefined;
 }): Promise<string> {
-  return renderDesignBrief(await collectDesignBrief(options));
+  const brief = await collectDesignBrief(options);
+  const mapped =
+    options.mappedFrom === undefined
+      ? brief
+      : {
+          ...brief,
+          mappedFrom: options.mappedFrom,
+          floorKinds: narrowFloorKinds(
+            brief.floorKinds,
+            options.mappedFrom.states,
+          ),
+        };
+  return renderDesignBrief(mapped, { ceiling: options.ceiling });
 }

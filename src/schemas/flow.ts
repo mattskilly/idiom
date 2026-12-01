@@ -4,6 +4,7 @@ import { designDeclarationSchema } from "./design.js";
 import { invariantSchema } from "./invariant.js";
 import { colorSchemeSchema } from "./project.js";
 import { referenceNameSchema } from "./reference.js";
+import { surfaceKindSchema } from "./surface-kind.js";
 
 function countCapturingGroups(pattern: string): number {
   let count = 0;
@@ -446,6 +447,8 @@ export const webStateSchema = z
     // it is linked to (its `from` source, or its toggle base and sibling
     // combinations); state-jump skips them and their descendants.
     intendedChanges: z.array(nonblank).optional(),
+    // What this state is for (persuade, operate, read); overrides the flow's.
+    surfaceKind: surfaceKindSchema.optional(),
     data: dataStateSchema.optional(),
     invariants: z.array(invariantSchema).optional(),
     // Declared siblings for sibling-chrome: run-wide, or within this flow.
@@ -733,6 +736,8 @@ export const electronStateSchema = z
     // it is linked to (its `from` source, or its toggle base and sibling
     // combinations); state-jump skips them and their descendants.
     intendedChanges: z.array(nonblank).optional(),
+    // What this state is for (persuade, operate, read); overrides the flow's.
+    surfaceKind: surfaceKindSchema.optional(),
     data: dataStateSchema.optional(),
     invariants: z.array(invariantSchema).optional(),
     siblingGroup: nonblank.optional(),
@@ -765,6 +770,9 @@ const electronTargetSchema = z
 
 const flowFields = {
   shell: nonblank.optional(),
+  // What this flow's surfaces are for (persuade, operate, read). Unset uses
+  // the default: persuade for a published flow, operate for any other.
+  surfaceKind: surfaceKindSchema.optional(),
   invariants: z.array(invariantSchema).optional(),
   id: z.string(),
   surface: z.string().trim().min(1).optional(),

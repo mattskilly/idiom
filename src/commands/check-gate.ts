@@ -13,6 +13,7 @@ import {
   type GateTiming,
 } from "../capture/timings.js";
 import { workingTreeIdentity } from "../changed/git.js";
+import type { ActorDependencies } from "../decisions/actor.js";
 import { IdiomError } from "../errors.js";
 import { type GatePlanOptions, planGate } from "../gate/plan.js";
 import {
@@ -21,6 +22,7 @@ import {
   gateVerdict,
   renderGatePlan,
   type UnjudgedFlow,
+  withInteractionVerdict,
 } from "../gate/render.js";
 import { leaseServer, serverLeaseEligible } from "../gate/server-lease.js";
 import type {
@@ -30,6 +32,8 @@ import type {
   GateSkipResult,
   GateVerdict,
 } from "../gate/types.js";
+import { type IntegrityResult, integrityCheck } from "../integrity/run.js";
+import type { VendoredDependencies } from "../integrity/vendored.js";
 import { noteReportVerdict } from "../maintainer-report/collect.js";
 import type { Project } from "../schemas/project.js";
 import {
@@ -40,10 +44,14 @@ import {
   coverageKey,
   fromBaseline,
   fromBrokenCoverage,
+  fromConfigLoosened,
   fromCoverageGap,
   fromGateComparison,
+  fromInteractionContract,
   fromProbeCoverage,
   fromRunFailure,
+  fromVendoredEdit,
+  integrityCleared,
   markUnjudged,
   probeCleared,
 } from "../unattended/condition.js";
@@ -68,6 +76,13 @@ export type GateCheckOptions = Omit<
   /** Receives the plan lines before any server starts (the CLI's stderr). */
   onPlan?: ((lines: string[]) => void) | undefined;
   gateDependencies?: GatePlanOptions["dependencies"];
+  /** Test seams for the integrity check (agent hints, plugin location). */
+  integrityDependencies?:
+    | {
+        actor?: ActorDependencies | undefined;
+        vendored?: VendoredDependencies | undefined;
+      }
+    | undefined;
 };
 
 export type GateRunResult = {
@@ -94,6 +109,8 @@ export type GateRunResult = {
    * The CLI exits 3 with its line; absent when everything was judged.
    */
   verdict?: GateVerdict | undefined;
+  /** Loosened config and vendored edits against the base. */
+  integrity?: IntegrityResult | undefined;
 };
 export type GatePlanOnlyResult = {
   skipped: false;
@@ -142,16 +159,48 @@ export async function checkGate(
         options.dependencies?.capture?.readHost,
     },
   });
-  if (planned.skipped) return planned;
+  const integrityOf = (input: {
+    repository: string;
+    base: string;
+    projectDirectory: string;
+    stateDirectory?: string | undefined;
+  }) =>
+    integrityCheck({
+      ...input,
+      cwd: options.cwd,
+      git: options.gateDependencies?.git,
+      actor: options.integrityDependencies?.actor,
+      vendoredDependencies: options.integrityDependencies?.vendored,
+    }).catch(() => undefined);
+  if (planned.skipped) {
+    const integrity = await integrityOf({
+      repository: planned.repository,
+      base: planned.resolvedBase,
+      projectDirectory: planned.projectDirectory,
+      stateDirectory: planned.stateProjectDirectory,
+    });
+    return integrity === undefined ? planned : { ...planned, integrity };
+  }
   const { execution, ...plan } = planned;
   if (options.planOnly) {
     options.onPlan?.(renderGatePlan(plan));
     return { skipped: false, planOnly: true, plan };
   }
+  const integrity = await integrityOf({
+    repository: execution.selection.git.repository,
+    base: execution.selection.git.resolvedBase,
+    projectDirectory: execution.validated.projectDirectory,
+    stateDirectory: execution.validated.stateProjectDirectory,
+  });
+  const loosening = {
+    loosened: integrity?.loosened ?? [],
+    presumeAgent: integrity?.presumeAgent === true,
+  };
   // What the plan already knows it cannot judge goes first: line 1 of stderr.
   const preview = gateVerdict({
     coverageGap: plan.coverageGap,
     unjudged: unjudgedOf(plan.comparisons, Object.keys(plan.comparisons)),
+    ...loosening,
   });
   options.onPlan?.([
     ...(preview === undefined ? [] : [preview.line]),
@@ -270,18 +319,20 @@ export async function checkGate(
       const now = gateVerdict({
         coverageGap: plan.coverageGap,
         unjudged: unjudgedOf(comparisons, Object.keys(comparisons)),
+        ...loosening,
       });
       if (now !== undefined) options.onPlan?.([now.line]);
     }
   }
   const checks: ChangedCheckEntry[] = [];
-  const conditions: Condition[] = [];
+  const conditions: Condition[] = integrityConditions(integrity);
   let checkedStates = 0;
   let findingNameWarning: string | undefined;
   const {
     budgetMs: _budget,
     onPlan: _onPlan,
     gateDependencies: _dependencies,
+    integrityDependencies: _integrity,
     reuseServer: _reuse,
     planOnly: _planOnly,
     ...rest
@@ -398,7 +449,7 @@ export async function checkGate(
   // Checked flows with no usable comparison are unjudged: their baseline
   // condition is recorded but is a verdict (exit 3), not a setup break.
   const checkedFlows = [...new Set(checkedEntries.map((entry) => entry.flow))];
-  const verdict = gateVerdict({
+  const flowVerdict = gateVerdict({
     coverageGap: checkedEntries.length > 0 ? plan.coverageGap : undefined,
     unjudged: unjudgedOf(
       comparisons,
@@ -406,7 +457,30 @@ export async function checkGate(
         (flow) => settled.get(flow)?.comparison === undefined,
       ),
     ),
+    ...loosening,
   });
+  // A flow with no usable comparison is already unjudged as a whole; its
+  // states have no before inventory to compare, so the contract adds nothing.
+  const flowUnjudged = new Set(flowVerdict?.unjudgedFlows ?? []);
+  const comparedEntries = checkedEntries.filter(
+    (entry) => !flowUnjudged.has(entry.flow),
+  );
+  const interactionContract = {
+    version: 1 as const,
+    comparisons: comparedEntries.flatMap(
+      (entry) => entry.summary.interactionContract?.comparisons ?? [],
+    ),
+    unjudgedStates: comparedEntries.flatMap(
+      (entry) => entry.summary.interactionContract?.unjudgedStates ?? [],
+    ),
+  };
+  const contractConditions = fromInteractionContract(
+    interactionContract,
+    "gate",
+  );
+  conditions.push(...contractConditions.conditions);
+  cleared.push(...contractConditions.cleared);
+  const verdict = withInteractionVerdict(flowVerdict, interactionContract);
   if (verdict !== undefined) noteReportVerdict(verdict.kind);
   const unjudgedFlows = new Set(verdict?.unjudgedFlows ?? []);
   for (const [flow, comparison] of Object.entries(comparisons)) {
@@ -447,7 +521,14 @@ export async function checkGate(
       conditions.push(
         unjudgedFlows.has(entry.flow)
           ? markUnjudged(baseline, entry.flow)
-          : baseline,
+          : loosening.loosened.length > 0
+            ? // The loosened config staled the comparison: one verdict (exit 3), not a setup break.
+              {
+                ...baseline,
+                verdict: "unjudged",
+                what: `${baseline.what}; the checks configuration this change loosened`,
+              }
+            : baseline,
       );
     const file = execution.validated.flows.find(
       (record) => record.flow.id === entry.flow,
@@ -489,6 +570,7 @@ export async function checkGate(
       }),
     );
   }
+  if (integrity !== undefined) cleared.push(...integrityCleared());
   if (checkedEntries.length > 0) cleared.push({ key: appStartKey() });
   if (checkedEntries.length > 0 && plan.coverageGap === undefined)
     cleared.push({ key: coverageKey() });
@@ -529,7 +611,25 @@ export async function checkGate(
       ? {}
       : { unattended: execution.validated.project.unattended }),
     ...(verdict === undefined ? {} : { verdict }),
+    ...(integrity === undefined ? {} : { integrity }),
   };
+}
+
+/** The gate's conditions for a loosened config (unjudged) and vendored edits (advisory). */
+export function integrityConditions(
+  integrity: IntegrityResult | undefined,
+): Condition[] {
+  if (integrity === undefined) return [];
+  return [
+    ...fromConfigLoosened({
+      mode: "gate",
+      loosened: integrity.loosened,
+      presumeAgent: integrity.presumeAgent,
+    }),
+    ...integrity.vendored.map((edit) =>
+      fromVendoredEdit({ mode: "gate", path: edit.path, detail: edit.detail }),
+    ),
+  ];
 }
 
 /** The listed flows whose comparison is mode "none", with their base. */

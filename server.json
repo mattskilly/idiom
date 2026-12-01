@@ -3,7 +3,7 @@
   "name": "io.github.mattskilly/idiom",
   "title": "Idiom",
   "description": "Design acceptance for UI: capture flows, inspect findings, plan repairs and verify fixes.",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "websiteUrl": "https://idiom.build",
   "repository": {
     "url": "https://github.com/mattskilly/idiom",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@mattskilly/idiom",
-      "version": "0.25.1",
+      "version": "0.26.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -31,6 +31,10 @@
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tools": [
         {
+          "name": "idiom_next",
+          "description": "Read project state and recommend the next two or three commands, running none of them."
+        },
+        {
           "name": "idiom_quick",
           "description": "Review a public URL with deterministic checks and bounded safe interaction probes."
         },
@@ -39,12 +43,20 @@
           "description": "Capture configured flows, check UI and intended designs, and return ranked evidence."
         },
         {
+          "name": "idiom_verdict",
+          "description": "Prove UI another skill produced: pass, fail, unjudged or not-covered, with rule ids and evidence."
+        },
+        {
           "name": "idiom_issue",
           "description": "Read original finding or group evidence, including available screenshot crops."
         },
         {
           "name": "idiom_fix_plan",
           "description": "Capture a full flow and return a repair prompt and exact verification arguments."
+        },
+        {
+          "name": "idiom_steer",
+          "description": "Plan a bolder, quieter, denser, airier or polished flow using only system values."
         },
         {
           "name": "idiom_verify",

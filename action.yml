@@ -12,23 +12,32 @@ inputs:
     description: Compatible published @mattskilly/idiom npm version or tag
     default: latest
   fail-on:
-    description: Minimum new-finding severity (blocker, major, minor, never)
-    default: major
+    description: Minimum finding severity (blocker, major, minor, never); omitted means major with .idiom, advisory without it
+    default: ''
   setup-command:
     description: Shell script run at each revision's repository root
     default: npm ci
+  url:
+    description: HTTP(S) page URL for quick review without .idiom; skips application setup/start
+    default: ''
+  start-command:
+    description: App start script run in project for quick review; requires ready-url instead of url
+    default: ''
+  ready-url:
+    description: HTTP(S) readiness endpoint and reviewed page for start-command
+    default: ''
   token:
     description: Token with pull-requests write permission for the managed comment, and checks write for the neutral deferred check run
     default: ${{ github.token }}
 outputs:
   baseline-sha:
-    description: Commit compared with (PR merge base or the previous commit on push); empty on schedule
+    description: Commit compared with (PR merge base or the previous commit on push); empty on schedule or quick review
     value: ${{ steps.run.outputs.baseline-sha }}
   outcome:
     description: skipped, deferred, checked or error
     value: ${{ steps.run.outputs.outcome }}
   new-findings:
-    description: Number of new deterministic finding occurrences
+    description: Number of new deterministic occurrences, or current-page findings in quick mode
     value: ${{ steps.run.outputs.new-findings }}
   artifact-url:
     description: Authenticated evidence artifact download URL
@@ -50,10 +59,14 @@ runs:
         IDIOM_ACTION_PROJECT: ${{ inputs.project }}
         IDIOM_ACTION_VERSION: ${{ inputs.version }}
         IDIOM_ACTION_FAIL_ON: ${{ inputs.fail-on }}
+        IDIOM_ACTION_URL: ${{ inputs.url }}
+        IDIOM_ACTION_START: ${{ inputs.start-command }}
+        IDIOM_ACTION_READY_URL: ${{ inputs.ready-url }}
         IDIOM_ACTION_SETUP: ${{ inputs.setup-command }}
       run: node "$IDIOM_ACTION_PATH/scripts/github-action/run.mjs"
     - name: Upload evidence
       id: upload
+      continue-on-error: ${{ steps.run.outputs.advisory == 'true' }}
       if: ${{ always() && steps.run.outputs.evidence-directory != '' }}
       uses: actions/upload-artifact@v7
       with:
@@ -63,6 +76,7 @@ runs:
         retention-days: 14
     - name: Update PR comment and job summary
       id: comment
+      continue-on-error: ${{ steps.run.outputs.advisory == 'true' }}
       if: ${{ always() && steps.run.outputs.result-file != '' }}
       shell: bash
       env:

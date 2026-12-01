@@ -144,6 +144,20 @@ describe("the built launcher", () => {
     expect(current.stderr).toContain("main.js");
   });
 
+  test("an agent hook is silent and exits 0 on an old Node or with the hook library missing", async () => {
+    const silent = { code: 0, stdout: "", stderr: "" };
+    expect(
+      await invoke(
+        builtEntry,
+        ["hook", "post-tool-use"],
+        simulating("20.11.1"),
+      ),
+    ).toEqual(silent);
+    expect(
+      await invoke(join(isolated, "cli.js"), ["hook", "post-tool-use"]),
+    ).toEqual(silent);
+  });
+
   test.each([
     ["Node 22.12.0", simulating("22.12.0")],
     ["the running Node", []],

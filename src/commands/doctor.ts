@@ -51,7 +51,9 @@ export function renderDoctorReport(
             `Open conditions (${open.length}):`,
             ...open.flatMap((condition) => [
               `  ${condition.line}${condition.advisory === true ? " (advisory)" : ""}`,
-              `    ${condition.ticket === undefined ? "" : `ticket ${condition.ticket}; `}seen ${condition.runs}× since ${condition.firstSeen.slice(0, 10)}, last ${condition.lastSeen.slice(0, 10)} by ${condition.mode}`,
+              condition.mode === "doctor"
+                ? "    found now by doctor"
+                : `    ${condition.ticket === undefined ? "" : `ticket ${condition.ticket}; `}seen ${condition.runs}× since ${condition.firstSeen.slice(0, 10)}, last ${condition.lastSeen.slice(0, 10)} by ${condition.mode}`,
             ]),
           ]),
     );

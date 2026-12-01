@@ -1155,6 +1155,91 @@ test("an acknowledged finding is recorded as acknowledged", async () => {
   ).toEqual(["acknowledged"]);
 }, 60_000);
 
+test("an automation-sniffing accept does not hide it from check; a rule-scope reject with a reason does", async () => {
+  const { project, commit } = await studioProject();
+  const from = "2026-11-30T12-00-00-000Z";
+  await storedRun(project, from, commit);
+  const observationsPath = join(
+    project,
+    ".idiom/reports",
+    from,
+    "editor/desktop/observations.json",
+  );
+  const observations = JSON.parse(await readFile(observationsPath, "utf8"));
+  await writeFile(
+    observationsPath,
+    JSON.stringify({
+      ...observations,
+      automationReads: {
+        status: "ran",
+        records: [
+          {
+            marker: "webdriver",
+            url: "https://fraud.example.com/detect.js",
+            line: 3,
+            column: 5,
+            count: 1,
+          },
+        ],
+      },
+    }),
+  );
+  const sniffing = (summary: {
+    findings: Array<{ rule?: string | undefined }>;
+  }) =>
+    summary.findings.filter(
+      (finding) => finding.rule === "idiom:automation-sniffing",
+    );
+  const first = await checkCommand({
+    project,
+    flow: "studio-lab",
+    from,
+    all: true,
+  });
+  const target = sniffing(first)[0] as { id: string } | undefined;
+  if (target === undefined) throw new Error("expected a sniffing finding");
+  const others = first.findings.length - 1;
+  expect(others).toBeGreaterThan(0);
+  const decide = (...flags: string[]) =>
+    runCli(
+      ["node", "idiom", "decide", target.id, ...flags, "--project", project],
+      {
+        stdout: () => {},
+        stderr: () => {},
+        decide: {
+          actor: {
+            env: {},
+            isDirectory: async () => false,
+            exists: async () => false,
+          },
+        },
+      },
+    );
+  const reason = "Bot detection from our fraud vendor";
+  expect(await decide("--accept", "--reason", reason)).toBe(0);
+  // An accept means "worth fixing" here: the finding is still listed.
+  const accepted = await checkCommand({
+    project,
+    flow: "studio-lab",
+    from,
+    all: true,
+  });
+  expect(sniffing(accepted)).toHaveLength(1);
+  // Without a reason the standing suppression is refused.
+  expect(await decide("--reject", "--scope", "rule")).toBe(1);
+  expect(await decide("--reject", "--scope", "rule", "--reason", reason)).toBe(
+    0,
+  );
+  const rejected = await checkCommand({
+    project,
+    flow: "studio-lab",
+    from,
+    all: true,
+  });
+  expect(sniffing(rejected)).toEqual([]);
+  expect(rejected.findings).toHaveLength(others);
+}, 120_000);
+
 test("a finding rejected between two checks is counted as rejected, not fixed", async () => {
   const { project, commit } = await studioProject();
   const first = "2026-10-22T12-00-00-000Z";
@@ -1180,7 +1265,7 @@ test("a finding rejected between two checks is counted as rejected, not fixed", 
         "--scope",
         "rule",
         "--reason",
-        "intended",
+        "intended by the design",
         "--project",
         project,
       ],
@@ -1234,6 +1319,8 @@ test("stored digest deduplicates a decision across coordinates and follows later
         "--reject",
         "--scope",
         "rule",
+        "--reason",
+        "intended by the design",
         "--actor",
         "human",
         "--project",

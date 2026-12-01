@@ -21,7 +21,7 @@ idiom --version
 For a project dependency, pin an exact version and commit the package manifest and lockfile:
 
 ```sh
-npm install --save-dev --save-exact @mattskilly/idiom@0.25.1
+npm install --save-dev --save-exact @mattskilly/idiom@0.26.0
 npx --no-install idiom --version
 ```
 
@@ -66,7 +66,7 @@ Dry run reports deterministic outcomes and marks overlaps as needing resolution;
 
 ## Pristine records and conflicts
 
-`idiom init` records exact upstream bytes at `.agents/skills/.idiom-pristine/idiom/SKILL.md` and `.agents/skills/.idiom-pristine/idiom/init.md`, plus `.agents/skills/.idiom-pristine/idiom-verify/SKILL.md` when the verifier is installed. `.agents/skills/.idiom-pristine/manifest.json` records schema, version and SHA-256 digest for each file. These are tracked project files; commit them alongside `.agents/skills/idiom/` and any installed verifier. Keep the discovery links under `.claude/skills/` in the same commit. Running `idiom init` again on an existing skill that differs never offers to replace it: init merges it with the same rules as `idiom upgrade`, without a model, and leaves an overlap untouched for `idiom upgrade` to resolve.
+`idiom init` records exact upstream bytes for every Idiom skill file under `.agents/skills/.idiom-pristine/idiom/` (`SKILL.md`, `init.md`, `floor.md` and each task manual under `references/`), plus `.agents/skills/.idiom-pristine/idiom-verify/SKILL.md` when the verifier is installed. `.agents/skills/.idiom-pristine/manifest.json` records schema, version and SHA-256 digest for each file. These are tracked project files; commit them alongside `.agents/skills/idiom/` and any installed verifier. Keep the discovery links under `.claude/skills/` in the same commit. Running `idiom init` again on an existing skill that differs never offers to replace it: init merges it with the same rules as `idiom upgrade`, without a model, and leaves an overlap untouched for `idiom upgrade` to resolve.
 
 For a project predating pristine records, exact known released templates can be adopted offline. Unknown customized copies conflict because their original upstream bytes cannot be proved. The report gives the expected pristine path and the installed incoming template path; an unavailable base is not fabricated.
 

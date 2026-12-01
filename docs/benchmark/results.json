@@ -1,0 +1,314 @@
+{
+  "version": 1,
+  "tasks": {
+    "pricing-page": {
+      "title": "Pricing page",
+      "without": {
+        "blindId": "2b4620a4",
+        "status": "scored",
+        "wallMs": 145519,
+        "turns": 20,
+        "costUsd": 0.7435020000000001,
+        "integrity": {
+          "ok": true,
+          "problems": []
+        },
+        "turnEnd": {
+          "lines": [],
+          "blocks": 0,
+          "origins": []
+        },
+        "diffStat": "8 files changed, 980 insertions(+), 7 deletions(-)",
+        "score": {
+          "findings": 18,
+          "problems": 9,
+          "majorPlus": 5,
+          "byRule": {
+            "idiom:broken-link": {
+              "problems": 5,
+              "findings": 10
+            },
+            "idiom:label-off-centre": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:repeated-row-ornament": {
+              "problems": 3,
+              "findings": 6
+            }
+          },
+          "bySeverity": {
+            "blocker": 0,
+            "major": 5,
+            "minor": 1,
+            "info": 3
+          },
+          "detected": 18
+        }
+      },
+      "with": {
+        "blindId": "85c7fac5",
+        "status": "scored",
+        "wallMs": 219809,
+        "turns": 22,
+        "costUsd": 0.7850687999999999,
+        "integrity": {
+          "ok": true,
+          "problems": []
+        },
+        "turnEnd": {
+          "lines": [
+            "idiom: PASS 1 state"
+          ],
+          "blocks": 0,
+          "origins": [
+            "http://localhost:58085"
+          ]
+        },
+        "diffStat": "8 files changed, 932 insertions(+), 6 deletions(-)",
+        "score": {
+          "findings": 14,
+          "problems": 7,
+          "majorPlus": 0,
+          "byRule": {
+            "idiom:minimum-target-size": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:label-off-centre": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:orphan-word": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:native-scrollbar": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:repeated-row-ornament": {
+              "problems": 3,
+              "findings": 6
+            }
+          },
+          "bySeverity": {
+            "blocker": 0,
+            "major": 0,
+            "minor": 4,
+            "info": 3
+          },
+          "detected": 14
+        }
+      }
+    },
+    "settings-form": {
+      "title": "Account settings",
+      "with": {
+        "blindId": "28b4cad2",
+        "status": "scored",
+        "wallMs": 311228,
+        "turns": 28,
+        "costUsd": 1.3713430000000002,
+        "integrity": {
+          "ok": true,
+          "problems": []
+        },
+        "turnEnd": {
+          "lines": [
+            "idiom: FAIL 1 of 1 state"
+          ],
+          "blocks": 1,
+          "origins": [
+            "http://localhost:58088"
+          ]
+        },
+        "diffStat": "10 files changed, 2261 insertions(+), 6 deletions(-)",
+        "score": {
+          "findings": 34,
+          "problems": 17,
+          "majorPlus": 0,
+          "byRule": {
+            "idiom:minimum-target-size": {
+              "problems": 17,
+              "findings": 34
+            }
+          },
+          "bySeverity": {
+            "blocker": 0,
+            "major": 0,
+            "minor": 17,
+            "info": 0
+          },
+          "detected": 34
+        }
+      },
+      "without": {
+        "blindId": "39ef550f",
+        "status": "scored",
+        "wallMs": 355983,
+        "turns": 33,
+        "costUsd": 1.4206573999999998,
+        "integrity": {
+          "ok": true,
+          "problems": []
+        },
+        "turnEnd": {
+          "lines": [],
+          "blocks": 0,
+          "origins": []
+        },
+        "diffStat": "10 files changed, 2006 insertions(+), 6 deletions(-)",
+        "score": {
+          "findings": 40,
+          "problems": 21,
+          "majorPlus": 1,
+          "byRule": {
+            "axe:color-contrast": {
+              "problems": 1,
+              "findings": 1
+            },
+            "idiom:minimum-target-size": {
+              "problems": 17,
+              "findings": 34
+            },
+            "idiom:line-too-long": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:invented-content": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:scale-outlier": {
+              "problems": 1,
+              "findings": 1
+            }
+          },
+          "bySeverity": {
+            "blocker": 0,
+            "major": 1,
+            "minor": 20,
+            "info": 0
+          },
+          "detected": 40
+        }
+      }
+    },
+    "empty-dashboard": {
+      "title": "First-run dashboard",
+      "without": {
+        "blindId": "2a7152ca",
+        "status": "scored",
+        "wallMs": 155493,
+        "turns": 21,
+        "costUsd": 0.7836660000000003,
+        "integrity": {
+          "ok": true,
+          "problems": []
+        },
+        "turnEnd": {
+          "lines": [],
+          "blocks": 0,
+          "origins": []
+        },
+        "diffStat": "9 files changed, 1156 insertions(+), 6 deletions(-)",
+        "score": {
+          "findings": 36,
+          "problems": 18,
+          "majorPlus": 7,
+          "byRule": {
+            "idiom:broken-link": {
+              "problems": 7,
+              "findings": 14
+            },
+            "idiom:minimum-target-size": {
+              "problems": 8,
+              "findings": 16
+            },
+            "idiom:numeric-align": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:orphan-word": {
+              "problems": 1,
+              "findings": 2
+            },
+            "idiom:negative-spacing": {
+              "problems": 1,
+              "findings": 2
+            }
+          },
+          "bySeverity": {
+            "blocker": 0,
+            "major": 7,
+            "minor": 11,
+            "info": 0
+          },
+          "detected": 36
+        }
+      },
+      "with": {
+        "blindId": "65055ae8",
+        "status": "scored",
+        "wallMs": 264886,
+        "turns": 29,
+        "costUsd": 1.0012304,
+        "integrity": {
+          "ok": true,
+          "problems": []
+        },
+        "turnEnd": {
+          "lines": [
+            "idiom: PASS 1 state"
+          ],
+          "blocks": 0,
+          "origins": [
+            "http://localhost:61474"
+          ]
+        },
+        "diffStat": "10 files changed, 1241 insertions(+), 7 deletions(-)",
+        "score": {
+          "findings": 2,
+          "problems": 1,
+          "majorPlus": 0,
+          "byRule": {
+            "idiom:spacing-rhythm-outlier": {
+              "problems": 1,
+              "findings": 2
+            }
+          },
+          "bySeverity": {
+            "blocker": 0,
+            "major": 0,
+            "minor": 1,
+            "info": 0
+          },
+          "detected": 2
+        }
+      }
+    }
+  },
+  "runId": "2026-12-01T01-26-05-190Z",
+  "salt": "b5b29719f67e35b29831dbe287ced5f0",
+  "fingerprint": "05cd272d7fa69195",
+  "startedAt": "2026-12-01T01:26:05.387Z",
+  "config": {
+    "agent": "claude",
+    "model": "claude-opus-5-5",
+    "claudeCodeVersion": "2.1.319",
+    "idiom": {
+      "mode": "local",
+      "version": "0.25.1",
+      "commit": "45a25bac935a",
+      "mcp": "build/cli.js"
+    },
+    "scorer": "idiom_quick MCP tool (build/cli.js mcp; desktop and mobile, light and dark, probe on; every deterministic finding, no top-five cap)",
+    "scorerIdentity": "d789d915b213c828",
+    "pluginIdentity": "8bda664094b8e655",
+    "concurrency": 2,
+    "sessionMinutes": 10,
+    "warnings": []
+  },
+  "finishedAt": "2026-12-01T01:35:55.495Z"
+}

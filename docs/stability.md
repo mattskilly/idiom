@@ -44,6 +44,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 
 | Command | Status | Notes |
 | --- | --- | --- |
+| `start` | experimental | new; the interview, document rendering and intent records may change |
 | `init` | stable | — |
 | `upgrade` | stable | — |
 | `mcp` | stable | — |
@@ -59,10 +60,13 @@ A command's status covers its flags and positional arguments. It is not a promis
 | `baseline rebase` | experimental | new: its output and reasons may still change after the first history moves it repairs |
 | `review` | stable | — |
 | `report` | stable | — |
+| `receipt` | stable | — |
 | `decide` | stable | — |
+| `rate` | experimental | new; the prompt and the ratings record may still change |
 | `verify` | stable | — |
 | `context` | stable | — |
 | `fix` | stable | — |
+| `steer` | experimental | new: the verbs, the plan and the verify checks may still change |
 | `sweep` | experimental | model sweep output and its crops are still being tuned |
 | `coverage` | experimental | route and state discovery is still changing |
 | `digest` | experimental | the summary shape is still changing |
@@ -91,6 +95,9 @@ A command's status covers its flags and positional arguments. It is not a promis
 | `instruction` | experimental | instruction handling is still changing |
 | `tickets` | experimental | ticket filing depends on the build tool's tracker, which is still changing |
 | `system` | experimental | the evidence-derived design system view is still a preview |
+| `turn-end` | experimental | new; what the Claude Code plugin's Stop hook runs, and its result shape is still changing |
+| `hook` | stable | — |
+| `hook post-tool-use` | stable | — |
 | `design` | stable | — |
 | `design add` | stable | — |
 | `reference` | stable | — |
@@ -122,12 +129,14 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 
 | Payload | Command | Status |
 | --- | --- | --- |
+| `start --json` | `start` | experimental |
 | `check` | `check` | stable-additive |
 | `run-failure` | `check` | stable-additive |
 | `init --validate` | `init` | stable-additive |
 | `doctor` | `doctor` | stable-additive |
 | `check --gate` | `check` | stable-additive |
 | `check --changed` | `check` | stable-additive |
+| `quick` | `quick` | stable-additive |
 | `upgrade` | `upgrade` | experimental |
 | `baseline record` | `baseline record` | experimental |
 | `baseline accept` | `baseline accept` | experimental |
@@ -138,8 +147,11 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `coverage` | `coverage` | experimental |
 | `coverage --states` | `coverage` | experimental |
 | `report` | `report` | experimental |
+| `receipt` | `receipt` | stable-additive |
 | `digest` | `digest` | experimental |
+| `steer --json` | `steer` | experimental |
 | `scorecard --json` | `scorecard` | experimental |
+| `turn-end --json` | `turn-end` | experimental |
 | `escalations --json` | `escalations` | experimental |
 | `nightly` | `nightly` | experimental |
 | `watch --json` | `watch` | experimental |
@@ -151,6 +163,8 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `learn harvest` | `learn` | experimental |
 | `learn import` | `learn` | experimental |
 | `learn replay` | `learn` | experimental |
+| `learn corrections` | `learn` | experimental |
+| `learn correction answer` | `learn` | experimental |
 | `compare` | `compare` | experimental |
 | `brief research` | `brief` | experimental |
 | `brief triage` | `brief triage` | experimental |
@@ -164,10 +178,15 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `brief attach` | `brief attach` | experimental |
 | `brief list` | `brief list` | experimental |
 | `brief show` | `brief show` | experimental |
+| `next` | `idiom` | experimental |
 
 The stable fields:
 
-- **`check`**, a full run's summary: `flow`, `runDirectory`, `reportPath`, `blocking`, and `findings[]` with `id`, `severity`, `category`, `rule` (when the finding came from a rule), `where`, `problem` and `fix[]`.
+- **`receipt`**: `kind`, `outcome`, `createdAt`, `markdownPath` and `htmlPath`, alongside `interfaceVersion`.
+
+- **`designVerdict`**, on `check`, `check --changed`, the skipped and ran forms of `check --gate`, and `quick`: the versioned design verdict, with `version`, `status` (`pass`, `fail`, `unjudged` or `not-covered`), `reason` (always for `unjudged` and `not-covered`), `failOn`, `blocking`, `findings[]` (`id`, `rule`, `severity`, `blocking`, `where`, `measurement`, `fixedWhen[]`, `evidence[]`, and `flow` and `element` when present) and, when present, `unjudgedFlows[]` and `notCoveredFiles[]`. Its own semver rules are in [Schemas](schemas.md#design-verdict).
+- **`check`**, a full run's summary: `flow`, `runDirectory`, `reportPath`, `blocking`, and `findings[]` with `id`, `severity`, `category`, `rule` (when the finding came from a rule), `where`, `problem` and `fix[]`; and `designVerdict`.
+- **`quick`**: `runDirectory`, `reportPath`, `htmlReportPath`, `findingsPath`, `findingCount` and `designVerdict`, plus `designSource` (`file`, `tokens`, `components`) when a `DESIGN.md` supplied tokens. Experimental: `counts`, `interaction`, `captureFailures` and `designSource.kinds`.
 - **`run-failure`**, printed instead by `check` and `baseline record|accept` when the run could not happen: `flow` (when one was named) and `failure` with `stage` (`preflight`, `server` or `capture`), `cause`, `hint`, `message` and, when relevant, `paths`.
 - **`init --validate`**: `ready`, `validate.ok`, and `doctor`, which is the `doctor` payload without `interfaceVersion`, or `null`.
 - **`doctor`**: `flow` (when there is one), `ok`, `steps[]` with `id`, `status`, `ms` and optional `detail` and `hint`, `leftovers[]` with `pid`, `port`, `command` and `outcome` (`stopped` or `failed`) when doctor found application servers an earlier, killed run left behind, and `failure` (the `run-failure` object) when the boot failed.
@@ -175,13 +194,14 @@ The stable fields:
 - **`check --changed`**, the flows a change selected and their summaries:
   - `selection`, the changed-path selection: `git` with `repository`, `head`, `requestedBase` (a string, or `null` for the default base), `resolvedBase`, `baseReason` and, when Idiom fell back to another base, `fallbackReason`; `files[]` with `path`, `kind` (`route`, `import`, `global` or `unresolved`), `reason`, `routes[]` and `states[]` (`{ flow, state }`); `candidates[]`, `selected[]` and `skipped[]` (each `{ flow, state }`); and `fallbackFiles[]`.
   - `checkedStates`, the number of states checked.
+  - `designVerdict`, for every flow the change reached.
   - `checks[]`, one per affected flow: either `{ flow, status: "not-checked", reason }` or `{ flow, status: "checked", summary }`, where `summary` is the `check` payload above without `interfaceVersion`.
   - When any checked flow deferred, `verdict: "deferred"` and `timedOutTuples[]` with `flow`, `state`, `viewport` and `colorScheme`.
   - Experimental: each file's `importChains` and `uncertainties`, and `selection.graph`. They explain the import-graph analysis, which is still changing (graph completeness arrived with the build gate).
 - **`check --gate`** has three forms. Pass or fail is the exit code (see [Exit codes](#exit-codes)); the payload says which form ran and what is pending.
-  - **Skipped**, when no changed path reaches a rendered page: `gate` with `skipped: true`, `reason`, `base`, `line`, `files[]` (each with `path`) and `allFlows[]`.
+  - **Skipped**, when no changed path reaches a rendered page: `gate` with `skipped: true`, `reason`, `base`, `line`, `files[]` (each with `path`) and `allFlows[]`, and `designVerdict`.
   - **Plan only** (`--plan-only`): `gate` with `planOnly: true`, `line` and `plan`. The contents of `plan` are experimental: its estimates, trimming and comparisons are planner detail that is still changing.
-  - **Ran**: `gate` with `estimateMs`, `budgetMs`, `skippedWork[]` (`kind`, `flow`, `reason`, `estimatedMs`, and `state`, `viewport` or `scheme` when the skipped work had one) and `server` with `mode` (`reused`, `production-reuse` or `fresh`) and `reason`. At the top level: `decisionNeeded[]` (the pending questions, exactly as `decide --pending` prints them) and `decisionQuestion` (empty when there are none), both always present; then `verdict` and `timedOutTuples` when deferred, and `selection`, `checkedStates` and `checks[]` exactly as in `check --changed`.
+  - **Ran**: `gate` with `estimateMs`, `budgetMs`, `skippedWork[]` (`kind`, `flow`, `reason`, `estimatedMs`, and `state`, `viewport` or `scheme` when the skipped work had one) and `server` with `mode` (`reused`, `production-reuse` or `fresh`) and `reason`. At the top level: `decisionNeeded[]` (the pending questions, exactly as `decide --pending` prints them) and `decisionQuestion` (empty when there are none), both always present; then `verdict` and `timedOutTuples` when deferred, and `selection`, `checkedStates`, `checks[]` and `designVerdict` exactly as in `check --changed`.
   - Experimental in the ran form: `gate.plan` (as above), `gate.comparisons` (added in 0.22.0; its modes are still being tuned) and `gate.timing` (the timing breakdown, still changing).
   - With `--handoff <dir>`, the skipped and ran forms add `handoff` with `dir`, `round`, `next` (`pass`, `repair`, `stop` or `skip`), `targets` (how many findings this round hands off) and `summaryPath`.
 
@@ -211,11 +231,12 @@ The stable output fields:
   - One flow: `flow`, `runId`, `topIssues[]` (issues), `newFindings[]` (finding details), `verificationReferences[]` (`{ id, runId }`), `counts` with `new`, `fixed`, `preExisting`, `findings`, `issues` and `blocking`, and `reports`, always; `issues[]` and `findings[]` (finding details) only with `all: true`; `verdict: "deferred"` and `timedOutTuples[]` (`state`, `viewport`, `colorScheme`) when deferred.
   - With `changed`: `selection` (as in `check --changed`), `checkedStates`, and `checks[]`, each either `{ flow, status: "not-checked", reason }` or `{ flow, status: "checked" }` plus the one-flow fields above; and `verdict: "deferred"` and `timedOutTuples[]` (each with `flow`) when any flow deferred.
   - Experimental: `groups`, `baseline`, `baselineRecorded`, `baselineNotRecorded`, `preExistingFindings`, `fixed`, `acknowledgedFindings`, `acknowledgementLapses`, `coverage`, `checkCoverage`, `captureFailures`, `designSystemQuestions`, `update` and the rest of `counts`. Baseline comparison and coverage detail are still changing (the gate's base comparison arrived in 0.22.0).
+- **`idiom_verdict`**: the `designVerdict` object itself at the top level (see [JSON output](#json-output)), plus `update` when a newer Idiom is available.
 - **`idiom_issue`**: every finding-detail field at the top level, where `id` may be a group or issue id, plus `members[]` (finding details). Experimental: `group` and `siblingGroups` (group internals), and the finding detail's experimental fields.
 - **`idiom_verify`**: `outcome` (`fixed`, `failed` or `no-findings`), `passed`, `success` (passed with no introduced findings), `regressionFree` (`true` or `false`, or `null` when introduced findings could not be evaluated), `findingCount`, `causes[]`, `sourceRun`, `reportPath`, `htmlReportPath` and `outputDirectory`.
   - `verdicts[]`, the per-finding outcomes, when evaluation ran: `status` (`fixed`, `reproduced` or `unverifiable`), `reason`, `finding` with `id`, `category`, `rule` (when present) and `severity`, and `acceptance` with `status` (`passed`, `failed` or `not-recheckable`) and `reason`.
   - `newFindings[]`, the deterministic findings the fix introduced anywhere in the flow, when evaluation ran: `key`, `coordinate` (`state`, `viewport`, and `colorScheme` and `combination` when present), `category`, `rule` and `severity`.
-  - Experimental: `newBlockers`, `coverage`, `designAssets`, `verdicts[].locus` and `verdicts[].acceptance.contract`.
+  - Experimental: `newBlockers`, `coverage`, `designAssets`, `steer`, `verdicts[].locus` and `verdicts[].acceptance.contract`.
 
 | Tool | Status | Output | Why the output is experimental |
 | --- | --- | --- | --- |
@@ -229,6 +250,7 @@ The stable output fields:
 | `idiom_decide` | stable | experimental | It mirrors `decide` and `ruling` results whose JSON is experimental (only `decide --pending` is stable, and this tool does not return it) |
 | `idiom_init` | stable | experimental | `init` has no stable `--json` payload besides `init --validate`; its wiring and system learning are still evolving |
 | `idiom_doctor` | stable | stable-additive | — |
+| `idiom_verdict` | stable | stable-additive | — |
 | `idiom_baseline` | stable | experimental | It mirrors `baseline record` and `baseline advance --json`, which are experimental |
 | `idiom_design_add` | experimental | experimental | The tool itself is experimental |
 | `idiom_choose` | experimental | experimental | The tool itself is experimental |
@@ -244,6 +266,8 @@ The stable output fields:
 | `idiom_brief_attach` | experimental | experimental | The tool itself is experimental |
 | `idiom_setup_prompt` | experimental | experimental | The tool itself is experimental |
 | `idiom_ready` | experimental | experimental | The tool itself is experimental; its output is the stable-additive `init --validate` payload plus `problem`, and is promoted with the tool |
+| `idiom_next` | experimental | experimental | The tool itself is experimental |
+| `idiom_steer` | experimental | experimental | The tool itself is experimental |
 
 ## Files
 
@@ -254,6 +278,7 @@ Field-by-field definitions are in [record schemas](schemas.md).
 | `.idiom/project.json` | input | stable-additive |
 | `.idiom/flows/<id>.json` (flow manifests) | input | stable-additive |
 | `.idiom/decisions.jsonl` (one decision per line) | input | stable-additive |
+| `.idiom/ratings.jsonl` (one person rating per finding, from `idiom rate`) | input | experimental |
 | `.idiom/baselines/<flow>.json` (or the configured `baselines.directory`) | input | stable-additive |
 | `.idiom/rules.json` (rule overrides) | input | stable-additive |
 | `.idiom/finding-names.json` (the finding-name registry) | input | stable-additive |
@@ -263,7 +288,7 @@ Field-by-field definitions are in [record schemas](schemas.md).
 | Rulings that `idiom ruling` writes to `DESIGN.md` | output | experimental |
 | Every other capture artifact in a run directory (`dom.html`, `axe.json`, `observations.json`, timelines, crops, …) and the layout of `.idiom/reports/` beyond the three names | output | experimental |
 
-Commit `.idiom/project.json`, the flow manifests, `decisions.jsonl`, baselines, rule overrides and the finding-name registry. A newer Idiom with the same interface version keeps reading what an older one wrote.
+Commit `.idiom/project.json`, the flow manifests, `decisions.jsonl`, `ratings.jsonl`, baselines, rule overrides and the finding-name registry. A newer Idiom with the same interface version keeps reading what an older one wrote.
 
 ### Decision actor attribution
 
@@ -321,7 +346,7 @@ How upgrade treats each file:
 
 `idiom upgrade --dry-run` lists the migrations it would make without writing anything, and `upgrade --json` reports every file under `projectFiles` ([upgrade](commands.md#upgrade)).
 
-These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
+These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), `.idiom/ratings.jsonl` (each record carries its own `version`), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
 
 ## Ids
 

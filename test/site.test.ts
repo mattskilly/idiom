@@ -412,12 +412,12 @@ describe("landing-page copy follows the shipped command surface", () => {
           "codex plugin marketplace add mattskilly/idiom",
           "codex plugin add idiom@idiom",
           `codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v${packageJson.version}/mattskilly-idiom-${packageJson.version}.tgz idiom mcp`,
-          `npx playwright@${packageJson.dependencies.playwright} install chromium`,
+          "npx @mattskilly/idiom quick http://localhost:3000",
           "npm install -g @mattskilly/idiom",
           "idiom quick http://localhost:3000",
           "npx skills add mattskilly/idiom --skill idiom",
         ];
-        const hero = [commands[0], commands[1], commands[5]] as string[];
+        const hero = [commands[0], commands[1]] as string[];
         for (const [section, expected] of [
           [".hero", hero],
           ["#install", commands],
@@ -450,7 +450,7 @@ describe("landing-page copy follows the shipped command surface", () => {
   test("the version pin forces a re-audit, and marketplace and CLI installs stay current", () => {
     // Bump this literal deliberately at every release; the page must be
     // re-read against the shipped CLI each time.
-    expect(packageJson.version).toBe("0.25.1");
+    expect(packageJson.version).toBe("0.26.0");
     expect(source).toContain("npm install -g @mattskilly/idiom");
     // The CLI installs from npm; the Codex MCP launcher pins the GitHub
     // release tarball, which must name the current version.

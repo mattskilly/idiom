@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { IdiomError } from "../errors.js";
+import { stressProfileSchema } from "../schemas/project.js";
 import { devServerKinds } from "./dev-server.js";
 import { pressureReasons } from "./host-pressure.js";
 import { captureTupleKey } from "./resolve.js";
@@ -147,9 +148,30 @@ export const runRecordSchema = z
           height: z.number().positive(),
           touch: z.boolean().optional(),
           intermediate: z.literal(true).optional(),
+          /** A stress profile's viewport (`idiom check --stress`). */
+          stress: z
+            .object({
+              profile: stressProfileSchema,
+              injection: z.enum(["data", "dom", "viewport"]),
+              base: id,
+            })
+            .strict()
+            .optional(),
         })
         .strict(),
     ),
+    /** The stress profiles this run captured and the ones it skipped. */
+    stress: z
+      .object({
+        profiles: z.array(stressProfileSchema),
+        skipped: z.array(
+          z
+            .object({ profile: stressProfileSchema, reason: z.string() })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
     probe: z
       .object({
         policy: z.enum(["once-per-state", "everywhere", "unsupported"]),

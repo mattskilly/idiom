@@ -1,4 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { extractCss } from "./css.js";
+import { readDesignMd } from "./design-md.js";
 import { discoverSources } from "./discover.js";
 import { extractDtcg } from "./dtcg.js";
 import { tokenIdentity } from "./schema.js";
@@ -25,6 +28,14 @@ export async function extractSources(root: string): Promise<Extraction> {
         result.tokens.push(...extractTailwind(root, source.path));
       if (source.kind === "dtcg")
         result.tokens.push(...(await extractDtcg(root, source.path)));
+      if (source.kind === "design-md") {
+        const read = readDesignMd(
+          await readFile(join(root, source.path), "utf8"),
+          source.path,
+        );
+        result.tokens.push(...read.tokens);
+        result.diagnostics.push(...read.diagnostics);
+      }
     } catch (error) {
       throw new Error(
         `${source.path}: ${error instanceof Error ? error.message : String(error)}`,

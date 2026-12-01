@@ -1269,6 +1269,37 @@ describe("sweep inputs", () => {
     expect(prompt).not.toContain("spec-mismatch");
   });
 
+  test("the prompt states each surface kind with its states, and is unchanged without it", async () => {
+    const plain = await input(2);
+    const prompt = critiquePrompt(plain, plain.screenshots);
+    expect(prompt).not.toContain("## Surface kind");
+    expect(
+      critiquePrompt({ ...plain, surfaceKinds: [] }, plain.screenshots),
+    ).toBe(prompt);
+    const kinded = critiquePrompt(
+      {
+        ...plain,
+        surfaceKinds: [
+          { state: "home", kind: "persuade" },
+          { state: "editor", kind: "operate" },
+          { state: "settings", kind: "operate" },
+        ],
+      },
+      plain.screenshots,
+    );
+    expect(kinded).toContain("## Surface kind\n- persuade: ");
+    expect(kinded).toContain("States: home.");
+    expect(kinded).toContain("- operate: ");
+    expect(kinded).toContain("States: editor, settings.");
+    expect(kinded).not.toContain("- read: ");
+    expect(kinded).toContain(
+      "Weigh each finding by what that kind of surface is for.",
+    );
+    expect(kinded.indexOf("## Surface kind")).toBeGreaterThan(
+      kinded.indexOf("## Declared surface"),
+    );
+  });
+
   test("the prompt lists crops, geometry and the spec when present", async () => {
     const sweep = {
       ...(await withCrops(1)),

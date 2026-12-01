@@ -1,6 +1,6 @@
 {
   "name": "@mattskilly/idiom",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "description": "Design acceptance for AI-built software.",
   "type": "module",
   "license": "Apache-2.0",
@@ -51,6 +51,7 @@
     "measure:first-run": "node scripts/first-run.mjs",
     "check:pipelines": "node scripts/check-pipelines.mjs",
     "generate:skill": "node scripts/generate-skill.mjs",
+    "bench": "node bench/run.mjs",
     "check:plugins": "node scripts/check-plugins.mjs"
   },
   "dependencies": {
@@ -71,7 +72,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
-    "@defrex/autobuild": "1.0.1",
+    "@defrex/autobuild": "1.11.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "^26.2.0",
     "@types/pngjs": "^6.0.5",

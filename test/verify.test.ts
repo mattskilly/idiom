@@ -18,6 +18,8 @@ import type {
 } from "../src/checks/types.js";
 import { run } from "../src/cli.js";
 import { initProject } from "../src/commands/init.js";
+import { receiptCommand } from "../src/commands/receipt.js";
+import { latestReceiptRecord } from "../src/receipt/record.js";
 import { buildVerificationCoverage } from "../src/report/coverage.js";
 import { buildDeterministicDrafts } from "../src/review/findings.js";
 import { type Finding, findingSchema } from "../src/schemas/finding.js";
@@ -2664,6 +2666,22 @@ test("finding verification owns two independent capture lifecycles and publishes
   expect(result.verdicts).toEqual([
     expect.objectContaining({ finding: embedded, status: "fixed" }),
   ]);
+  const receiptRecord = await latestReceiptRecord(
+    join(projectDirectory, ".idiom", "reports"),
+  );
+  expect(receiptRecord?.record).toMatchObject({
+    kind: "verify",
+    outcome: "passed",
+    fixed: [expect.objectContaining({ id: embedded.id })],
+  });
+  const receiptPaths = await receiptCommand({ project: projectDirectory });
+  const receiptMarkdown = await readFile(receiptPaths.markdownPath, "utf8");
+  expect(receiptMarkdown.split("\n").length).toBeLessThan(60);
+  expect(receiptMarkdown).toContain("confirmed");
+  expect(receiptMarkdown).toContain("desktop");
+  const receiptHtml = await readFile(receiptPaths.htmlPath, "utf8");
+  expect(receiptHtml.match(/src="data:image\/png;base64,/g)).toHaveLength(2);
+  expect(receiptHtml).not.toMatch(/<(script|link|iframe|object|embed)\b/);
   expect(result.htmlReportPath).toBe(join(output, "report.html"));
   const htmlReport = await readFile(result.htmlReportPath, "utf8");
   expect(htmlReport).toContain("data:image/png;base64,");
@@ -2910,7 +2928,7 @@ test("the verify source graph has no critique adapter or provider SDK dependency
   expect(visited.size).toBeGreaterThan(10);
 });
 
-test("no-finding verification publishes not-applicable output without capture or APIs", async () => {
+test("no-finding verification without a before capture publishes unjudged output without capture or APIs", async () => {
   const project = await mkdtemp(join(tmpdir(), "idiom-no-findings-"));
   directories.push(project);
   await initProject({ project, yes: true });
@@ -2944,22 +2962,23 @@ test("no-finding verification publishes not-applicable output without capture or
     dependencies: { capture: { browserLauncher } },
   });
   expect(result).toMatchObject({
-    outcome: "no-findings",
-    passed: true,
+    outcome: "failed",
+    verdict: "unjudged",
+    passed: false,
     verdicts: [],
   });
   expect(browserLauncher).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
   const markdown = await readFile(join(output, "before-after.md"), "utf8");
   const html = await readFile(join(output, "report.html"), "utf8");
-  expect(markdown).toContain("not applicable — no embedded findings");
+  expect(markdown).toContain("unjudged");
   for (const output of [markdown, html]) {
-    expect(output).toContain("No finding verification coverage");
-    expect(output).toContain("0 of 1 declared");
-    expect(output).toContain("0 of 0 selected");
-    expect(output).toContain("no commit identity was captured");
+    expect(output).toContain("Full declared grid selected");
+    expect(output).toContain("1 of 1 declared");
+    expect(output).toContain("0 of 2 selected");
+    expect(output).toContain("not captured");
   }
-  expect(html).toContain("No embedded findings");
+  expect(html).toContain("unjudged");
   expect(html).toContain("Print or save as PDF");
   expect(
     JSON.parse(await readFile(join(output, "attachments.json"), "utf8")),
@@ -2976,7 +2995,7 @@ test("no-finding verification publishes not-applicable output without capture or
       out: output,
       dependencies: { capture: { browserLauncher } },
     }),
-  ).resolves.toMatchObject({ outcome: "no-findings" });
+  ).resolves.toMatchObject({ outcome: "failed", verdict: "unjudged" });
   await expect(
     access(join(output, "stale-from-prior-attempt.txt")),
   ).rejects.toMatchObject({ code: "ENOENT" });
@@ -3541,3 +3560,200 @@ test("the verify step reports an app that cannot start and a broken expectation 
     ),
   ]);
 }, 60_000);
+
+test("contract verification covers finding-free states and publishes unjudged evidence on A/B mismatch", async () => {
+  const f = await verifyRunFixture();
+  const flowPath = join(f.projectDirectory, ".idiom/flows/booking.json");
+  const flow = JSON.parse(await readFile(flowPath, "utf8"));
+  flow.states.push({ id: "other", description: "Other", url: "/", expect: {} });
+  await writeFile(flowPath, JSON.stringify(flow));
+  const sourcePath = join(
+    f.baselineDirectory,
+    "confirmed/desktop/observations.json",
+  );
+  const source = JSON.parse(await readFile(sourcePath, "utf8"));
+  const entry = {
+    role: "button",
+    name: "Save draft",
+    selector: "#draft",
+    position: "body/0",
+    rect: { x: 10, y: 10, width: 80, height: 30 },
+  };
+  source.interactionContract.entries = [entry];
+  await writeFile(sourcePath, JSON.stringify(source));
+  let captures = 0;
+  const launcher = browserWithText("After");
+  const result = await runVerify({
+    project: f.projectDirectory,
+    flow: "booking",
+    spec: f.spec,
+    against: f.baselineDirectory,
+    out: ".idiom/reports/contract-verified",
+    dependencies: {
+      gitTopology: async () => undefined,
+      capture: {
+        inheritedEnvironment: { PATH: process.env.PATH },
+        snapshotSource: async () => ({ commit: "def456", dirty: false }),
+        browserLauncher: async (...args) => {
+          const browser = await launcher(...args);
+          return {
+            ...browser,
+            async capture(tuple) {
+              captures++;
+              const result = await browser.capture(tuple);
+              // The second pass differs semantically for confirmed; other has no before evidence.
+              if (captures > 2 && result.observations)
+                result.observations.interactionContract = {
+                  version: 1,
+                  status: "ran",
+                  entries: [entry],
+                } as import("../src/interaction-contract/schema.js").InteractionInventory;
+              return result;
+            },
+          };
+        },
+      },
+    },
+  });
+  expect(captures).toBe(4);
+  expect(result).toMatchObject({
+    passed: false,
+    outcome: "failed",
+    verdict: "unjudged",
+    interactionContract: {
+      unjudgedStates: [
+        { flow: "booking", state: "confirmed" },
+        { flow: "booking", state: "other" },
+      ],
+    },
+  });
+  expect(result.interactionContract?.comparisons[0]?.reason).toContain(
+    "disagree",
+  );
+  expect(result.verdicts?.some((verdict) => verdict.status === "fixed")).toBe(
+    false,
+  );
+  for (const path of [result.reportPath, result.htmlReportPath])
+    expect(await readFile(path, "utf8")).toContain("Interaction contract");
+  expect(
+    (await latestReceiptRecord(join(f.projectDirectory, ".idiom/reports")))
+      ?.record,
+  ).toMatchObject({ outcome: "not-judged", fixed: [] });
+});
+
+test("a no-findings spec still verifies the explicit before contract and CLI returns exit 3 after publication", async () => {
+  const f = await verifyRunFixture();
+  const path = join(f.baselineDirectory, "confirmed/desktop/observations.json");
+  const observations = JSON.parse(await readFile(path, "utf8"));
+  observations.interactionContract.entries = [
+    {
+      role: "button",
+      name: "Save draft",
+      selector: "#draft",
+      position: "body/0",
+      rect: { x: 0, y: 0, width: 80, height: 40 },
+    },
+  ];
+  // The finding below targets the button's label, not the button itself.
+  observations.elements.push({
+    ...observations.elements[0],
+    selector: "#label",
+    ancestorSelectors: ["#draft"],
+  });
+  await writeFile(path, JSON.stringify(observations));
+  await writeFile(f.spec, "# Changed workflow\n");
+  const dependencies = {
+    gitTopology: async () => undefined,
+    capture: {
+      browserLauncher: browserWithText("After"),
+      inheritedEnvironment: { PATH: process.env.PATH },
+      snapshotSource: async () => ({ commit: "def456", dirty: false }),
+    },
+  };
+  const out: string[] = [];
+  const err: string[] = [];
+  const output = join(f.projectDirectory, ".idiom/reports/no-finding-removal");
+  const status = await run(
+    [
+      "node",
+      "idiom",
+      "verify",
+      "booking",
+      "--project",
+      f.projectDirectory,
+      "--spec",
+      f.spec,
+      "--against",
+      f.baselineDirectory,
+      "--out",
+      output,
+    ],
+    {
+      verify: dependencies,
+      stdout: (line) => out.push(line),
+      stderr: (line) => err.push(line),
+    },
+  );
+  expect(status).toBe(3);
+  expect(err.join("\n")).toContain('contract: removed button "Save draft"');
+  expect(await readFile(join(output, "before-after.md"), "utf8")).toContain(
+    "unjudged",
+  );
+  await writeFile(f.spec, "## Acceptance criteria\nRemove Save draft.\n");
+  // A state the before run never declared holds only additions.
+  const flowPath = join(f.projectDirectory, ".idiom/flows/booking.json");
+  const flowFile = JSON.parse(await readFile(flowPath, "utf8"));
+  flowFile.states.push({
+    id: "added",
+    description: "Added",
+    url: "/",
+    expect: {},
+  });
+  await writeFile(flowPath, JSON.stringify(flowFile));
+  const authorized = await runVerify({
+    project: f.projectDirectory,
+    flow: "booking",
+    spec: f.spec,
+    against: f.baselineDirectory,
+    out: output,
+    dependencies,
+  });
+  expect(authorized).toMatchObject({
+    passed: true,
+    interactionContract: { unjudgedStates: [] },
+  });
+  await writeFile(
+    f.spec,
+    `## Acceptance criteria\nRemove Save draft.\n\n\`\`\`idiom:finding\n${JSON.stringify({ ...f.embedded, verification: { kind: "deterministic-check", check: "target-size", params: { selector: "#label" } } })}\n\`\`\`\n`,
+  );
+  // Baseline identity remains the original finding; change its params on both retained sides.
+  const original = {
+    ...f.embedded,
+    verification: {
+      kind: "deterministic-check",
+      check: "target-size",
+      params: { selector: "#label" },
+    },
+  };
+  await writeFile(
+    join(f.baselineDirectory, "findings.json"),
+    JSON.stringify([original]),
+  );
+  const retired = await runVerify({
+    project: f.projectDirectory,
+    flow: "booking",
+    spec: f.spec,
+    against: f.baselineDirectory,
+    out: output,
+    dependencies,
+  });
+  expect(retired.passed).toBe(true);
+  expect(retired.verdicts?.[0]).toMatchObject({
+    status: "unverifiable",
+    removalAuthorization: { kind: "spec" },
+  });
+  expect(
+    (await latestReceiptRecord(join(f.projectDirectory, ".idiom/reports")))
+      ?.record.fixed,
+  ).toEqual([]);
+});

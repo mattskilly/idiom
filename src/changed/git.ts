@@ -63,6 +63,12 @@ export async function collectChanges(
   project: string,
   base?: string,
   git: GitRead = readGit,
+  /**
+   * Where an implicit base came from (for example Autobuild's
+   * AB_VERIFY_BASE). A lenient base that does not resolve falls back to the
+   * default-branch merge base with a reason instead of failing.
+   */
+  source?: { reason: string; lenient?: boolean },
 ): Promise<ChangeSet> {
   let repository: string;
   let head: string;
@@ -87,7 +93,8 @@ export async function collectChanges(
   };
   let resolvedBase: string | undefined;
   let fallbackReason: string | undefined;
-  let baseReason = "explicit base";
+  let baseReason = source?.reason ?? "explicit base";
+  let unresolved: string | undefined;
   if (base !== undefined) {
     resolvedBase = await optional([
       "rev-parse",
@@ -95,18 +102,24 @@ export async function collectChanges(
       "--end-of-options",
       `${base}^{commit}`,
     ]);
-    if (!resolvedBase)
+    if (!resolvedBase && !source?.lenient)
       throw new IdiomError(
         `invalid --changed base ${JSON.stringify(base)}; supply a commit or ref`,
       );
-  } else {
+    if (!resolvedBase)
+      unresolved = `${source?.reason ?? "base"} ${JSON.stringify(base)} is not a commit here`;
+  }
+  if (!resolvedBase) {
     const branch = await defaultBranch(repository, git);
     if (branch) resolvedBase = await optional(["merge-base", "HEAD", branch]);
     baseReason = branch ? `merge base with ${branch}` : "HEAD";
+    if (unresolved) fallbackReason = `${unresolved}; using the ${baseReason}`;
     if (!resolvedBase) {
-      fallbackReason = branch
-        ? `no merge base with ${branch}; using HEAD`
-        : "no local default branch found; using HEAD";
+      fallbackReason = `${unresolved ? `${unresolved}; ` : ""}${
+        branch
+          ? `no merge base with ${branch}; using HEAD`
+          : "no local default branch found; using HEAD"
+      }`;
       resolvedBase = head;
     }
   }

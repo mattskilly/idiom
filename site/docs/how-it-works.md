@@ -38,6 +38,10 @@ Capture waits for entrance animations to finish, then judges only what is painte
 
 Some defects are decided before any code exists, when a ticket quietly picks a control or placement nobody chose. `idiom brief` triages a request for design decisions, researches the open questions, and records the option the requester picks, with acceptance criteria Idiom can measure. `idiom check` then reports an element that breaks a decided brief as `brief-mismatch`. See [Design decision briefs](/docs/brief).
 
+## While the agent writes
+
+Idiom also reaches the agent before its first UI edit lands. `idiom context` gives it one short brief: your design law and recorded rulings first, then your decisions, then the Idiom design floor. The floor is a short list of what every surface needs (loading, empty, error and retry, selected and disabled states) and the craft Idiom measures, such as contrast, focus, target size and text that is never clipped. Every line names the checks that enforce it, and it applies only where your project says nothing. In Claude Code the plugin adds the brief on the first UI edit of each flow in a session, so the agent's first draft already handles what review would catch.
+
 ## Next
 
 - [Findings](/docs/findings): what a finding contains and how findings are ranked.

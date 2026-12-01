@@ -28,10 +28,11 @@ export function childEnvironment(env = process.env) {
     ),
   );
 }
-export async function execute(file, args, { cwd, env, log } = {}) {
+export async function execute(file, args, { cwd, env, log, signal } = {}) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(file, args, {
       cwd,
+      signal,
       env: childEnvironment(env),
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -79,15 +80,19 @@ export async function evidencePath(root, path) {
 }
 export const fullSha = (value) =>
   /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value ?? "");
-export function validateInputs(inputs) {
+export function validateInputs(inputs, { quick = false } = {}) {
   // An empty flow lets the gate's plan choose the flows.
   if (inputs.flow && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(inputs.flow))
     throw new Error("flow must be a flow manifest id");
-  if (!Object.hasOwn(severities, inputs.failOn) && inputs.failOn !== "never")
+  if (
+    inputs.failOn?.trim() &&
+    !Object.hasOwn(severities, inputs.failOn) &&
+    inputs.failOn !== "never"
+  )
     throw new Error("fail-on must be blocker, major, minor, or never");
   if (!/^[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(inputs.version))
     throw new Error("version must be an npm version or tag");
-  if (!inputs.setup?.trim())
+  if (!(quick && inputs.url?.trim()) && !inputs.setup?.trim())
     throw new Error("setup-command must be a non-empty shell script");
   if (isAbsolute(inputs.project) || inputs.project.includes("\\"))
     throw new Error("project must be relative to the repository");
@@ -168,6 +173,40 @@ export function flowsOf(result) {
 export function gate(result) {
   if (!Array.isArray(result.operationalErrors))
     throw new Error("invalid Action result");
+  if (result.reviewMode === "quick") {
+    if (!Object.hasOwn(severities, result.failOn) && result.failOn !== "never")
+      throw new Error("invalid fail threshold");
+    if (
+      typeof result.advisory !== "boolean" ||
+      (result.advisory && result.failOn !== "never") ||
+      !Array.isArray(result.findings)
+    )
+      throw new Error("invalid quick Action result");
+    if (
+      result.findings.some(
+        (f) =>
+          !Object.hasOwn(severities, f?.severity) ||
+          !["deterministic", "model"].includes(f.layer) ||
+          !["measured", "observed", "judged"].includes(f.basis) ||
+          typeof f.rule !== "string" ||
+          typeof f.explanation !== "string",
+      )
+    )
+      throw new Error("invalid quick finding result");
+    if (result.advisory) return { deferred: [], skipped: result.skipped };
+    if (result.operationalErrors.length)
+      throw new Error(result.operationalErrors.join("\n"));
+    const failing = result.findings.filter(
+      (f) =>
+        f.layer === "deterministic" &&
+        f.basis !== "judged" &&
+        result.failOn !== "never" &&
+        severities[f.severity] <= severities[result.failOn],
+    ).length;
+    if (failing)
+      throw new Error(`${failing} finding(s) at or above ${result.failOn}`);
+    return { deferred: [], skipped: result.skipped };
+  }
   if (result.operationalErrors.length)
     throw new Error(result.operationalErrors.join("\n"));
   if (!Object.hasOwn(severities, result.failOn) && result.failOn !== "never")

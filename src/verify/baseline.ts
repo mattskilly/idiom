@@ -126,6 +126,7 @@ async function validateBaseline(
 ): Promise<string> {
   const resolved = resolve(runDirectory);
   await assertCompleteRun(resolved);
+  if (findings.length === 0) return resolved;
   const stored = await findingsAt(resolved);
   if (stored === undefined)
     throw new IdiomError(`baseline capture has no findings.json: ${resolved}`);
@@ -142,6 +143,10 @@ export async function resolveBaseline(options: {
   against?: string | undefined;
   gitTopology?: GitTopology | undefined;
 }): Promise<{ runDirectory: string; searchedRoots: string[] }> {
+  if (options.findings.length === 0 && options.against === undefined)
+    throw new IdiomError(
+      "no embedded finding identities select a baseline; provide --against <capture>",
+    );
   const currentRoot = resolve(options.projectDirectory, ".idiom", "reports");
   if (options.against !== undefined) {
     const projectRelative = resolve(options.projectDirectory, options.against);

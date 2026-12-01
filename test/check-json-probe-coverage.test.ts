@@ -15,9 +15,11 @@ const summary = (probeCoverage?: CheckSummary["probeCoverage"]) =>
     ...(probeCoverage === undefined ? {} : { probeCoverage }),
   }) as unknown as CheckSummary;
 
+const verdictOptions = { failOn: "major", base: "/tmp" } as const;
+
 const output = (summaries: CheckSummary[]) =>
   ({
-    selection: {},
+    selection: { files: [], selected: [] },
     checkedStates: summaries.length,
     checks: summaries.map((entry, index) => ({
       flow: `flow-${index}`,
@@ -33,6 +35,7 @@ test("--changed --json sums probe reach over checked flows, absent when none pro
       summary(),
       summary({ reached: 6, candidates: 6, routesProbed: 3, routes: 3 }),
     ]),
+    verdictOptions,
   );
   expect(json.probeCoverage).toEqual({
     reached: 8,
@@ -40,6 +43,8 @@ test("--changed --json sums probe reach over checked flows, absent when none pro
     routesProbed: 4,
     routes: 5,
   });
-  expect("probeCoverage" in changedCheckJson(output([summary()]))).toBe(false);
+  expect(
+    "probeCoverage" in changedCheckJson(output([summary()]), verdictOptions),
+  ).toBe(false);
   expect(aggregateProbeCoverage([])).toBeUndefined();
 });

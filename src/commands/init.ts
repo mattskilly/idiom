@@ -21,12 +21,13 @@ import {
   type GenerateFlow,
   type Generation,
   generateSiteFlow,
+  type SurfaceKindsProposal,
 } from "../flows/generate.js";
 import { resolveProjectArgument } from "../project.js";
 import type { BriefReference } from "../schemas/project.js";
 import { projectViewportSuggestion } from "../setup/viewports.js";
 import { skillIdentity } from "../skills/merge.js";
-import { applyWrites, inspect } from "../skills/paths.js";
+import { applyWrites, type Entry, inspect } from "../skills/paths.js";
 import { seedPristine } from "../skills/pristine.js";
 import type { SkillName, UpgradeReport } from "../skills/types.js";
 import { type UpgradeDependencies, upgradeSkills } from "../skills/upgrade.js";
@@ -100,8 +101,24 @@ export type InitResult = {
     | { kind: "not-requested" | "declined" }
     | (Generation & {
         kind: "generated" | "unchanged" | "preserved" | "no-routes";
+        /** Whether the proposed surface kinds were written or declined. */
+        surfaceKindsOutcome?: "written" | "declined" | undefined;
       });
 };
+
+/** The proposal `init --flows` shows before writing surface kinds. */
+export function surfaceKindProposalText(
+  proposal: SurfaceKindsProposal,
+  path: string,
+): string {
+  return [
+    `Proposed surface kinds for ${path} (flow: ${proposal.flow}):`,
+    ...proposal.states.map(
+      (state) => `  ${state.route} → ${state.kind} (${state.reason})`,
+    ),
+    "",
+  ].join("\n");
+}
 
 const directoryNames = [
   join(".idiom", "flows"),
@@ -124,20 +141,6 @@ async function entryExists(path: string): Promise<boolean> {
   }
 }
 
-async function matchesTemplate(
-  file: string,
-  template: string,
-): Promise<boolean> {
-  try {
-    const entry = await lstat(file);
-    if (!entry.isFile() || entry.isSymbolicLink()) return false;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
-  return (await readFile(file, "utf8")) === template;
-}
-
 async function regularFile(path: string): Promise<string | undefined> {
   try {
     const entry = await lstat(path);
@@ -147,6 +150,19 @@ async function regularFile(path: string): Promise<string | undefined> {
     throw error;
   }
   return readFile(path, "utf8");
+}
+
+/** A managed support file's entry, or undefined when an ancestor such as a
+ * symlinked `references` directory makes it protected. */
+async function supportEntry(
+  directory: string,
+  name: string,
+): Promise<Entry | undefined> {
+  try {
+    return await inspect(directory, name);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Absent skills are created and exact ones recorded; an existing idiom skill
@@ -168,13 +184,12 @@ async function installSkills(
   if (!(await entryExists(canonicalDirectory))) {
     await mkdir(canonicalDirectory, { recursive: true });
     for (const name of idiomSkillFileNames) {
-      const relativePath = join(canonicalSkillPath, name);
-      await writeFile(
-        join(projectDirectory, relativePath),
-        await readIdiomSkillFile(name),
-        "utf8",
-      );
-      result.created.push(relativePath);
+      // Task references are nested; applyWrites creates their parents without
+      // following a symlinked ancestor.
+      await applyWrites(canonicalDirectory, [
+        { path: name, content: await readIdiomSkillFile(name) },
+      ]);
+      result.created.push(join(canonicalSkillPath, name));
     }
     canonicalOwned = true;
   } else {
@@ -187,10 +202,14 @@ async function installSkills(
         let differs = main !== (await readIdiomSkillFile("SKILL.md"));
         for (const name of idiomSkillFileNames) {
           if (differs || name === "SKILL.md") continue;
-          const file = join(projectDirectory, canonicalSkillPath, name);
+          const support = await supportEntry(canonicalDirectory, name);
           if (
-            (await entryExists(file)) &&
-            !(await matchesTemplate(file, await readIdiomSkillFile(name)))
+            support === undefined ||
+            (support.kind !== "absent" &&
+              !(
+                support.kind === "file" &&
+                support.content === (await readIdiomSkillFile(name))
+              ))
           )
             differs = true;
         }
@@ -210,12 +229,14 @@ async function installSkills(
       for (const name of idiomSkillFileNames) {
         if (name === "SKILL.md") continue;
         const relativePath = join(canonicalSkillPath, name);
-        const file = join(projectDirectory, relativePath);
         const template = await readIdiomSkillFile(name);
-        if (!(await entryExists(file))) {
-          await writeFile(file, template, "utf8");
+        const support = await supportEntry(canonicalDirectory, name);
+        if (support?.kind === "absent") {
+          await applyWrites(canonicalDirectory, [
+            { path: name, content: template },
+          ]);
           result.created.push(relativePath);
-        } else if (await matchesTemplate(file, template)) {
+        } else if (support?.kind === "file" && support.content === template) {
           result.unchanged.push(relativePath);
         } else {
           result.skipped.push(relativePath);
@@ -553,6 +574,7 @@ export async function initProject(options: {
     });
     let kind: "generated" | "unchanged" | "preserved" | "no-routes" =
       "no-routes";
+    let surfaceKinds: "written" | "declined" | undefined;
     if (generated.content !== undefined) {
       const relativePath = ".idiom/flows/site.json";
       for (const directory of [".idiom", ".idiom/flows"]) {
@@ -564,8 +586,38 @@ export async function initProject(options: {
       }
       const file = join(projectDirectory, relativePath);
       const snapshot = await entrySnapshot(file);
+      const current = snapshot.startsWith("file:")
+        ? await readFile(file, "utf8")
+        : undefined;
+      // The proposed surface kinds: shown, then confirmed when interactive,
+      // only for a file this run actually writes. A file that already equals
+      // either variant is left alone, unasked; a preserved file gets neither
+      // the question nor a claim that kinds were written.
+      const plain = generated.content;
+      const proposal = generated.surfaceKinds;
+      const interactive =
+        options.yes !== true &&
+        (options.confirm !== undefined || stdin.isTTY === true);
+      const chooseContent = async (): Promise<string> => {
+        if (proposal === undefined) return plain;
+        write(surfaceKindProposalText(proposal, relativePath));
+        const accepted = interactive
+          ? await confirm({
+              kind: "apply-surface-kinds",
+              path: relativePath,
+              prompt: `Write these surface kinds to ${relativePath}? [y/N] `,
+            })
+          : true;
+        if (!interactive)
+          write(
+            `Edit surfaceKind in ${relativePath} to change any of these.\n`,
+          );
+        surfaceKinds = accepted ? "written" : "declined";
+        return accepted ? proposal.content : plain;
+      };
       if (snapshot === "absent") {
-        await writeFile(file, generated.content, {
+        const content = await chooseContent();
+        await writeFile(file, content, {
           encoding: "utf8",
           flag: "wx",
         });
@@ -575,8 +627,11 @@ export async function initProject(options: {
         result.skipped.push(relativePath);
         kind = "preserved";
       } else {
-        const existing = await readFile(file, "utf8");
-        if (existing === generated.content) {
+        const existing = current ?? (await readFile(file, "utf8"));
+        if (
+          existing === plain ||
+          (proposal !== undefined && existing === proposal.content)
+        ) {
           result.unchanged.push(relativePath);
           kind = "unchanged";
         } else if (
@@ -587,11 +642,12 @@ export async function initProject(options: {
             prompt: `${relativePath} already exists and differs. Replace it? [y/N] `,
           }))
         ) {
+          const content = await chooseContent();
           if ((await entrySnapshot(file)) !== snapshot)
             throw new Error(
               `${relativePath} changed after confirmation; rerun init`,
             );
-          await atomicReplaceConfig(file, existing, generated.content);
+          await atomicReplaceConfig(file, existing, content);
           result.replaced.push(relativePath);
           kind = "generated";
         } else {
@@ -600,7 +656,13 @@ export async function initProject(options: {
         }
       }
     }
-    result.flows = { ...generated, kind };
+    result.flows = {
+      ...generated,
+      kind,
+      ...(surfaceKinds === undefined
+        ? {}
+        : { surfaceKindsOutcome: surfaceKinds }),
+    };
   } else if (options.yes !== true) result.flows = { kind: "declined" };
   await wire();
   // After wiring, so a gate wired (or a verifier migrated) in this run has its
@@ -730,6 +792,12 @@ export function initSummaryLines(result: InitResult): string[] {
       lines.push(note);
     if (outcome.content !== undefined && outcome.stateCount === 0)
       lines.push("TODO-only flow: no concrete states are ready to capture.");
+    if (outcome.surfaceKindsOutcome === "written")
+      lines.push(
+        `Surface kinds written (flow: ${outcome.surfaceKinds?.flow ?? "operate"}); edit surfaceKind to change them.`,
+      );
+    else if (outcome.surfaceKindsOutcome === "declined")
+      lines.push("Surface kinds declined; the flow uses the default kind.");
   }
   if (result.seededComparables !== undefined)
     lines.push(

@@ -56,6 +56,7 @@ export {
   type Project,
   projectSchema,
 } from "./project.js";
+export * from "./rating.js";
 export {
   type ReferenceImageMediaType,
   type ReferenceMetadata,
@@ -87,3 +88,4 @@ export {
   type UnruledDecision,
   unruledDecisionSchema,
 } from "./ruling.js";
+export * from "./surface-kind.js";

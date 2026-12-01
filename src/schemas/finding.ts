@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { acceptanceSchema, basisDetailsSchema } from "./acceptance.js";
 import { findingSeveritySchema } from "./severity.js";
+import { findingStressSchema } from "./stress.js";
 
 export const artifactPathSchema = z
   .string()
@@ -149,6 +150,7 @@ export const findingCategories = [
   "heading-structure",
   "token-drift",
   "console-error",
+  "automation-sniffing",
   "missing-state",
   "spacing-rhythm",
   "unexplained-control",
@@ -248,6 +250,7 @@ export const findingCategories = [
   "control-gap",
   "negative-spacing",
   "toolbar-layout",
+  "invented-content",
 ] as const;
 
 /** Critique focus areas a page review can request (`idiom review --page --focus`). */
@@ -288,6 +291,8 @@ export const findingSchema = z
     viewport: z.string(),
     colorScheme: z.enum(["light", "dark"]).optional(),
     combination: z.string().optional(),
+    /** The stress profile whose capture caused this finding. */
+    stress: findingStressSchema.optional(),
     layer: z.enum(["deterministic", "model"]),
     basis: z.enum(["measured", "observed", "judged"]).optional(),
     basisDetails: basisDetailsSchema.optional(),

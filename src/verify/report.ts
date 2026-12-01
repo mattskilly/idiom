@@ -5,10 +5,14 @@ import {
   acceptanceText,
   basisDescription,
 } from "../findings/presentation.js";
+import { interactionContractMarkdown } from "../interaction-contract/report.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
 import {
   type ReportCoverage,
   renderCoverageMarkdown,
 } from "../report/coverage.js";
+import { steerMarkdown } from "../steer/report.js";
+import type { SteerVerification } from "../steer/types.js";
 import type { AttachmentManifest } from "./attachments.js";
 import {
   type DesignAssetVerification,
@@ -52,6 +56,7 @@ function pairSuppressionText(evaluation: VerificationEvaluation): string[] {
 }
 
 type VerificationReportOptions = {
+  interactionContract?: InteractionContract | undefined;
   flow: string;
   baselineRunId: string;
   currentRunA: string;
@@ -63,12 +68,20 @@ type VerificationReportOptions = {
   reportCoverage?: ReportCoverage | undefined;
   /** The pinned design asset's own pass; a text section, never an attachment. */
   designAssets?: DesignAssetVerification | undefined;
+  steer?: SteerVerification | undefined;
 };
 
 export function renderVerificationReport(
   options: VerificationReportOptions,
 ): string {
-  const body = renderVerificationBody(options);
+  const rendered = renderVerificationBody(options);
+  const contract = options.interactionContract
+    ? `${rendered}\n${interactionContractMarkdown(options.interactionContract)}`
+    : rendered;
+  const body =
+    options.steer === undefined
+      ? contract
+      : `${contract.trimEnd()}\n\n${steerMarkdown(options.steer)}`;
   if (options.designAssets === undefined) return body;
   return `${body.trimEnd()}\n\n${designAssetMarkdown(options.designAssets).join("\n")}`;
 }
@@ -102,7 +115,9 @@ function renderVerificationBody(options: VerificationReportOptions): string {
     return `${[
       `# Verification: ${options.flow}`,
       "",
-      "Outcome: **failed — verification was not safely decidable**.",
+      options.interactionContract?.unjudgedStates.length
+        ? "Outcome: **unjudged — interaction contract unavailable or changed**."
+        : "Outcome: **failed — verification was not safely decidable**.",
       "",
       ...(options.reportCoverage === undefined
         ? []
@@ -138,7 +153,7 @@ function renderVerificationBody(options: VerificationReportOptions): string {
   const lines = [
     `# Verification: ${options.flow}`,
     "",
-    `Outcome: **${evaluation.passed ? "passed" : "failed"}**.`,
+    `Outcome: **${options.interactionContract?.unjudgedStates.length ? "unjudged" : evaluation.passed ? "passed" : "failed"}**.`,
     "",
     ...(options.reportCoverage === undefined
       ? []

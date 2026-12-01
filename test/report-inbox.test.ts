@@ -158,6 +158,24 @@ test("unknown keys, top-level and nested, are stripped from the written file", a
   expect(JSON.stringify(stored)).not.toContain("secret");
 });
 
+test("a version-2 report keeps its rating totals and strips extra rating keys", async () => {
+  const { calls, fetch } = github();
+  const ratings = [{ rule: "idiom:contrast", real: 3, wrong: 1, unsure: 0 }];
+  const response = await receiveReport(
+    post(
+      JSON.stringify({
+        ...report(),
+        version: 2,
+        ratings: [{ ...ratings[0], finding: "secret-finding-text" }],
+      }),
+    ),
+    deps(fetch),
+  );
+  expect(response.status).toBe(202);
+  const stored = written(calls.find((call) => call.init?.method === "PUT"));
+  expect(stored).toEqual({ ...report(), version: 2, ratings });
+});
+
 test("an invalid report is 400 with no echo and no write", async () => {
   for (const body of [
     JSON.stringify({ ...report(), project: { id: "not-a-uuid" } }),

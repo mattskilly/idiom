@@ -209,6 +209,13 @@ test("a screenshot of an uncaptured state records the miss open with a draft sta
   });
   expect(["editor", "settings"]).toContain(proposal.state.from);
   expect(webStateSchema.safeParse(proposal.state).success).toBe(true);
+  // A from-reached draft inherits its flow's kind, so it adds no override.
+  expect(proposal.surfaceKind).toEqual({
+    kind: "operate",
+    reason: "default for studio-lab",
+  });
+  expect(proposal.state.surfaceKind).toBeUndefined();
+  expect(proposal.next).toContain("check its surface kind (operate:");
 
   const [entry] = await records(project);
   expect(entry).toMatchObject({
@@ -740,3 +747,46 @@ test("a screenshot too close to call between flows is reported, unless the words
     "tablet-guide/options",
   ]);
 }, 90_000);
+
+test("a url-reached draft inherits its flow's kind, not the kind of the placeholder URL", async () => {
+  const { project } = await studioProject(directories);
+  // An app flow that starts at "/": the draft is reached from that URL, but
+  // "/" is not the new state's own route, so it must not propose persuade.
+  await writeFile(
+    join(project, ".idiom", "flows", "studio-lab.json"),
+    JSON.stringify({
+      id: "studio-lab",
+      title: "Studio",
+      intent: ["Editor chrome"],
+      setup: [],
+      viewports: ["desktop"],
+      states: [
+        { id: "start", description: "start", url: "/", expect: {} },
+        { id: "details", description: "details", from: "start", expect: {} },
+      ],
+    }),
+  );
+  const result = await learnCommand({
+    project,
+    observation: "the toolbar labels feel cramped",
+    yes: true,
+    dependencies: { gitTopology: noTopology },
+  });
+  expect(result).toMatchObject({
+    recorded: true,
+    placement: { via: "proposed" },
+  });
+  const path =
+    result.recorded && "proposal" in result ? result.proposal : undefined;
+  expect(typeof path).toBe("string");
+  const proposal = JSON.parse(
+    await readFile(join(project, path as string), "utf8"),
+  );
+  expect(proposal.state.url).toBe("/");
+  expect(proposal.surfaceKind).toEqual({
+    kind: "operate",
+    reason: "default for studio-lab",
+  });
+  expect(proposal.state.surfaceKind).toBeUndefined();
+  expect(proposal.next).toContain("check its surface kind (operate:");
+}, 60_000);

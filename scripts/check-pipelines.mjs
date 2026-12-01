@@ -261,7 +261,8 @@ try {
     originPath,
     regression,
     idiomVersion,
-    playwrightLine: install.ok ? install.install.playwrightLine : null,
+    // CI setups pre-install the browser deliberately, as the CI note says.
+    playwrightLine: install.ok ? install.install.ciBrowserLine : null,
     gateCommand: autobuildWiring.ok
       ? autobuildWiring.value.command
       : DEFAULT_GATE,
@@ -315,7 +316,7 @@ try {
     console.log(
       `\n${cursorChecklist({
         installLines: install.ok
-          ? [install.install.npmLine, install.install.playwrightLine]
+          ? [install.install.npmLine]
           : ["(install block unreadable: see docs drift)"],
         regressionBranch: regression.branch,
         repoPath: args.keep

@@ -10,7 +10,9 @@ You are a thin evidence-delivery wrapper. The selected CLI exit status is the
 only product-correctness verdict. Never inspect or interpret screenshots.
 Never repair product code or guess a human answer.
 
-Run `ab context` first. Read its manifest path (normally `.ab/context.json`).
+The context directory is `$AB_CONTEXT_DIR` when set, otherwise `.ab`.
+Run `ab context` first. Read its manifest path (normally
+`${AB_CONTEXT_DIR:-.ab}/context.json`).
 Read the repository's actual `autobuild.toml` with a TOML parser. The current
 logical step is the `verify:<name>` phase in that manifest; use that exact name
 to look up `[verify.<name>]`. Require `kind = "agent"` and `skill = "idiom-verify"`.
@@ -35,8 +37,8 @@ Do not select a branch from the presence of a command or a finding fence.
    under `.ab/idiom-decisions/`; never clear the durable answer snapshots.
 <!-- idiom:shared decision-guidance:start -->
 2. Before the normal gate, if the manifest's feedback is `guidance`, read its
-   materialized `.ab/guidance.json` with `escalation` and `answer`. Retrieve the
-   exact question snapshot revision and report referenced by that escalation
+   materialized `${AB_CONTEXT_DIR:-.ab}/guidance.json` with `escalation` and
+   `answer`. Retrieve the exact question snapshot revision and report referenced by that escalation
    with `ab artifact get`. Match build slug, escalation id, pending keys,
    fingerprints, ids and offered options. The initially deposited snapshot
    precedes assignment of an escalation id; bind it through the escalation's
@@ -105,9 +107,10 @@ Do not select a branch from the presence of a command or a finding fence.
 The remaining procedure applies only to the offline branch. Its skip and paired
 evidence contract are independent of gate decisions.
 
-1. Run `ab context`. Read `.ab/context.json` and `.ab/spec.md`; do not expect
-   the repository's `[commands]` table to be materialized in the context.
-2. If `.ab/spec.md` contains no `idiom:finding` fence, the context's exact
+1. Run `ab context`. Read `${AB_CONTEXT_DIR:-.ab}/context.json` and
+   `${AB_CONTEXT_DIR:-.ab}/spec.md`; do not expect the repository's
+   `[commands]` table to be materialized in the context.
+2. If the spec contains no `idiom:finding` fence, the context's exact
    commit range changes no `.idiom/**` path, and the context lists no `design`
    asset whose directory holds a `criteria.json` with
    `"format": "idiom-design-asset"`, finish once with
@@ -116,8 +119,12 @@ evidence contract are independent of gate decisions.
    cycle can never be delivered as this run's evidence. Clear only
    `.ab/idiom`, never `.ab/`. Read and parse the repository's actual
    `autobuild.toml` (not the context) and resolve `[commands].idiom-verify`.
-   Require the exact argument shape `idiom verify <flow> --spec .ab/spec.md --out .ab/idiom`
-   allowing ASCII whitespace only; require a single flow id containing only
+   Require one of the exact argument shapes
+   `idiom verify <flow> --spec ${AB_CONTEXT_DIR:-.ab}/spec.md --out .ab/idiom` or
+   `idiom verify <flow> --spec .ab/spec.md --out .ab/idiom`, allowing ASCII
+   whitespace only. In both cases pass `--spec <context directory>/spec.md` as
+   one literal argument, resolving only that token to the context directory;
+   use no shell, eval or other expansion; require a single flow id containing only
    letters, digits, dots, underscores or hyphens, starting with a letter or digit.
    Validate that flow against the project's detected, schema-valid manifests.
    Missing/incompatible commands or flows fail clearly; never invent a default.

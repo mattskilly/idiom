@@ -1,5 +1,5 @@
 import { access, readdir, readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { IdiomError } from "../errors.js";
 import {
@@ -82,14 +82,30 @@ async function present(path: string): Promise<boolean> {
   );
 }
 
-/** The `.ab/assets/design` directory for this project's build, if any. */
+/**
+ * The design assets directory for this project's build, if any: under
+ * `$AB_CONTEXT_DIR` (Autobuild 1.1+, workspace-relative unless absolute)
+ * first, then the legacy `.ab/assets/design`.
+ */
 async function designAssetsDirectory(
   projectDirectory: string,
+  environment: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
+  const context = environment.AB_CONTEXT_DIR?.trim();
   let directory = resolve(projectDirectory);
   while (true) {
-    const candidate = join(directory, DESIGN_ASSETS_PATH);
-    if (await present(candidate)) return candidate;
+    const candidates = [
+      ...(context
+        ? [
+            isAbsolute(context)
+              ? join(context, "assets", "design")
+              : join(directory, context, "assets", "design"),
+          ]
+        : []),
+      join(directory, DESIGN_ASSETS_PATH),
+    ];
+    for (const candidate of candidates)
+      if (await present(candidate)) return candidate;
     // `.git` is a file in a worktree; either kind ends the walk.
     if (
       (await present(join(directory, ".ab"))) ||
@@ -128,8 +144,9 @@ export function designAssetBrief(
  */
 export async function readDesignAssets(
   projectDirectory: string,
+  environment: NodeJS.ProcessEnv = process.env,
 ): Promise<DesignAssetBrief[]> {
-  const directory = await designAssetsDirectory(projectDirectory);
+  const directory = await designAssetsDirectory(projectDirectory, environment);
   if (directory === undefined) return [];
   const entries = await readdir(directory, { withFileTypes: true }).catch(
     () => [],

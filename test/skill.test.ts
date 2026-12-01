@@ -8,25 +8,44 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, normalize, relative } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
+// @ts-expect-error Release helpers run directly in Node without dependencies.
+import { idiomSkillTemplateFiles } from "../scripts/check-plugins.mjs";
 import { createProgram } from "../src/cli.js";
 import {
+  idiomSkillFileNames,
   readIdiomSkillFile,
   readIdiomSkillTemplate,
 } from "../src/templates.js";
 
+const root = join(import.meta.dirname, "..");
 const guide = await readIdiomSkillFile("init.md");
+const reference = (name: string) =>
+  readIdiomSkillFile(`references/${name}.md` as never);
+const layouts = {
+  "templates/idiom": idiomSkillFileNames as readonly string[],
+  "skills/idiom": [] as string[],
+  "plugins/claude/skills/idiom": [] as string[],
+};
+for (const base of ["skills/idiom", "plugins/claude/skills/idiom"] as const)
+  layouts[base] = idiomSkillFileNames.map((name) =>
+    name === "SKILL.md" || name.startsWith("references/")
+      ? name
+      : `references/${name}`,
+  );
 
-test("the distributed Idiom skill has valid model-invocable front matter", async () => {
+test("every shipped router is a short entry with model-invocable front matter", async () => {
+  expect([...idiomSkillFileNames]).toEqual(idiomSkillTemplateFiles);
+  for (const base of Object.keys(layouts)) {
+    const router = await readFile(join(root, base, "SKILL.md"));
+    expect(router.byteLength, base).toBeLessThan(3000);
+    expect(router.toString("utf8").split("\n").length, base).toBeLessThan(100);
+  }
   const skill = await readIdiomSkillTemplate();
-  const lines = skill.split("\n");
-  expect(lines.length).toBeLessThanOrEqual(140);
-  expect(lines[0]).toBe("---");
   expect(skill).toMatch(/^---\nname: idiom\n/);
-  expect(skill).toMatch(/\ndescription: \S[^\n]+\n/);
   const description = /\ndescription: ([^\n]+)/.exec(skill)?.[1] ?? "";
   for (const route of [
     "public pages",
@@ -36,27 +55,31 @@ test("the distributed Idiom skill has valid model-invocable front matter", async
     "repairs",
     "fix-plan",
     "verify",
-  ]) {
-    expect(description).toContain(route);
-  }
-  expect(description).toContain(
     "before writing a ticket, spec or code that adds or changes UI, or when a request involves a design decision",
-  );
+  ])
+    expect(description).toContain(route);
   expect(skill).not.toContain("disable-model-invocation");
-  expect(skill).toContain("\n## Before you spec UI\n");
-  expect(skill.indexOf("\n---\n", 4)).toBeGreaterThan(0);
+  // The common path and honest exit stay visible without opening a reference.
+  for (const text of [
+    "`idiom_next` (CLI: a bare `idiom`)",
+    "A bare `/idiom` is review mode",
+    "`idiom check --changed`",
+    "`idiom verify <flow> --spec <ticket-or-spec>`",
+    "blocking measured or observed findings remain under the applicable configured gates",
+    "human explicitly waives",
+    "missing capture or verification evidence is not a clean pass",
+    "grants no new repair or decision authority",
+    "explicit modes take precedence",
+    "ship anyway",
+  ])
+    expect(skill).toContain(text);
 });
 
 test("portable skill has standard discovery metadata and stays generated from the canonical source", async () => {
-  const root = join(import.meta.dirname, "..");
   const portable = await readFile(join(root, "skills/idiom/SKILL.md"), "utf8");
-  const canonical = await readIdiomSkillTemplate();
   const frontmatter = parse(portable.split("---\n")[1] ?? "");
   expect(Object.keys(frontmatter).sort()).toEqual(["description", "name"]);
   expect(frontmatter.name).toBe("idiom");
-  expect(frontmatter.name).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-  expect(frontmatter.name.length).toBeLessThanOrEqual(64);
-  expect(frontmatter.description.length).toBeGreaterThan(0);
   expect(frontmatter.description.length).toBeLessThanOrEqual(1024);
   for (const trigger of [
     "UI is created or changed",
@@ -64,19 +87,11 @@ test("portable skill has standard discovery metadata and stays generated from th
     "before a PR with UI changes",
   ])
     expect(frontmatter.description).toContain(trigger);
-  expect(portable).toBe(
-    canonical.replace(
-      "`init.md` beside this file",
-      "`references/init.md` relative to this file",
-    ),
-  );
-  expect(
-    await readFile(join(root, "skills/idiom/references/init.md"), "utf8"),
-  ).toBe(guide);
-  // The Claude plugin root carries an identical copy.
-  for (const file of ["SKILL.md", "references/init.md"])
+  // The Claude plugin root carries an identical copy of the whole tree.
+  for (const file of layouts["skills/idiom"])
     expect(
       await readFile(join(root, "plugins/claude/skills/idiom", file), "utf8"),
+      file,
     ).toBe(await readFile(join(root, "skills/idiom", file), "utf8"));
   await promisify(execFile)(
     process.execPath,
@@ -85,8 +100,118 @@ test("portable skill has standard discovery metadata and stays generated from th
   );
 });
 
+test("every local link and support-file pointer resolves inside each shipped skill", async () => {
+  for (const [base, files] of Object.entries(layouts)) {
+    const skillRoot = join(root, base);
+    for (const file of files) {
+      const text = await readFile(join(skillRoot, file), "utf8");
+      const targets = [
+        ...[...text.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1] ?? ""),
+        ...[
+          ...text.matchAll(/`([^`\s]+\.md)` (?:beside|relative to) this file/g),
+        ].map((m) => m[1] ?? ""),
+      ].filter((target) => !/^[a-z]+:/.test(target));
+      if (file === "SKILL.md") expect(targets.length).toBeGreaterThan(9);
+      for (const target of targets) {
+        const [path = "", fragment] = target.split("#");
+        const resolved = normalize(join(dirname(file), path));
+        expect(
+          relative(".", resolved),
+          `${base}/${file} -> ${target}`,
+        ).not.toMatch(/^\.\./);
+        expect(files, `${base}/${file} -> ${target}`).toContain(resolved);
+        if (fragment) {
+          const linked = await readFile(join(skillRoot, resolved), "utf8");
+          const anchors = [...linked.matchAll(/^#+ (.+)$/gm)].map((m) =>
+            (m[1] ?? "")
+              .toLowerCase()
+              .replace(/[^a-z0-9 -]/g, "")
+              .replaceAll(" ", "-"),
+          );
+          expect(anchors, `${base}/${file} -> ${target}`).toContain(fragment);
+        }
+      }
+    }
+  }
+  // Every task reference is routed from the router.
+  const router = await readIdiomSkillTemplate();
+  for (const file of idiomSkillFileNames)
+    if (file.startsWith("references/")) expect(router).toContain(`(${file})`);
+});
+
+// Where each heading of the pre-split skill now lives. The frozen fixture,
+// not the edited source, is the instruction contract.
+const destinations: Record<string, string> = {
+  "# /idiom": "common",
+  "Before you spec UI": "brief",
+  "Before you build UI": "build",
+  "Verify mode": "verify",
+  "Check mode": "check",
+  "When the turn-end check blocks": "fix",
+  "Init mode": "common",
+  "Explore mode": "explore",
+  "Sweep mode": "autobuild",
+  "Review mode": "decisions",
+};
+const relocations: [string, string][] = [
+  ["`init.md` beside this file", "`../init.md` relative to this file"],
+  ["`floor.md` beside this file", "`../floor.md` relative to this file"],
+];
+const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+
+test("every instruction of the pre-split skill survives under its heading", async () => {
+  const fixture = await readFile(
+    join(root, "test/fixtures/skill/monolithic-before-split.md"),
+    "utf8",
+  );
+  const body = fixture.slice(fixture.indexOf("\n---\n", 4) + 5);
+  const sections = body.split(/\n(?=## )/);
+  const seen: string[] = [];
+  for (const section of sections) {
+    const [first = "", ...rest] = section.trim().split("\n");
+    const heading = first.startsWith("## ") ? first.slice(3) : first;
+    seen.push(heading);
+    const name = destinations[heading];
+    expect(name, heading).toBeDefined();
+    const destination = await reference(name as string);
+    if (first.startsWith("## "))
+      expect(destination, heading).toContain(`\n${first}\n`);
+    const target = squash(destination);
+    for (const paragraph of rest.join("\n").split(/\n\s*\n/)) {
+      if (!paragraph.trim()) continue;
+      let expected = squash(paragraph);
+      for (const [from, to] of relocations)
+        expected = expected.replaceAll(from, to);
+      // The turn-end follow-up intentionally supersedes the pre-split
+      // paragraph's accept-as-waiver instruction; keep the historical fixture frozen.
+      if (heading === "When the turn-end check blocks")
+        expected = expected
+          .replace(
+            "then finish. When your own check",
+            "then finish. Continuing Stops re-check repairs within the configured round limit. When your own check",
+          )
+          .replace(
+            "--accept --reason",
+            '--ack "User requested ship anyway" --reason',
+          )
+          .replace(
+            "This is the one exception",
+            "An accept means the finding needs a repair and does not waive it. This is the one exception",
+          )
+          .replace(
+            "never accept one on your own initiative",
+            "never acknowledge one on your own initiative",
+          );
+      expect(target, `${heading}: ${expected.slice(0, 80)}`).toContain(
+        expected,
+      );
+    }
+  }
+  expect(seen).toEqual(Object.keys(destinations));
+});
+
 test("automatic invocation withholds completion for blockers without expanding repair authority", async () => {
-  const skill = await readIdiomSkillTemplate();
+  const common = await reference("common");
   for (const policy of [
     "blocking measured or observed findings remain",
     "applicable configured gates",
@@ -99,52 +224,70 @@ test("automatic invocation withholds completion for blockers without expanding r
     "automatic or natural-language invocation",
     "not a required host variable",
     "stop; do not enter the conversational review loop",
-    "Never edit product code",
-    "Do not repair anything yourself",
     "explicit reason for decisions",
+    "prefer MCP tools",
+    "never silently retry a tool error via CLI",
+    "page review, explore, rulings, other learn modes, references, per-finding tickets",
+    "Whenever a person points out a UI or UX problem, record it at once: call `idiom_learn`",
+    "Then say back what was recorded",
+    "idiom learn --corrections --batch --json",
+    "A person's earlier edit is not consent",
   ])
-    expect(skill).toContain(policy);
+    expect(common).toContain(policy);
+  for (const tool of [
+    "idiom_init",
+    "idiom_design_add",
+    "idiom_choose",
+    "idiom_learn",
+    "idiom_tickets",
+    "idiom_sweep",
+    "idiom_coverage",
+    "idiom_baseline",
+  ])
+    expect(common).toContain(`\`${tool}\``);
+  expect(await reference("decisions")).toContain("Never edit product code");
+  const verify = await reference("verify");
+  expect(verify).toContain("idiom verify <flow> --spec <ticket-or-spec>");
+  expect(verify).toContain("Do not repair anything yourself");
+  expect(verify).toContain("Verify mode owns verification only");
 });
 
 test("check-only skill generation detects drift without repairing it", async () => {
-  const root = join(import.meta.dirname, "..");
   const directory = await mkdtemp(join(tmpdir(), "idiom-skill-sync-"));
   const exec = promisify(execFile);
   try {
-    await mkdir(join(directory, "scripts"), { recursive: true });
-    await mkdir(join(directory, "templates/idiom"), { recursive: true });
     for (const file of [
       "scripts/generate-skill.mjs",
-      "templates/idiom/SKILL.md",
-      "templates/idiom/init.md",
-    ])
+      "scripts/check-plugins.mjs",
+      ...idiomSkillFileNames.map((name) => `templates/idiom/${name}`),
+    ]) {
+      await mkdir(dirname(join(directory, file)), { recursive: true });
       await copyFile(join(root, file), join(directory, file));
+    }
     const script = join(directory, "scripts/generate-skill.mjs");
     await exec(process.execPath, [script]);
-    const path = join(directory, "skills/idiom/references/init.md");
+    const path = join(directory, "skills/idiom/references/fix.md");
     await writeFile(path, "stale reference\n");
     await expect(
       exec(process.execPath, [script, "--check"]),
     ).rejects.toMatchObject({
       code: 1,
       stderr: expect.stringContaining(
-        "Portable skill drift: skills/idiom/references/init.md",
+        "Portable skill drift: skills/idiom/references/fix.md",
       ),
     });
     expect(await readFile(path, "utf8")).toBe("stale reference\n");
     await writeFile(
       path,
-      await readFile(join(root, "skills/idiom/references/init.md")),
+      await readFile(join(root, "skills/idiom/references/fix.md")),
     );
-    const claude = join(directory, "plugins/claude/skills/idiom/SKILL.md");
-    await rm(claude);
+    const missing = "plugins/claude/skills/idiom/references/decisions.md";
+    await rm(join(directory, missing));
     await expect(
       exec(process.execPath, [script, "--check"]),
     ).rejects.toMatchObject({
       code: 1,
-      stderr: expect.stringContaining(
-        "Portable skill drift: plugins/claude/skills/idiom/SKILL.md",
-      ),
+      stderr: expect.stringContaining(`Portable skill drift: ${missing}`),
     });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -152,7 +295,7 @@ test("check-only skill generation detects drift without repairing it", async () 
 });
 
 test("the skill resolves exploration from stored evidence", async () => {
-  const skill = await readIdiomSkillTemplate();
+  const skill = await reference("explore");
   const generation = skill.indexOf("idiom explore <flow> --state <state>");
   const artifact = skill.indexOf("exploration.json");
   const presentation = skill.indexOf("In A/B/C order");
@@ -161,23 +304,20 @@ test("the skill resolves exploration from stored evidence", async () => {
   expect(artifact).toBeGreaterThan(generation);
   expect(presentation).toBeGreaterThan(artifact);
   expect(resolution).toBeGreaterThan(presentation);
-  expect(skill).toContain("all screenshots below its stored `capture` path");
-  expect(skill).toContain(
-    "Pass the human's reason\ntext unchanged as one shell-safe CLI argument",
-  );
-  expect(skill).toContain("--none --reason <reason> --yes");
-  expect(skill).toContain("add `--repairs` only when requested");
   expect(skill).toContain("Never infer a choice, offer refinement");
-  expect(skill).toContain("leave the outcome only in the conversation");
 });
 
-test("the review workflow preserves the CLI lifecycle and immutable capture", async () => {
-  const skill = await readIdiomSkillTemplate();
+test("the review workflow preserves the CLI lifecycle, immutable capture and human decisions", async () => {
+  const skill = await reference("decisions");
   const commands = [
+    "idiom reference add <name> --url <url>",
     "idiom validate [flow]",
     "idiom capture <flow>",
     "idiom review <flow> --from <runId>",
+    "unruled-decisions.json",
+    "idiom ruling --decision <id> --candidate <n>",
     "idiom decide --list",
+    "evidence.screenshots",
     "idiom decide --finding <id> --accept --reason <reason>",
     "idiom tickets --finding <id>...",
     "idiom instruction --finding <id>",
@@ -188,76 +328,89 @@ test("the review workflow preserves the CLI lifecycle and immutable capture", as
     expect(index, command).toBeGreaterThan(previous);
     previous = index;
   }
-  expect(skill).toContain("never recapture");
-  expect(skill).toContain("deterministic filename order");
-  expect(skill).toContain("exactly those IDs");
-  expect(skill).toContain("failed tuples");
-  expect(skill).toContain("publishes a run is reviewable evidence");
-  expect(skill).toContain("continue");
-  expect(skill).toContain(
-    "Stop only when capture publishes no unambiguous run",
-  );
-  expect(skill).toContain(
-    "If none\n   were accepted, do not run `idiom tickets`",
-  );
-  expect(skill).toContain("never run it without at least one\n   `--finding`");
-  expect(skill).toContain("optional external handoff");
-  expect(skill).toContain("Never\n   apply the instruction or send it");
-});
-
-test("the skill requires evidence-backed human decisions", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain("evidence.screenshots");
-  expect(skill).toContain("sibling `findings.json`");
-  expect(skill).toContain("against the run directory");
-  expect(skill).toContain("visual evidence is absent");
-  expect(skill).toContain("degraded-review warning");
-  expect(skill).toContain("do not revisit an occurrence already decided");
-  expect(skill).toContain(
-    "idiom decide --finding <id> --reject --scope <scope> --reason <reason>",
-  );
-  expect(skill).toContain("scope is `instance` or `rule`");
-  expect(skill).toContain("reason text unchanged as one CLI argument");
-});
-
-test("the skill documents managed references before immutable review", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain("idiom reference add <name> --url <url>");
-  expect(skill).toContain("idiom reference list");
-  expect(skill).toContain("Never invent the required note");
-  expect(skill).toContain("before the immutable");
-});
-
-test("the skill keeps unruled decisions outside the finding decision loop", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain("unruled-decisions.json");
-  expect(skill).toContain("present recurrence, nearest law passage");
-  expect(skill).toContain("candidate beside its citation");
-  expect(skill).toContain("idiom ruling --decision <id> --candidate <n>");
-  expect(skill).toContain("--wording <text>");
-  expect(skill).toContain("--no-rule");
   expect(skill).toContain(
     "Never route rulings through accept/reject or tickets",
   );
-});
-
-test("verification and ownership boundaries are explicit", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain("idiom verify <flow> --spec <ticket-or-spec>");
-  expect(skill).toContain("Never edit product code");
-  expect(skill).toContain("promote tickets");
   expect(skill).toContain("start Autobuild");
-  expect(skill).toContain("Do not repair anything yourself");
 });
 
 test("the skill routes /idiom init to the guided initialization document", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain("When `$ARGUMENTS` is `init`");
-  expect(skill).toContain("`init.md` beside this file");
-  expect(skill).toContain("idiom init --yes");
-  expect(skill).toContain(
+  const common = await reference("common");
+  expect(common).toContain("When `$ARGUMENTS` is `init`");
+  expect(common).toContain("`../init.md` relative to this file");
+  expect(common).toContain(
+    "Setup is done when `idiom init --validate` prints `ready`",
+  );
+  expect(await readIdiomSkillTemplate()).toContain("[init.md](init.md)");
+  expect(
+    await readFile(join(root, "skills/idiom/references/common.md"), "utf8"),
+  ).toContain("`init.md` beside this file");
+  expect(guide).toContain(
+    '`idiom init --validate` is the "setup is done"\nsignal',
+  );
+  expect(await reference("decisions")).toContain(
     "optional flow id — never `init`, `verify` or `check`",
   );
+});
+
+test("sweep stays triage-only and check and sweep keep severity-first order", async () => {
+  const autobuild = await reference("autobuild");
+  expect(autobuild).toContain(
+    "sweep --all --emit-tickets .autobuild/tickets/triage",
+  );
+  expect(autobuild).toContain(
+    "promote them, launch dispatch or implement cleanup",
+  );
+  expect(autobuild).toContain("idiom check --gate");
+  for (const section of [await reference("check"), autobuild]) {
+    expect(section).toMatch(/severity[- ]first/);
+    expect(section).toContain(
+      "prominence (salience × prominence) within a tier",
+    );
+  }
+});
+
+test("UI preparation precedes triage and repair recipes share a bounded loop", async () => {
+  const brief = await reference("brief");
+  const preparation = brief.slice(
+    0,
+    brief.indexOf("1. Call `idiom_brief_triage`"),
+  );
+  for (const state of [
+    "empty",
+    "zero",
+    "loading",
+    "error",
+    "hover",
+    "disabled",
+  ])
+    expect(preparation).toContain(state);
+  expect(preparation).toContain('"id":"editor+menu"');
+  expect(await reference("build")).toContain("then the Idiom design floor");
+  const instruction =
+    "Fix the top three findings in rank order (function before appearance), re-run, and stop after three rounds, reporting what remains.";
+  for (const name of ["check", "fix"]) {
+    const text = await reference(name);
+    expect(text).toContain(instruction);
+    expect(text).toContain("initial check is not a repair round");
+  }
+  const fix = await reference("fix");
+  expect(fix).toContain(
+    "only when the user tells you to ship despite a finding",
+  );
+  expect(fix).toContain("never acknowledge one on your own initiative");
+  expect(fix).toContain('--ack "User requested ship anyway" --reason');
+  expect(fix).toContain("Continuing Stops re-check repairs");
+  expect(fix).toContain(
+    "An accept means the finding needs a repair and does not waive it",
+  );
+  for (const file of [
+    "docs/commands.md",
+    "docs/configuration.md",
+    "templates/autobuild.idiom.toml",
+    "templates/idiom-verify/SKILL.md",
+  ])
+    expect(await readFile(join(root, file), "utf8")).toContain(instruction);
 });
 
 test("guided initialization scaffolds safely before it mines or asks", async () => {
@@ -329,20 +482,6 @@ test("the close runs only commands a freshly initialized project can pass", asyn
   expect(guide).toContain("no flow manifests found");
 });
 
-test("init --validate is the setup-is-done signal in the skill and guide", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain(
-    "Setup is done when `idiom init --validate` prints `ready`",
-  );
-  expect(guide).toContain(
-    '`idiom init --validate` is the "setup is done"\nsignal',
-  );
-  expect(guide).toContain(
-    "rerun `idiom init --validate` until it prints `ready`",
-  );
-  expect(guide).toContain("That is expected, not a failure of the interview");
-});
-
 test("the interview names no command the CLI does not have", async () => {
   const registered = new Set(
     createProgram().commands.map((command) => command.name()),
@@ -355,93 +494,24 @@ test("the interview names no command the CLI does not have", async () => {
     expect([...registered], command).toContain(command);
 });
 
-test("the skill prefers supported MCP tools without changing human judgment or verification ownership", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill).toContain("prefer MCP tools");
-  expect(skill).toContain("never silently retry a tool error via CLI");
-  expect(skill).toContain("explicit reason for decisions");
-  expect(skill).toContain("verification only");
-  expect(skill).toContain(
-    "page review, explore, rulings, other learn modes, references, per-finding tickets",
-  );
-  expect(skill).toContain(
-    "Whenever a person points out a UI or UX problem, record it at once: call `idiom_learn`",
-  );
-  expect(skill).toContain("Then say back what was recorded");
-  for (const tool of [
-    "idiom_init",
-    "idiom_design_add",
-    "idiom_choose",
-    "idiom_learn",
-    "idiom_tickets",
-    "idiom_sweep",
-    "idiom_coverage",
-    "idiom_baseline",
-  ])
-    expect(skill).toContain(`\`${tool}\``);
-});
-
-test("batch-landed sweep emits bounded proposals without promotion or acceptance", async () => {
-  const skill = await readIdiomSkillTemplate();
-  expect(skill.indexOf("## Sweep mode")).toBeLessThan(
-    skill.indexOf("## Review mode"),
-  );
-  expect(skill).toContain("After a batch of builds lands");
-  expect(skill).toContain(
-    "sweep --all --emit-tickets .autobuild/tickets/triage",
-  );
-  expect(skill).toContain("without inventing accept/reject decisions");
-  expect(skill).toContain("promote them, launch dispatch or implement cleanup");
-});
-
-test("check and sweep guidance preserve severity-first presentation with score inside each tier", async () => {
-  const skill = await readIdiomSkillTemplate();
-  for (const heading of ["Check", "Sweep"]) {
-    const section =
-      skill.split(`## ${heading} mode`)[1]?.split("\n## ")[0] ?? "";
-    expect(section).toMatch(/severity[- ]first/);
-    expect(section).toContain(
-      "prominence (salience × prominence) within a tier",
+test("all shipped routers send new projects through the start interview before UI code", async () => {
+  for (const base of Object.keys(layouts)) {
+    const router = await readFile(join(root, base, "SKILL.md"), "utf8");
+    expect(router).toContain("no PRODUCT.md or DESIGN.md");
+    expect(router.indexOf("references/start.md")).toBeLessThan(
+      router.indexOf("references/build.md"),
     );
+    const guide = await readFile(
+      join(root, base, "references/start.md"),
+      "utf8",
+    );
+    for (const text of [
+      "idiom start --json",
+      "idiom start --answers <file>",
+      "one message",
+      "Never answer for the person",
+      ".idiom/decisions.jsonl",
+    ])
+      expect(guide).toContain(text);
   }
-});
-
-test("UI preparation precedes triage and repair recipes share a bounded loop", async () => {
-  const skill = await readIdiomSkillTemplate();
-  const preparation = skill.slice(
-    skill.indexOf("## Before you spec UI"),
-    skill.indexOf("1. Call `idiom_brief_triage`"),
-  );
-  for (const state of [
-    "empty",
-    "zero",
-    "loading",
-    "error",
-    "hover",
-    "selected",
-    "focus",
-    "disabled",
-  ])
-    expect(preparation).toContain(state);
-  expect(preparation).toContain("named flow states");
-  expect(preparation).toContain('"id":"editor+menu"');
-  expect(preparation).toContain('"from":"editor"');
-  expect(preparation).toContain("base state");
-  const instruction =
-    "Fix the top three findings in rank order (function before appearance), re-run, and stop after three rounds, reporting what remains.";
-  expect(skill).toContain(instruction);
-  expect(skill).toContain("initial check is not a repair round");
-  expect(skill).toContain(
-    "remaining blocking findings still withhold completion",
-  );
-  expect(skill).not.toContain("rerun until clean");
-  for (const file of [
-    "docs/commands.md",
-    "docs/configuration.md",
-    "templates/autobuild.idiom.toml",
-    "templates/idiom-verify/SKILL.md",
-  ])
-    expect(
-      await readFile(join(import.meta.dirname, "..", file), "utf8"),
-    ).toContain(instruction);
 });

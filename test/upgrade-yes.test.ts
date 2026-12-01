@@ -1,3 +1,5 @@
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { prepareAutobuild, setupAutobuild } from "../src/autobuild/setup.js";
 import { run } from "../src/cli.js";
@@ -200,5 +202,39 @@ describe("idiom upgrade without --yes and with no terminal", () => {
     );
     const dry = await upgrade(root, ["--dry-run"]);
     expect(dry.stdout).not.toContain(UPGRADE_HINT_LINE);
+  });
+});
+
+describe("idiom upgrade and the Claude Code hook", () => {
+  test("offers it without a terminal, applies it under --yes, skips it, and removes it when hooks are off", async () => {
+    const root = await fixture();
+    await rm(join(root, ".claude/settings.json"));
+    const offered = JSON.parse((await upgrade(root, ["--json"])).stdout);
+    expect(offered.claudeHook.kind).toBe("available-noninteractive");
+    expect(lastLine((await upgrade(root, [])).stdout)).toBe(UPGRADE_HINT_LINE);
+    const skipped = await upgrade(root, [
+      "--yes",
+      "--skip-wiring",
+      "claude-hook",
+    ]);
+    expect(skipped.stdout).toContain("Claude Code hook: skipped");
+    expect((await tree(root))[".claude/settings.json"]).toBeUndefined();
+    expect((await upgrade(root, ["--yes"])).stdout).toContain(
+      "Claude Code hook: applied",
+    );
+    expect(await read(root, ".claude/settings.json")).toContain(
+      "idiom hook post-tool-use",
+    );
+    expect((await upgrade(root, ["--yes"])).stdout).toContain(
+      "Claude Code hook: already-wired",
+    );
+    const project = JSON.parse(await read(root, ".idiom/project.json"));
+    await put(
+      root,
+      ".idiom/project.json",
+      JSON.stringify({ ...project, agent: { hooks: false } }),
+    );
+    await upgrade(root, ["--yes"]);
+    expect(await read(root, ".claude/settings.json")).toBe("{}\n");
   });
 });

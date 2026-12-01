@@ -46,9 +46,9 @@ test("how-to copy remains pinned to the dated release and public command surface
   const metadata = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   );
-  expect(metadata.version).toBe("0.25.1");
+  expect(metadata.version).toBe("0.26.0");
   expect(await readFile(join(root, "CHANGELOG.md"), "utf8")).toContain(
-    "## [v0.25.1] - 2026-11-29",
+    "## [v0.26.0] - 2026-12-01",
   );
   for (const { slug } of articles) {
     const source = await readFile(
@@ -73,10 +73,9 @@ test("how-to copy remains pinned to the dated release and public command surface
       expect(copy).not.toMatch(
         /--states|--fail-on-judged|basisDetails|regressionFree|acceptance\s*[:.]|&quot;data&quot;\s*:/,
       );
-      expect(copy).toContain(
-        `playwright@${metadata.dependencies.playwright} install chromium`,
-      );
-      expect(copy).toContain("v0.25.1");
+      expect(copy).not.toContain("install chromium");
+      expect(copy).toContain("installs itself on the first capture");
+      expect(copy).toContain("v0.26.0");
     }
   }
   const qa = outputs.get(articles[0]?.slug ?? "") ?? "";

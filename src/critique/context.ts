@@ -14,6 +14,7 @@ import type { Finding } from "../schemas/finding.js";
 import type { Flow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
 import type { RuleOverride } from "../schemas/rules.js";
+import { stateSurfaceKinds } from "../surface-kind.js";
 import type {
   CritiqueInput,
   DesignImageRef,
@@ -170,7 +171,9 @@ export async function buildCritiqueContext(options: {
   // Intermediate widths are layout-only: never sent for model review.
   options = {
     ...options,
-    tuples: options.tuples.filter((tuple) => tuple.intermediateWidth !== true),
+    tuples: options.tuples.filter(
+      (tuple) => tuple.intermediateWidth !== true && tuple.stress === undefined,
+    ),
   };
   const { screenshots, domExcerpts } = await tupleCritiqueMaterial(
     options.tuples,
@@ -192,6 +195,10 @@ export async function buildCritiqueContext(options: {
       ? {}
       : { surface: options.flow.surface }),
     intent: options.flow.intent,
+    surfaceKinds: stateSurfaceKinds(
+      options.flow,
+      options.tuples.map((tuple) => tuple.state),
+    ).map(({ state, kind }) => ({ state, kind })),
     screenshots,
     domExcerpts,
     productMd: await requiredText(

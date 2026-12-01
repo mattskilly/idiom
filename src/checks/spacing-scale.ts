@@ -14,7 +14,10 @@ const tupleSortKey = (tuple: CheckTuple) =>
   );
 
 export { pixelTolerance };
-/** Authored computed spacing only; geometric clearances are intentionally absent. */
+/**
+ * Authored computed spacing only; geometric clearances and `auto` margins
+ * are intentionally absent.
+ */
 export function authoredSpacing(
   element: ObservedElement,
 ): Array<{ property: string; px: number }> {
@@ -29,8 +32,11 @@ export function authoredSpacing(
   const styles = element.styles as ObservedElementV2["styles"];
   const result: Array<{ property: string; px: number }> = [];
   const authored = new Set(element.authoredProperties);
+  const sources = (element as ObservedElementV2).styleSources;
   const add = (property: string, value: string, shorthand: string) => {
     if (!authored.has(property) && !authored.has(shorthand)) return;
+    // `margin: auto` resolves to whatever centres the box: not a chosen value.
+    if (sources?.[property]?.auto === true) return;
     if (!/^-?[\d.]+px$/.test(value)) return;
     const px = Math.abs(Number(value.slice(0, -2)));
     if (px > 0 && Number.isFinite(px)) result.push({ property, px });

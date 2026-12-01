@@ -24,6 +24,10 @@ import type {
   LinkObservation,
 } from "../src/checks/types.js";
 import { checksConfigSchema } from "../src/schemas/project.js";
+import {
+  expectedSeverities,
+  severitiesUnderEachKind,
+} from "./surface-kind-support.js";
 
 const rect = { x: 0, y: 0, width: 100, height: 40 };
 
@@ -164,6 +168,23 @@ describe("line-length", () => {
     expect(candidate?.severity).toBe("minor");
     expect(candidate?.rule).toBe("idiom:line-too-long");
     expect(at(91, { lineLength: { max: 100 } })).toEqual([]);
+  });
+  test("a long line is major on a declared read surface and minor elsewhere", () => {
+    const scanned = tuple({
+      lineLengths: { status: "ran", records: [record(120)] },
+    });
+    const { candidates } = lineLengthCheck.run({
+      tuple: scanned,
+      narrowViewport: false,
+      config: checksConfigFrom(checksConfigSchema.parse({})),
+    });
+    expect(candidates).toHaveLength(1);
+    const severities = severitiesUnderEachKind(scanned, candidates);
+    const row = expectedSeverities("line-length");
+    for (const kind of ["persuade", "operate", "read"] as const)
+      expect(severities[kind]).toEqual([row[kind]]);
+    expect(severities.read).toEqual(["major"]);
+    expect(severities.undeclared).toEqual(["minor"]);
   });
   test("single rendered lines are exempt even above a configured maximum", () => {
     const result = run(

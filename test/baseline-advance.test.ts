@@ -115,7 +115,12 @@ function fakeCapture(
     const tuples = states.flatMap((state) =>
       viewports
         .filter((viewport) => !options.failed?.includes(`${state}/${viewport}`))
-        .map((viewport) => ({ state, viewport, findings: [] })),
+        .map((viewport) => ({
+          state,
+          viewport,
+          findings: [],
+          receiptEvidence: (state === "s0" ? "a" : "b").repeat(64),
+        })),
     );
     return {
       record: {
@@ -153,6 +158,11 @@ const cacheCommits = async () =>
 test("a failed or partial capture writes nothing and keeps the previous baseline", async () => {
   const first = await advance(fakeCapture().capture);
   expect(first.flows[0]?.status).toBe("advanced");
+  expect(
+    (await readBaseCache(cachePath, "site"))[0]?.tuples.map(
+      (t) => t.receiptEvidence,
+    ),
+  ).toEqual(["a".repeat(64), "b".repeat(64)]);
   const previous = first.commit;
   await write("app/page.tsx", "export default 2;\n");
   const next = await commit("ui change");

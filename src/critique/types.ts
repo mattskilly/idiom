@@ -10,6 +10,7 @@ import type {
   DecisionObservation,
   RulingResolution,
 } from "../schemas/ruling.js";
+import type { SurfaceKind } from "../schemas/surface-kind.js";
 
 export type ScreenshotRef = {
   label: string;
@@ -158,6 +159,8 @@ export type CritiqueInput = {
   flow: string;
   surface?: string | undefined;
   intent: string[];
+  /** Each state's surface kind; absent for page reviews, whose prompts are unchanged. */
+  surfaceKinds?: Array<{ state: string; kind: SurfaceKind }> | undefined;
   screenshots: ScreenshotRef[];
   domExcerpts: DomExcerpt[];
   productMd: string;

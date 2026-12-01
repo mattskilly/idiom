@@ -5,7 +5,10 @@ import { basename, join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { INTERFACE_VERSION } from "../src/interface/version.js";
 import { projectSchema } from "../src/schemas/project.js";
-import { readIdiomSkillTemplate } from "../src/templates.js";
+import {
+  idiomSkillFileNames,
+  readIdiomSkillTemplate,
+} from "../src/templates.js";
 import { IDIOM_VERSION } from "../src/version.js";
 
 const repositoryRoot = join(import.meta.dirname, "..");
@@ -127,7 +130,9 @@ test.each(["direct", "linked"])(
       true,
     );
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain(`Initialized ${project}: 11 created`);
+    expect(result.stdout).toContain(
+      `Initialized ${project}: ${9 + idiomSkillFileNames.length} created`,
+    );
     expect(result.stdout).not.toContain("Generate a site flow");
     expect(result.stderr).toBe("");
   },
@@ -145,7 +150,9 @@ test("linked init --yes writes the project scaffold", async () => {
     );
     expect(result.code).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain(`Initialized ${project}: 11 created`);
+    expect(result.stdout).toContain(
+      `Initialized ${project}: ${9 + idiomSkillFileNames.length} created`,
+    );
 
     for (const name of ["PRODUCT.md", "DESIGN.md"]) {
       expect(await readFile(join(project, name), "utf8"), name).not.toBe("");

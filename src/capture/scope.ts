@@ -94,10 +94,11 @@ export function probeCoordinates(
   flow: Flow,
   tuples: SelectedTuple[],
 ) {
-  // Intermediate widths are layout-only: never probed.
+  // Intermediate widths and stress profiles are layout-only: never probed.
   const enabled = tuples.filter(
     (tuple) =>
       tuple.viewport.intermediate !== true &&
+      tuple.viewport.stress === undefined &&
       (tuple.state.probe ?? project.checks.probe.enabled),
   );
   const intended: Coordinate[] = [];

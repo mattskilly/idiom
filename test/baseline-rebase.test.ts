@@ -141,6 +141,9 @@ test("rebase re-anchors a record after a history move, and check compares agains
   const { project, old, next, tree, path } = await moved();
   expect(await gitAncestry.isAncestor(project, old, "HEAD")).toBe(false);
   const before = await readBaselineFile(path);
+  expect(
+    before?.records[0]?.tuples.some((t) => t.receiptEvidence !== undefined),
+  ).toBe(true);
   await storedBaselineRun(project, "later", next, [
     { mismatches: [missing("#gone")] },
   ]);

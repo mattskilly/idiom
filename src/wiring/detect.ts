@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { posix, win32 } from "node:path";
+import { detectAutobuildVersion } from "../autobuild/version.js";
 import { readGit } from "../changed/git.js";
 import { inspect } from "../skills/paths.js";
 import { AUTOBUILD_SKILLS } from "./autobuild-skills.js";
@@ -58,7 +59,11 @@ export async function executableOnPath(
   return false;
 }
 
-/** No processes except read-only Git; never probes an agent's usability. */
+/**
+ * No processes except read-only Git and, when autobuild.toml exists and no
+ * installed package names its version, a bounded `ab --version`; never probes
+ * an agent's usability.
+ */
 export async function detectWiring(
   root: string,
   dependencies: DetectionDependencies = {},
@@ -81,6 +86,22 @@ export async function detectWiring(
     branchReason:
       "No local remote default-branch hint; other push branches create skipped runs.",
   };
+  if (signals["autobuild.toml"]?.detected) {
+    const autobuild = await (
+      dependencies.autobuildVersion ??
+      ((directory: string) =>
+        detectAutobuildVersion(directory, {
+          ...(dependencies.environment
+            ? { environment: dependencies.environment }
+            : {}),
+          ...(dependencies.platform ? { platform: dependencies.platform } : {}),
+          ...(dependencies.executable
+            ? { executable: dependencies.executable }
+            : {}),
+        }))
+    )(root);
+    if (autobuild) detection.autobuild = autobuild;
+  }
   const git = dependencies.git ?? readGit;
   try {
     const refs = (

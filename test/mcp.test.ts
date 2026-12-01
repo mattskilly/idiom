@@ -15,6 +15,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { afterEach, expect, test, vi } from "vitest";
 import type { BrowserSession } from "../src/capture/types.js";
+import { contextCommand } from "../src/commands/context.js";
 import { initProject } from "../src/commands/init.js";
 import { readAcknowledgements } from "../src/decisions/log.js";
 import { INTERFACE_VERSION } from "../src/interface/version.js";
@@ -50,7 +51,7 @@ const call = (
   args: Record<string, unknown> = {},
 ) => client.callTool({ name, arguments: args }) as Promise<CallToolResult>;
 
-test("uninitialized server advertises exactly twenty-five described strict schemas and survives tool errors", async () => {
+test("uninitialized server advertises exactly twenty-eight described strict schemas and survives tool errors", async () => {
   const directory = await root();
   const client = await connect({ project: directory });
   expect(client.getServerCapabilities()?.experimental?.idiom).toEqual({
@@ -77,11 +78,14 @@ test("uninitialized server advertises exactly twenty-five described strict schem
     "idiom_init",
     "idiom_issue",
     "idiom_learn",
+    "idiom_next",
     "idiom_quick",
     "idiom_ready",
     "idiom_setup_prompt",
+    "idiom_steer",
     "idiom_sweep",
     "idiom_tickets",
+    "idiom_verdict",
     "idiom_verify",
   ]);
   for (const tool of tools) {
@@ -163,6 +167,11 @@ test("uninitialized server advertises exactly twenty-five described strict schem
         }),
       ]),
     );
+  }
+  for (const args of [{}, { url: "https://example.com", flow: "checkout" }]) {
+    const error = await call(client, "idiom_verdict", args);
+    expect(error.isError).toBe(true);
+    expect(JSON.stringify(error.content)).toContain("{ url }");
   }
   await initProject({ project: directory, yes: true });
   expect(
@@ -263,7 +272,7 @@ test.each([
         ? "npx playwright install chromium"
         : "Free the configured port",
     );
-    expect((await client.listTools()).tools).toHaveLength(25);
+    expect((await client.listTools()).tools).toHaveLength(28);
   },
 );
 
@@ -482,7 +491,7 @@ test("a persistent SDK session cancels active and queued work, closes late launc
   ).toBe(true);
   const error = await call(client, "idiom_flows");
   expect(error.isError).toBe(true);
-  expect((await client.listTools()).tools).toHaveLength(25);
+  expect((await client.listTools()).tools).toHaveLength(28);
   expect(
     await readFile(join(directory, "missing"), "utf8").catch(() => "absent"),
   ).toBe("absent");
@@ -526,6 +535,8 @@ test("context projects configured tokens, rules, craft checks and design law thr
   expect(brief).toContain("8px spacing scale");
   expect(brief).toContain("Brand palette");
   expect(brief).toContain("Craft checks");
+  // One source: the MCP brief is the CLI brief.
+  expect(brief).toBe(await contextCommand({ project: directory }));
 });
 
 test("activity without an MCP progress token emits no progress notifications", async () => {

@@ -2,6 +2,7 @@ import type {
   CallToolResult,
   ServerContext,
 } from "@modelcontextprotocol/server";
+import { withBrowserInstallNotices } from "../capture/launch.js";
 import type { CaptureDependencies } from "../capture/run.js";
 import { RunFailure } from "../errors.js";
 import { QuickCaptureFailed } from "../quick/failures.js";
@@ -76,6 +77,18 @@ export class ToolExecutionQueue {
     let settled = false;
     let counter = 0;
     let notifications = Promise.resolve();
+    // Info lines (the browser self-install): a text block, never a finding.
+    const notes: string[] = [];
+    const withNotes = (result: CallToolResult): CallToolResult =>
+      notes.length === 0
+        ? result
+        : {
+            ...result,
+            content: [
+              ...result.content,
+              { type: "text", text: notes.join("\n") },
+            ],
+          };
     const progress = (message: string) => {
       const progressToken = ctx.mcpReq._meta?.progressToken;
       if (settled || signal.aborted || progressToken === undefined) return;
@@ -95,32 +108,46 @@ export class ToolExecutionQueue {
       signal.throwIfAborted();
       active = true;
       progress("Starting tool");
-      const result = await work({
-        signal,
-        progress,
-        capture: (base = {}) => ({
-          ...base,
-          signal: base.signal ? AbortSignal.any([base.signal, signal]) : signal,
-          onActivity: (event) => {
-            base.onActivity?.(event);
-            progress(
-              `${event.state}/${event.viewport}/${event.colorScheme}: ${event.step}`,
-            );
-          },
-          onProbeProgress: (event) => {
-            base.onProbeProgress?.(event);
-            progress(
-              `Probe ${event.selector}: ${event.phase} (${event.completed} completed)`,
-            );
-          },
-        }),
-      });
+      const result = await withBrowserInstallNotices(
+        (line) => {
+          notes.push(line);
+          progress(line);
+        },
+        () =>
+          work({
+            signal,
+            progress,
+            capture: (base = {}) => ({
+              ...base,
+              signal: base.signal
+                ? AbortSignal.any([base.signal, signal])
+                : signal,
+              onActivity: (event) => {
+                base.onActivity?.(event);
+                progress(
+                  `${event.state}/${event.viewport}/${event.colorScheme}: ${event.step}`,
+                );
+              },
+              onNotice: (line) => {
+                base.onNotice?.(line);
+                notes.push(line);
+                progress(line);
+              },
+              onProbeProgress: (event) => {
+                base.onProbeProgress?.(event);
+                progress(
+                  `Probe ${event.selector}: ${event.phase} (${event.completed} completed)`,
+                );
+              },
+            }),
+          }),
+      );
       signal.throwIfAborted();
       progress("Tool complete");
       await notifications;
-      return result;
+      return withNotes(result);
     } catch (error) {
-      return toolError(error);
+      return withNotes(toolError(error));
     } finally {
       settled = true;
       signal.removeEventListener("abort", abort);

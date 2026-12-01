@@ -160,7 +160,7 @@ test("a 202 deletes the sent entries; a second command within 24h sends nothing"
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(fetch.mock.calls[0]?.[0]).toBe(endpoint);
   expect(bodies[0]).toMatchObject({
-    version: 1,
+    version: 2,
     runs: [{ command: "check", exitCode: 0 }],
   });
   // The sent entry is gone; this command's own run waits for tomorrow.

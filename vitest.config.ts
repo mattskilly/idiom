@@ -16,7 +16,10 @@ const timeouts = { testTimeout: 30_000, hookTimeout: 60_000 };
 
 // Refuses SIGTERM/SIGINT from a test to the Vitest main process or its group
 // and logs any that arrive from elsewhere (test/support/signal-guard-global.ts).
-const signalGuard = ["./test/support/signal-guard-setup.ts"];
+const signalGuard = [
+  "./test/support/signal-guard-setup.ts",
+  "./test/support/autobuild-env-setup.ts",
+];
 
 // One run, two pools. Reviewed pure unit files (test/support/suite-groups.ts)
 // use Vitest's normal thread parallelism. Every other file, including any new
@@ -42,7 +45,7 @@ export const suiteConfig = {
           setupFiles: signalGuard,
           // Unattended runs never file into this repo's real tracker, and
           // no test reports to the maintainers unless it injects its own env.
-          env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1" },
+          env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1", IDIOM_NO_BROWSER_INSTALL: "1" },
           ...timeouts,
         },
       },
@@ -56,7 +59,7 @@ export const suiteConfig = {
           setupFiles: signalGuard,
           // Unattended runs never file into this repo's real tracker, and
           // no test reports to the maintainers unless it injects its own env.
-          env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1" },
+          env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1", IDIOM_NO_BROWSER_INSTALL: "1" },
           ...timeouts,
         },
       },

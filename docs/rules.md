@@ -1,5 +1,7 @@
 # Rules
 
+Each check also has its own page with a failing and a passing example in the [rule catalog](https://idiom.build/rules).
+
 Presentation lists rank by severity first (BLOCKER, MAJOR, MINOR, INFO), then by impact, then prominence as measured by the existing salience × prominence score within each tier. Scoring, rule severities and finding identity are unchanged; see [Ranking](#ranking) and [ranking](ranking.md).
 
 Findings have three bases: **measured** means a deterministic rule with its measurement; **observed** means an action, timeline or probe with timing and result; **judged** means model critique, with stated confidence when supplied. Treat judged findings as suggestions. Severity gates count measured and observed findings by default; `--fail-on-judged` includes judged suggestions at the selected severity threshold. Suppression, severity overrides and independent configured published budgets keep their existing behavior.
@@ -9,11 +11,15 @@ Deterministic findings retain readable Done when text and an executable `accepta
 
 A rule, or check, is a deterministic judgment over the evidence Idiom captured for one state, viewport and color scheme: the DOM, computed styles and geometry, the screenshot, the axe-core results, the console, and what the interaction probe saw. The same evidence always gives the same findings, so `idiom review <flow> --from <runId> --deterministic-only` re-judges a stored run offline, and `idiom check` gates on it.
 
+The interaction contract is a gate/verify condition, separate from deterministic rules. An unauthorized removal of a named control or landmark raises `contract-removed`, leaves its state unjudged and exits 3 even under `--deferred warn` or `--fail-on never`. Missing historical inventory raises `contract-unavailable`. Neither condition has a severity or a rule-suppression setting. Intended removals can be named in the spec's acceptance criteria/out-of-scope prose or recorded with `idiom decide --contract-removal "button Save draft" --reason "The draft workflow is retired"`. Renames at an unambiguous same-role position and additions are reported without blocking. See [gate conditions](commands.md#gate-conditions).
+
 Each finding has one of four severities:
 
 - **blocker**: the state did not render as declared, or a published page broke its hard budget. Nothing else about the state can be trusted until it is fixed.
 - **major**: a defect people will hit, such as an unreadable label, a dead control or a broken link. `idiom check` fails on major and above by default (`--fail-on major`).
 - **minor**: craft debt that is worth fixing but does not block, such as an off-scale value or a lonely last word.
+
+A few rules take a different severity on a declared surface kind; see [By surface kind](#by-surface-kind).
 
 - **info**: informational evidence, ranked below minor. It cannot trip existing severity gates and is omitted from digest alerts.
 
@@ -44,6 +50,18 @@ A finding is in the higher **impact** tier when any of these holds, and in the l
 - **broken**: its rule reports broken behavior or obstructed content (salience 9 in the [ranking table](ranking.md#salience)).
 
 The tier never crosses severities: a minor finding on every state still ranks below any major. `check --json` reports each issue's `impact` (1 or 0) and `impactReasons`.
+
+## By surface kind
+
+A flow or state can declare what its surface is for with `surfaceKind`: `persuade` (marketing, pricing, landing), `operate` (app screens, forms, dashboards, editors) or `read` (docs, articles, help). See [configuration](configuration.md#surface-kinds). On a declared kind, three rules take the severity in this table:
+
+| Rule | Own | `persuade` | `operate` | `read` |
+| --- | --- | --- | --- | --- |
+| `line-length` | minor | minor | minor | major |
+| `primary-region` | major | minor | major | minor |
+| `alarm-at-rest` | minor | minor | major | minor |
+
+The table applies only when the kind is declared, on the state or on its flow. A state whose kind is the default (`persuade` for a published flow, `operate` otherwise) keeps each rule's own severity, so upgrading moves no gate. Every other rule keeps its own severity on every kind. A kind never silences a finding, and `.idiom/rules.json` severity overrides and `idiom decide` verdicts still win. Reports show each state's kind and note any severity the kind moved.
 
 ## Checks
 
@@ -110,6 +128,14 @@ The tier never crosses severities: a minor finding on every state still ranks be
 - **Severity:** major.
 - **Source:** Craft convention: a declared state should render without runtime errors.
 - **Configure or decide:** A flow's or state's `health.allow.console` patterns exempt expected messages, for route and page states as well as step states. Idiom's own capture scripts add no errors of their own: the only one that runs in sandboxed (opaque-origin) frames such as a `sandbox` srcdoc preview is the CSP listener, which only listens and reports. For a state that declares a non-200 status, only the main-frame document's own load error is ignored (matched against the final document URL after redirects, ignoring any fragment). A subresource that fails with the same URL and status is still reported. Other findings are decided with `idiom decide` or a `.idiom/rules.json` override.
+
+### `automation-sniffing`
+
+- **Catches:** Page scripts that look for automation, one finding per marker and script, with the script's URL and line: a script that reads `navigator.webdriver` (recorded at run time, with the caller's location), and a loaded or inline script whose source names the `HeadlessChrome` user-agent token or one of Idiom's injected `__idiom…` globals (a scan of each script's source; JSON data blocks and import maps are not scanned, nor is body copy). Capture masks the markers so the page renders as it does for a person: `navigator.webdriver` reads `false`, and the user agent and `navigator.userAgentData` brands name Chrome, not `HeadlessChrome`. Limits: a token the script assembles at run time (`"Headless" + "Chrome"`) is not found, and server-side sniffing through the `Sec-CH-UA` request header is neither masked nor reported. Web captures only.
+- **Why it matters:** A page that renders differently under automation shows checks a page nobody uses. When a check can block an agent from finishing, hiding the problem from the check is the cheapest way through, and the finding names the line that does it.
+- **Severity:** major.
+- **Source:** Idiom's own integrity rule: a check measures what a person sees, or it measures nothing.
+- **Configure or decide:** `checks.automationSniffing.enabled: false` turns the check and the masking off. `capture.hideWebdriver` (or a flow's `hideWebdriver`) wins when set: `true` masks `navigator.webdriver`, `false` shows the real value; reads are recorded either way. For a legitimate bot-detection library, `idiom decide --finding <id> --reject --scope rule --reason "<why>"` hides that script's finding from `check` and the gate (the fingerprint survives a rebuilt bundle name). At turn end, `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<the user's words>"` stops it blocking the agent; an accept does not.
 
 ### `missing-state`
 
@@ -369,7 +395,7 @@ There are three answers. `idiom ruling --decision ruling-N --add-step [--token <
 
 - **Catches:** The declared primary region narrower than its minimum share of the viewport width.
 - **Why it matters:** When chrome crowds out the main region, the work itself gets too little room.
-- **Severity:** major.
+- **Severity:** major; minor on a declared `persuade` or `read` surface ([by surface kind](#by-surface-kind)).
 - **Source:** Craft convention: the primary region gets most of the screen.
 - **Configure or decide:** Opt-in through `checks.primaryRegion` with a `selector` and `minShare`; decide findings with `idiom decide`.
 
@@ -377,7 +403,7 @@ There are three answers. `idiom ruling --decision ruling-N --add-step [--token <
 
 - **Catches:** Warning glyphs, alert-named icons, or red or configured warning colors on icons with no error or warning around them.
 - **Why it matters:** Alarm colors and icons at rest make people think something is wrong when nothing is.
-- **Severity:** minor.
+- **Severity:** minor; major on a declared `operate` surface ([by surface kind](#by-surface-kind)).
 - **Source:** Craft convention: warning signals are reserved for warnings.
 - **Configure or decide:** `checks.alarm` sets warning `colors`, `brand` colors and `ignore` selectors, and `checks.errorPatterns` adds status text that counts as an error; decide findings with `idiom decide`.
 
@@ -415,7 +441,7 @@ There are three answers. `idiom ruling --decision ruling-N --add-step [--token <
 
 ### `page-content`
 
-- **Catches:** Lorem ipsum and placeholder copy, a hero or final section with no button-styled call to action, images with no alt text, and, with a brief, statistics the brief does not contain.
+- **Catches:** `lorem ipsum` and placeholder copy, a hero or final section with no button-styled call to action, images with no alt text, and, with a brief, statistics the brief does not contain.
 - **Why it matters:** Placeholder copy, missing calls to action and invented numbers make a generated page unready to publish.
 - **Severity:** major; images without alt text follow axe impact (major for serious or critical, minor otherwise).
 - **Source:** WCAG 2.2 1.1.1 Non-text Content for alt text; craft convention for copy and calls to action.
@@ -537,7 +563,7 @@ There are three answers. `idiom ruling --decision ruling-N --add-step [--token <
 
 - **Catches:** Multiline body paragraphs whose longest rendered text line exceeds the maximum character count (grapheme clusters, including rendered internal spaces). Single-line paragraphs are exempt.
 - **Why it matters:** Very long lines are tiring to read and make it hard to find the start of the next line.
-- **Severity:** minor.
+- **Severity:** minor; major on a declared `read` surface ([by surface kind](#by-surface-kind)).
 - **Source:** WCAG 2.2 1.4.8 Visual Presentation (AAA), which recommends at most 80 characters; the default allows 90.
 - **Configure or decide:** On by default; `checks.lineLength` sets `enabled` and `max` (default 90), and findings are decided with `idiom decide`. Recapture older saved observations to replace their width-based estimates with measured rendered-line counts.
 
@@ -861,12 +887,20 @@ There are three answers. `idiom ruling --decision ruling-N --add-step [--token <
 - **Why it matters:** Squeezing the spacing of a label is how a control gets pushed under a width cap: words and numbers run together, and the text no longer reads as the typeface was drawn. In a control it is almost never a type decision, and it hides the real problem (the control is too narrow).
 - **Severity:** minor.
 - **Source:** Craft convention: interface text keeps the spacing its typeface was drawn with.
-- **Configure or decide:** On by default; `checks.negativeSpacing` sets `enabled`, `scope` (`interface`, the default, or `all` to judge every painted text), `include` (selectors whose text is judged whatever the scope) and `ignore` (selectors never judged; ignore wins), `displaySize` (computed font size in px from which tight letter-spacing counts as display tracking; default 20) and `displayTracking` (the tightest exempt letter-spacing in em, from -1 to 0; default -0.03; `0` turns the exemption off). The craft brief (`idiom context`) states the display exemption with the configured values. `idiom learn` turns "never use negative word-spacing on chrome text" into this configuration: it enables the check, sets `scope: "all"` for laws about any text, and adds the named surface to `include`. Decide findings with `idiom decide` or a `.idiom/rules.json` override. Recapture to pick this up.
+- **Configure or decide:** On by default; `checks.negativeSpacing` sets `enabled`, `scope` (`interface`, the default, or `all` to judge every painted text), `include` (selectors whose text is judged whatever the scope) and `ignore` (selectors never judged; ignore wins), `displaySize` (computed font size in px from which tight letter-spacing counts as display tracking; default 20) and `displayTracking` (the tightest exempt letter-spacing in em, from -1 to 0; default -0.03; `0` turns the exemption off). The Idiom design floor states the law and its display exception in words; when the project sets `checks.negativeSpacing`, the craft brief (`idiom context`) also states it with the configured values. `idiom learn` turns "never use negative word-spacing on chrome text" into this configuration: it enables the check, sets `scope: "all"` for laws about any text, and adds the named surface to `include`. Decide findings with `idiom decide` or a `.idiom/rules.json` override. Recapture to pick this up.
 
 ### `toolbar-layout`
 
-- **Catches:** A toolbar whose controls do not sit on one row, are not vertically centred together, or include one control whose chrome differs from all its siblings. A toolbar is every rendered `role="toolbar"` plus every element `checks.toolbarLayout.selectors` names; hidden, inert, `aria-hidden` and visually hidden toolbars are skipped. Its items are its direct children (a `display: contents` child counts through its own children); hidden, zero-size, `aria-hidden` and absolutely or fixed positioned children (popovers, tooltips) are not items, and separators are. Items group into rows by vertical overlap (at least half the shorter box). Three rules: `idiom:toolbar-wrap` (major) when the items sit on more than one row, naming the toolbar, the items on the later rows and the toolbar's height against its single-row height (row 1's line box plus the toolbar's vertical padding and border); `idiom:toolbar-off-centre` (minor) when an item's vertical centre is more than 1px from its row's reference centre, the centre most items on the row share within the tolerance, or the midpoint of the row's line box when no centre is shared by more items than any other, naming the item and its signed offset ("2px high", "3px low"); and `idiom:toolbar-odd-control` (minor) when, among at least three controls, one control's border, radius or height differs while all the others agree, naming the property, the odd control, its value and the siblings' value. Controls are the outermost buttons, links, form fields and button-like roles inside the items. Exempt from the chrome comparison: segmented groups (controls inside a tablist or radiogroup, or two or more controls sharing one drawn track) and controls inside a nested toolbar, which is measured on its own. Radius is compared only on controls that paint a box (a visible border or a background), and height only on controls that are themselves items, so the × inside a chip is compared on border and radius but not height. Heights within 1px are equal. A vertical toolbar (`aria-orientation="vertical"` or a column flex direction) is compared on border and radius only.
+- **Catches:** A toolbar whose controls do not sit on one row, are not vertically centered together, or include one control whose chrome differs from all its siblings. A toolbar is every rendered `role="toolbar"` plus every element `checks.toolbarLayout.selectors` names; hidden, inert, `aria-hidden` and visually hidden toolbars are skipped. Its items are its direct children (a `display: contents` child counts through its own children); hidden, zero-size, `aria-hidden` and absolutely or fixed positioned children (popovers, tooltips) are not items, and separators are. Items group into rows by vertical overlap (at least half the shorter box). Three rules: `idiom:toolbar-wrap` (major) when the items sit on more than one row, naming the toolbar, the items on the later rows and the toolbar's height against its single-row height (row 1's line box plus the toolbar's vertical padding and border); `idiom:toolbar-off-centre` (minor) when an item's vertical centre is more than 1px from its row's reference centre, the centre most items on the row share within the tolerance, or the midpoint of the row's line box when no centre is shared by more items than any other, naming the item and its signed offset ("2px high", "3px low"); and `idiom:toolbar-odd-control` (minor) when, among at least three controls, one control's border, radius or height differs while all the others agree, naming the property, the odd control, its value and the siblings' value. Controls are the outermost buttons, links, form fields and button-like roles inside the items. Exempt from the chrome comparison: segmented groups (controls inside a tablist or radiogroup, or two or more controls sharing one drawn track) and controls inside a nested toolbar, which is measured on its own. Radius is compared only on controls that paint a box (a visible border or a background), and height only on controls that are themselves items, so the × inside a chip is compared on border and radius but not height. Heights within 1px are equal. A vertical toolbar (`aria-orientation="vertical"` or a column flex direction) is compared on border and radius only.
 - **Why it matters:** A selection toolbar that breaks onto a second row at a narrower editor width, with icons pinned to the top while a label sits in the middle and one close button wearing a border no sibling has, reads as broken: the controls stop reading as one strip of tools.
 - **Severity:** major for a wrap; minor for an off-centre item or an odd control.
 - **Source:** Director ruling: the selection toolbar is always exactly one row at any editor width, and every toolbar control is vertically centred.
 - **Configure or decide:** On by default; `checks.toolbarLayout` sets `enabled`, `selectors` (more elements to measure as toolbars) and `centreTolerance` (CSS px, 0 to 8, default 1). The tolerance applies when checks run, so changing it needs no recapture. `checks.toolbarLayout.scopes` (`name`, `selector`, `law` of `one-row` or `centred`, and `tolerance` for `centred`) holds learned laws: a toolbar a `one-row` law names cites the law in its wrap finding, and the strictest `centred` law on a toolbar sets its tolerance and is cited. `idiom learn` and `idiom ruling --wording` write a scope from "the toolbar is always exactly one row" or "every toolbar control is vertically centred". Adding a selector or scope needs a recapture. Decide findings with `idiom decide` or a `.idiom/rules.json` override. Recapture to pick this up.
+
+### `invented-content`
+
+- **Catches:** Specifics an author or agent made up to fill a gap, in rendered copy (`idiom:invented-content`), one finding per element with each matched pattern in the evidence (`verification.params.patterns`, a list of `{ kind, matched }`). Kinds: `stock-person` (template names such as `Jane Doe`, `John Smith`, `Joe Bloggs`, `Max Mustermann`), `stock-company` (fictional and template companies such as `Acme`, `Globex`, `Initech`, `Contoso`, `Your Company`), `stock-address` (`123 Main Street` and its kin, `Anytown`), `stock-phone` (any North American number on the fictional 555 exchange, `123-456-7890`, `000-000-0000`), `example-email` (addresses at `example.com`, `.org` or `.net`, `test.com`, `domain.com`, `email.com`, `company.com`, `yourcompany.com`), `social-proof` (`trusted by 10,000+`, `join 50k+`, `10,000+ teams` with no link or citation; a call-to-action link such as "Start free" is not a source), `star-rating` (`4.9/5`, `4.8 out of 5`, `5 stars`, a row of four or more stars, with no link or citation in it or directly beside it; `4/5` counts only next to a rating word), `round-metrics` (a strip of three or more short sibling stats that are all round: 500, 10k, 2M, 100%; plain prices, measures such as `100 ms`, status codes and small bare figures are not stats), `repeated-metrics` (a stat strip that shows the same figure with the same noun twice; zero, `0%`, `100%`, money and counts under 100 are values real dashboards share, so they never count) and `leftover-marker` (`lorem ipsum`, `{{…}}`, `[placeholder]`, upper-case `TODO`, `TBD`, `FIXME`, `XXX`). Names, companies, addresses, phones, emails and markers are read from an element's own text; claims and ratings from the whole text of short elements (at most 200 characters), reported once at the innermost element that holds the phrase. Stat strips inside tables, forms, navigation and controls are not judged, and years never count as stats. Text in `code`, `pre`, `kbd`, `samp` and `textarea` is skipped, and so is a short quoted run inside an unquoted sentence (a mention such as “the name ‘Jane Doe’”, not a claim). A wholly quoted element and text inside `blockquote` or `q` (a testimonial) are judged as written, and a leftover marker counts even when quoted. An element marked `data-assumed`, or inside one, is never reported: it is listed under "Assumed content" in `report.html`, the Markdown report and `check --json` (`assumedContent`: selector, text, state), so the reviewer sees what still needs real data. In page review, `page-content` already reports leftover markers (and, with a brief, figures the brief does not state), so this rule skips those kinds there and its coverage says so.
+- **Why it matters:** A product that ships `Jane Doe, CEO of Acme Inc` or `Trusted by 10,000+ teams` looks fake, and a reviewer cannot tell an invented claim from a real one. Writing down what is assumed, instead of guessing, turns a silent fabrication into a list of facts to collect.
+- **Severity:** minor.
+- **Source:** Craft convention: gather facts before layout, and mark anything assumed so it can be replaced with real content.
+- **Configure or decide:** On by default; `checks.inventedContent.enabled` turns it off. Declare real names that look like stock ones in `checks.copy.properNouns`, or as a glossary `term` or `preferred` word in `checks.copy.glossary`; a declared term is never matched, so declaring `Acme` exempts `Acme Inc`. Mark content still waiting on real data with `data-assumed` (any value) on the element or a wrapper. The Idiom design floor, which `idiom context` always carries, states the law, and `idiom brief plan` lists the facts a content request needs. Decide findings with `idiom decide` or a `.idiom/rules.json` override. Recapture to pick this up.

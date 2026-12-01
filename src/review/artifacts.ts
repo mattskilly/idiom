@@ -529,6 +529,16 @@ export async function findNewestCapture(options: {
   return undefined;
 }
 
+/** The source commit and dirty state a stored capture run was taken from. */
+export async function readRunSource(
+  runDirectory: string,
+): Promise<{ commit: string; dirty: boolean } | undefined> {
+  const found = await findFirstMetadata(runDirectory);
+  return found === undefined
+    ? undefined
+    : { commit: found.commit, dirty: found.dirty };
+}
+
 async function findFirstMetadata(
   directory: string,
   depth = 0,
@@ -573,6 +583,17 @@ async function findFirstMetadata(
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** A stress viewport's tag from `run.json`, spread onto its tuple. */
+function stressTag(
+  runRecord: import("../capture/run-record.js").RunRecord | undefined,
+  viewport: string,
+): Pick<CheckTuple, "stress"> {
+  const stress = runRecord?.viewports.find(
+    (entry) => entry.name === viewport,
+  )?.stress;
+  return stress === undefined ? {} : { stress: { ...stress } };
 }
 
 export async function loadCaptureRun(options: {
@@ -852,6 +873,7 @@ export async function loadCaptureRun(options: {
       )?.intermediate === true
         ? { intermediateWidth: true as const }
         : {}),
+      ...stressTag(runRecord, record.viewport.name),
       width: record.viewport.width,
       height: record.viewport.height,
       metadataPath: reportPath(runDirectory, metadataPath),
@@ -989,11 +1011,18 @@ export async function loadCaptureRun(options: {
     [
       ...(options.viewportOrder ??
         (runRecord?.viewports ?? [])
-          .filter((viewport) => viewport.intermediate !== true)
+          .filter(
+            (viewport) =>
+              viewport.intermediate !== true && viewport.stress === undefined,
+          )
           .map((viewport) => viewport.name)),
       ...(runRecord?.viewports ?? [])
         .filter((viewport) => viewport.intermediate === true)
         .sort((left, right) => left.width - right.width)
+        .map((viewport) => viewport.name),
+      // Stress profiles last, in profile order, then by their base viewport.
+      ...(runRecord?.viewports ?? [])
+        .filter((viewport) => viewport.stress !== undefined)
         .map((viewport) => viewport.name),
     ].map((viewport, index) => [viewport, index]),
   );

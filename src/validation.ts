@@ -163,7 +163,7 @@ export async function loadProjectContext(options: {
   return { projectDirectory, project, rules };
 }
 
-async function loadFlows(
+export async function loadFlows(
   context: ProjectContext,
   flow: string | undefined,
 ): Promise<FlowRecord[]> {

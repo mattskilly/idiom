@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import { captureReferenceUrl } from "../capture/browser.js";
-import { IdiomError } from "../errors.js";
+import { IdiomError, RunFailure } from "../errors.js";
 import type { Project } from "../schemas/project.js";
 import {
   type ReferenceMetadata,
@@ -161,6 +161,7 @@ export async function addReference(
         viewport,
       });
     } catch (error) {
+      if (error instanceof RunFailure) throw error;
       throw new IdiomError(
         `reference URL capture failed: ${error instanceof Error ? error.message : String(error)}`,
       );

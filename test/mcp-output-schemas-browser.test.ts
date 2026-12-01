@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { designVerdictContract } from "../src/interface/contracts.js";
 import { baselineProject, commit } from "./baseline-support.js";
 import { fixture } from "./benchmark-support.js";
 import { freePort } from "./doctor-support.js";
@@ -89,6 +90,22 @@ test("every capturing tool returns structuredContent its schema accepts", async 
     }),
   );
 
+  const urlVerdict = designVerdictContract.parse(
+    validOutput(
+      called,
+      quick.validators,
+      "idiom_verdict",
+      await quick.client.callTool({
+        name: "idiom_verdict",
+        arguments: { url: `http://127.0.0.1:${address.port}` },
+      }),
+    ),
+  );
+  expect(urlVerdict.failOn).toBe("major");
+  expect(urlVerdict.findings.length).toBeGreaterThan(0);
+  for (const finding of urlVerdict.findings)
+    for (const path of finding.evidence) expect(isAbsolute(path)).toBe(true);
+
   const session = await configured(page(12));
   const valid = <T = Record<string, unknown>>(
     name: string,
@@ -103,6 +120,19 @@ test("every capturing tool returns structuredContent its schema accepts", async 
   );
   const first = checked.findings[0];
   if (first === undefined) throw new Error("Expected a finding");
+  // The first check records the baseline, so existing defects are
+  // pre-existing and the verdict passes, as `idiom check` does.
+  expect(
+    designVerdictContract.parse(
+      valid(
+        "idiom_verdict",
+        await session.client.callTool({
+          name: "idiom_verdict",
+          arguments: { flow: "studio" },
+        }),
+      ),
+    ),
+  ).toMatchObject({ status: "pass", blocking: 0, findings: [] });
   valid(
     "idiom_issue",
     await session.client.callTool({
@@ -114,7 +144,11 @@ test("every capturing tool returns structuredContent its schema accepts", async 
     "idiom_decide",
     await session.client.callTool({
       name: "idiom_decide",
-      arguments: { id: first.id, decision: "accept", reason: "Intentional" },
+      arguments: {
+        id: first.id,
+        decision: "accept",
+        reason: "Intentional for this release",
+      },
     }),
   );
   const plan = valid<{ next: { arguments: Record<string, unknown> } | null }>(
@@ -125,6 +159,13 @@ test("every capturing tool returns structuredContent its schema accepts", async 
     }),
   );
   if (plan.next === null) throw new Error("Expected a repair assignment");
+  valid(
+    "idiom_steer",
+    await session.client.callTool({
+      name: "idiom_steer",
+      arguments: { verb: "denser", flow: "studio" },
+    }),
+  );
   valid(
     "idiom_verify",
     await session.client.callTool({

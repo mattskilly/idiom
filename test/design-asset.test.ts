@@ -505,6 +505,27 @@ describe("read back", () => {
     expect(await readDesignAssets(inner)).toEqual([]);
   });
 
+  test("Autobuild 1.1+ hydrates assets under AB_CONTEXT_DIR; the legacy path still reads", async () => {
+    const root = await temporary("idiom-asset-context-");
+    await mkdir(join(root, ".git"));
+    const session = join(root, ".ab", "verify-idiom", "assets", "design", "x");
+    await mkdir(session, { recursive: true });
+    await writeFile(
+      join(session, "criteria.json"),
+      JSON.stringify(assetJson("x", [tileHeight])),
+    );
+    const names = async (environment: NodeJS.ProcessEnv) =>
+      (await readDesignAssets(root, environment)).map((brief) => brief.slug);
+    expect(await names({})).toEqual([]);
+    expect(await names({ AB_CONTEXT_DIR: ".ab/verify-idiom" })).toEqual(["x"]);
+    expect(
+      await names({ AB_CONTEXT_DIR: join(root, ".ab", "verify-idiom") }),
+    ).toEqual(["x"]);
+    await pin(root, "y", assetJson("y", [tileHeight]));
+    expect(await names({})).toEqual(["y"]);
+    expect(await names({ AB_CONTEXT_DIR: ".ab/verify-idiom" })).toEqual(["x"]);
+  });
+
   test("a malformed Idiom export is an error", async () => {
     const root = await temporary("idiom-asset-bad-");
     await mkdir(join(root, ".git"));
@@ -911,8 +932,9 @@ test.each([56, 100])(
     });
     expect(seen.sort()).toEqual(expectedCaptures);
     expect(result).toMatchObject({
-      outcome: "no-findings",
-      passed: height === 56,
+      outcome: "failed",
+      verdict: "unjudged",
+      passed: false,
       designAssets: {
         passed: height === 56,
         briefs: [
@@ -1184,9 +1206,15 @@ test("verify discloses unmeasured assertions without turning them into mismatche
     out: "verification",
     dependencies: { capture: captureDependencies(56, []) },
   });
+  // No before inventory in this fixture, so the contract leaves it unjudged;
+  // the unmeasured assertion itself must not become a mismatch.
   expect(result).toMatchObject({
-    passed: true,
-    designAssets: { briefs: [{ held: 0, mismatched: 0, unmeasured: 1 }] },
+    verdict: "unjudged",
+    passed: false,
+    designAssets: {
+      passed: true,
+      briefs: [{ held: 0, mismatched: 0, unmeasured: 1 }],
+    },
   });
   expect(await readFile(result.reportPath, "utf8")).toContain("unmeasured");
 }, 30000);

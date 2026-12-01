@@ -1,9 +1,19 @@
 // Shared by the standalone Node hooks and the bundled CLI. Node built-ins only.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, tmpdir, userInfo } from "node:os";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const DEFAULT_UI_GLOBS = [
   ...[
@@ -149,6 +159,24 @@ async function exists(path) {
   }
 }
 
+/**
+ * Whether an `.idiom/project.json` exists at or above `cwd`, up to the Git
+ * root: separates "no Idiom project" from a project that opted out or is
+ * misconfigured, which stay silent.
+ */
+export async function hasProject(cwd, budget) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return true;
+  let current = await fs.realpath(cwd);
+  while (true) {
+    budget.check();
+    if (await exists(join(current, ".idiom/project.json"))) return true;
+    if (await exists(join(current, ".git"))) return false;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
 export async function resolveContext(cwd, budget) {
   if (typeof cwd !== "string" || !isAbsolute(cwd)) return undefined;
   let current = await fs.realpath(cwd);
@@ -205,7 +233,170 @@ export async function resolveContext(cwd, budget) {
     globs,
     identity: hash(JSON.stringify([root, tree ?? root, globs])),
     directory: join(root, ".idiom/agent-hooks"),
+    // Read leniently: the CLI validates the block; only `false` turns it off.
+    turnEnd: { enabled: project.checks?.turnEnd?.enabled !== false },
   };
+}
+
+/**
+ * A project whose turn-end loop is switched off (`agent.hooks: false` or
+ * `checks.turnEnd.enabled: false`): its root, and a digest of its config
+ * bytes so the Stop hook asks the CLI once per session per config content
+ * whether this change is what switched it off. Undefined otherwise.
+ */
+export async function loopSwitchedOff(cwd, budget) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return undefined;
+  let current = await fs.realpath(cwd);
+  let root;
+  while (true) {
+    budget.check();
+    if (await exists(join(current, ".idiom/project.json"))) {
+      root = current;
+      break;
+    }
+    if (await exists(join(current, ".git"))) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  if (!root) return undefined;
+  for (const path of [join(root, ".idiom"), join(root, ".idiom/project.json")])
+    if (!contained(root, await fs.realpath(path))) return undefined;
+  const text = await readSmall(join(root, ".idiom/project.json"), budget);
+  const project = JSON.parse(text);
+  if (
+    !project ||
+    typeof project !== "object" ||
+    Array.isArray(project) ||
+    project.version !== 1
+  )
+    return undefined;
+  if (
+    project.agent?.hooks !== false &&
+    project.checks?.turnEnd?.enabled !== false
+  )
+    return undefined;
+  // No flow manifest: the CLI has nothing to say, so nothing is launched.
+  try {
+    budget.check();
+    const flows = await fs.readdir(join(root, ".idiom/flows"));
+    if (!flows.some((name) => name.endsWith(".json"))) return undefined;
+  } catch {
+    return undefined;
+  }
+  let rules = "";
+  try {
+    rules = await readSmall(join(root, ".idiom/rules.json"), budget);
+  } catch {
+    /* No rules file. */
+  }
+  return { root, digest: hash(`${text}\0${rules}`) };
+}
+
+/**
+ * The Git tree above `cwd` when no Idiom project lies on the way: the
+ * turn-end hook's no-project path. Any `.idiom/project.json` (valid,
+ * invalid or with hooks off) returns undefined.
+ */
+export async function bareTree(cwd, budget) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return undefined;
+  let current = await fs.realpath(cwd);
+  while (true) {
+    budget.check();
+    if (await exists(join(current, ".idiom/project.json"))) return undefined;
+    if (await exists(join(current, ".git"))) return current;
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+/** A read-only context for `snapshot`/`initialChanges` with no project. Never mutate state with it. */
+export function bareContext(tree) {
+  return {
+    root: tree,
+    tree,
+    git: true,
+    globs: DEFAULT_UI_GLOBS,
+    identity: hash(JSON.stringify([tree, tree, DEFAULT_UI_GLOBS])),
+    directory: undefined,
+    turnEnd: { enabled: true },
+  };
+}
+
+/**
+ * The localhost ports tried when there is no project to name a readyUrl: the
+ * template default (3000) and the defaults of the common dev servers (Vite,
+ * Astro, generic 8080/8000, Angular).
+ */
+export const DEV_PORTS = [3000, 5173, 4321, 8080, 8000, 4200];
+
+/** The first answering `http://localhost:<port>/` in list order, under one shared budget. */
+export async function probeDevServer(budgetMs = 300, ports = DEV_PORTS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+  const origins = ports.map((port) => `http://localhost:${port}`);
+  const answered = origins.map(() => false);
+  try {
+    await Promise.all(
+      origins.map(async (origin, index) => {
+        try {
+          const response = await fetch(`${origin}/`, {
+            signal: controller.signal,
+            redirect: "manual",
+          });
+          answered[index] = true;
+          await response.body?.cancel().catch(() => {});
+        } catch {
+          /* Refused, aborted or unreachable: not answering. */
+        }
+      }),
+    );
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+  const index = answered.indexOf(true);
+  return index === -1 ? undefined : origins[index];
+}
+
+/** A supplied `IDIOM_TURN_END_ORIGIN` when it is a bare `http(s)://host[:port]` origin. */
+export function suppliedOrigin(env = process.env) {
+  const value = env?.IDIOM_TURN_END_ORIGIN;
+  return typeof value === "string" && /^https?:\/\/[^/\s]+$/.test(value)
+    ? value
+    : undefined;
+}
+
+/**
+ * True once `GET <origin>/` receives any response. A refused connection is
+ * retried every ~100ms and a slow response is awaited, all under one deadline.
+ */
+export async function waitForOrigin(origin, budgetMs = 2000) {
+  const controller = new AbortController();
+  const end = performance.now() + budgetMs;
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+  try {
+    while (!controller.signal.aborted) {
+      try {
+        const response = await fetch(`${origin}/`, {
+          signal: controller.signal,
+          redirect: "manual",
+        });
+        await response.body?.cancel().catch(() => {});
+        return true;
+      } catch {
+        /* Refused or aborted: retry until the deadline. */
+      }
+      const wait = Math.min(100, end - performance.now());
+      if (wait <= 0) break;
+      await new Promise((done) => setTimeout(done, wait));
+    }
+    return false;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 export async function normalizePath(context, path, budget) {
@@ -414,7 +605,9 @@ export async function readState(context, budget) {
   }
 }
 
-// Well above the hook's 140ms work budget and the provider's 2s timeout.
+// Well above the hook's 140ms work budget. A check's recording budget is longer,
+// but the lock is still held only for mutateState's own file work (snapshots
+// happen before it, and waiters sleep outside it), so 5s stays right.
 const STALE_LOCK_MS = 5000;
 const sameFile = (left, right) =>
   left.dev === right.dev && left.ino === right.ino;
@@ -440,8 +633,27 @@ async function acquireLock(path, budget, signal) {
   return fs.open(path, "wx");
 }
 
-// Exclusive, non-waiting mutation. Snapshot work always happens before this lock.
-export async function mutateState(context, budget, update, signal) {
+const pause = (ms, signals) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      for (const each of signals) each?.removeEventListener("abort", done);
+      resolve();
+    }
+    for (const each of signals) each?.addEventListener("abort", done);
+  });
+
+// Exclusive mutation. Snapshot work always happens before this lock. Hooks never
+// wait for it; a completed check opts in with `waitForLock`, retrying a busy lock
+// until its budget or signal ends.
+export async function mutateState(
+  context,
+  budget,
+  update,
+  signal,
+  options = {},
+) {
   let lock;
   let temporary;
   const lockPath = join(context.directory, "lock");
@@ -452,6 +664,12 @@ export async function mutateState(context, budget, update, signal) {
     if (!contained(context.root, await fs.realpath(context.directory)))
       return false;
     lock = await acquireLock(lockPath, budget, signal);
+    while (!lock && options.waitForLock === true && budget.remaining() > 0) {
+      await pause(Math.min(25, budget.remaining()), [budget.signal, signal]);
+      budget.check();
+      signal?.throwIfAborted();
+      lock = await acquireLock(lockPath, budget, signal);
+    }
     if (!lock) return false;
     const ignorePath = join(context.root, ".idiom/.gitignore");
     if (
@@ -539,6 +757,55 @@ export function stopDecision(state, digest, initialChanges, session) {
   return unchecked && state.sessions[session]?.epoch !== epoch;
 }
 
+/**
+ * Whether the Stop hook owes a turn-end check: never for a tree that already
+ * got a settled non-blocking outcome; otherwise when the tree is unchecked
+ * by the reminder's rule, or a finding is still open (an acknowledgement
+ * changes no UI file).
+ */
+export function turnEndDue(state, digest, initialChanges, session) {
+  const turnEnd = Object.hasOwn(state.sessions, session)
+    ? state.sessions[session]?.turnEnd
+    : undefined;
+  if (turnEnd?.settled === true && turnEnd.digest === digest) return false;
+  const unchecked = state.check
+    ? state.check.digest !== digest
+    : initialChanges || state.pending.length > 0 || state.overflow === true;
+  return (
+    unchecked ||
+    (typeof state.check?.open === "number" && state.check.open > 0) ||
+    (typeof turnEnd?.open === "number" && turnEnd.open > 0)
+  );
+}
+
+/** Replace a session's turn-end record; `update` returning undefined removes it. */
+export async function recordTurnEnd(context, session, update, budget) {
+  if (
+    typeof session !== "string" ||
+    session.length === 0 ||
+    session.length > 256
+  )
+    return false;
+  return mutateState(context, budget, (state) => {
+    const previous = Object.hasOwn(state.sessions, session)
+      ? state.sessions[session]
+      : undefined;
+    const turnEnd = update(previous?.turnEnd);
+    const entry = {
+      epoch: previous?.epoch ?? state.check?.id ?? "initial",
+      at: Date.now(),
+      ...(turnEnd === undefined ? {} : { turnEnd }),
+    };
+    Object.defineProperty(state.sessions, session, {
+      value: entry,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return true;
+  });
+}
+
 export async function claimStop(
   context,
   current,
@@ -556,7 +823,13 @@ export async function claimStop(
     if (!stopDecision(state, current.digest, initialChanges, session))
       return false;
     Object.defineProperty(state.sessions, session, {
-      value: { epoch: state.check?.id ?? "initial", at: Date.now() },
+      value: {
+        epoch: state.check?.id ?? "initial",
+        at: Date.now(),
+        ...(state.sessions[session]?.turnEnd === undefined
+          ? {}
+          : { turnEnd: state.sessions[session].turnEnd }),
+      },
       enumerable: true,
       configurable: true,
       writable: true,
@@ -607,6 +880,7 @@ export async function publishCheck(
   metadata,
   budget,
   signal,
+  options = {},
 ) {
   if (start.digest !== end.digest) return false;
   return mutateState(
@@ -640,10 +914,28 @@ export async function publishCheck(
       state.overflow =
         end.ignored.length > MAX_PENDING ||
         end.ignored.some((path) => path.length > 512);
-      state.sessions = {};
+      // A passing check starts a new epoch. A complete check that still has
+      // blocking findings keeps each session's turn-end rounds, so failing
+      // checks can never reset the round budget.
+      state.sessions =
+        typeof metadata.open === "number" && metadata.open > 0
+          ? Object.fromEntries(
+              Object.entries(state.sessions)
+                .filter(
+                  ([, entry]) =>
+                    entry?.turnEnd !== undefined &&
+                    typeof entry.turnEnd === "object",
+                )
+                .map(([id, entry]) => [
+                  id,
+                  { epoch: entry.epoch, at: entry.at, turnEnd: entry.turnEnd },
+                ]),
+            )
+          : {};
       return true;
     },
     signal,
+    options,
   );
 }
 
@@ -690,4 +982,458 @@ export async function readInput(budget) {
   } finally {
     budget.signal.removeEventListener("abort", abort);
   }
+}
+
+// Write-time delivery: once per session per flow, the project's own brief (or
+// the bundled floor) rides along with the first UI edit's reminder.
+export const BRIEF_BUDGET_MS = 2500;
+export const HOOK_OUTPUT_MAX_BYTES = 8192;
+const BRIEF_MIN_BYTES = 6000;
+const BRIEF_MAX_BYTES = 12000;
+const MAX_FILE_CLAIMS = 8;
+const FLOW_ID = /^[A-Za-z0-9._-]{1,80}$/;
+
+export function validSession(session) {
+  return (
+    typeof session === "string" && session.length > 0 && session.length <= 256
+  );
+}
+
+const userKey = () => {
+  const uid = process.getuid?.();
+  return uid === undefined ? hash(userInfo().username).slice(0, 16) : `${uid}`;
+};
+
+async function privateDirectory(path) {
+  try {
+    await fs.mkdir(path, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  const stat = await fs.lstat(path);
+  const uid = process.getuid?.();
+  if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid))
+    throw new Error("hook marker directory is not private");
+}
+
+/**
+ * Atomically claim `key` for this session and scope. True once; false for
+ * every later or concurrent claim. Markers live in a per-user temp directory,
+ * so nothing is written into the user's tree.
+ */
+export async function claimOnce(session, scope, key, options = {}) {
+  if (!validSession(session)) return false;
+  const base = join(tmpdir(), `idiom-agent-hooks-${userKey()}`);
+  await privateDirectory(base);
+  const directory = join(base, hash(`${session}\0${scope}`));
+  await privateDirectory(directory);
+  const name = `${key.startsWith("file:") ? "f" : "k"}-${hash(key)}`;
+  if (key.startsWith("file:") && options.maxFiles !== undefined) {
+    const files = (await fs.readdir(directory)).filter((entry) =>
+      entry.startsWith("f-"),
+    );
+    if (files.length >= options.maxFiles) return false;
+  }
+  try {
+    await (await fs.open(join(directory, name), "wx")).close();
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+export async function readFloor(budget) {
+  return readSmall(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../skills/idiom/references/floor.md",
+    ),
+    budget,
+    16384,
+  );
+}
+
+async function executable(path) {
+  try {
+    const stat = await fs.stat(path);
+    if (!stat.isFile()) return false;
+    if (process.platform !== "win32") await fs.access(path, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The project's own CLI, then one on PATH. Never npx: no network, no wait. */
+export async function resolveCli(context, budget) {
+  const name = process.platform === "win32" ? "idiom.cmd" : "idiom";
+  const candidates = [
+    join(context.root, "node_modules/.bin", name),
+    join(context.tree, "node_modules/.bin", name),
+    ...(process.env.PATH ?? "")
+      .split(delimiter)
+      .filter((entry) => entry && isAbsolute(entry))
+      .map((entry) => join(entry, name)),
+  ];
+  for (const candidate of candidates) {
+    budget.check();
+    if (await executable(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Run `idiom context …` under the budget; kills only the child it started. */
+export function runBrief(cli, context, args, budget) {
+  budget.check();
+  // A string is a resolved bin (a shim on Windows); an array is a command
+  // and its leading arguments, such as the CLI that is running this hook.
+  const shim = typeof cli === "string";
+  const windows = shim && process.platform === "win32";
+  if (windows && !args.every((arg) => /^[\w./@=-]+$/.test(arg)))
+    return Promise.reject(new Error("unsafe argument for the Windows shim"));
+  const [command, ...leading] = shim ? [cli] : cli;
+  return new Promise((accept, reject) => {
+    const child = spawn(command, [...leading, "context", ...args], {
+      cwd: context.root,
+      shell: windows,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      budget.signal.removeEventListener("abort", abort);
+      if (error) {
+        child.kill("SIGKILL");
+        child.stdout?.destroy();
+        reject(error);
+      } else accept(value);
+    };
+    const abort = () => finish(new Error("brief deadline"));
+    const timer = setTimeout(abort, Math.max(1, budget.remaining()));
+    budget.signal.addEventListener("abort", abort, { once: true });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      if (stdout.length > 65536) finish(new Error("brief too large"));
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) =>
+      code === 0 && stdout.trim()
+        ? finish(undefined, stdout)
+        : finish(new Error(`idiom context exited ${code}`)),
+    );
+  });
+}
+
+/** Up to 32 configured flow ids that are safe to pass as arguments. */
+export async function flowIds(context, budget) {
+  let files;
+  try {
+    files = (await fs.readdir(join(context.root, ".idiom/flows")))
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+  } catch {
+    files = [];
+  }
+  const ids = [];
+  for (const file of files.slice(0, 32)) {
+    budget.check();
+    const path = join(context.root, ".idiom/flows", file);
+    if (!contained(context.root, await fs.realpath(path))) continue;
+    try {
+      const flow = JSON.parse(await readSmall(path, budget));
+      if (typeof flow?.id === "string" && FLOW_ID.test(flow.id))
+        ids.push(flow.id);
+    } catch {
+      /* An unreadable manifest is counted but never passed as an argument. */
+    }
+  }
+  return { ids, count: files.length };
+}
+
+const envelope = (text) =>
+  `${JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      additionalContext: text,
+    },
+  })}\n`;
+
+const compose = (reminder, extra) =>
+  [reminder, extra].filter((part) => part !== undefined).join("\n\n");
+const fitsOutput = (text) =>
+  Buffer.byteLength(envelope(text), "utf8") <= HOOK_OUTPUT_MAX_BYTES;
+
+/**
+ * The stdout the hook prints, at most 8 KB: the reminder plus the brief, or
+ * the reminder alone when that would not fit; undefined when there is nothing.
+ */
+export function hookOutput(reminder, extra) {
+  for (const candidate of [extra, undefined]) {
+    if (reminder === undefined && candidate === undefined) return undefined;
+    const text = compose(reminder, candidate);
+    if (fitsOutput(text)) return envelope(text);
+  }
+  return undefined;
+}
+
+/**
+ * The write-time brief to append for this edit, or undefined. Never throws
+ * past the caller's try; every failure degrades to the floor (once per
+ * session) or to nothing.
+ */
+export async function writeTimeBrief({
+  context,
+  cwd,
+  session,
+  path,
+  reminder,
+  budget,
+  cli: running,
+}) {
+  if (process.env.IDIOM_HOOK_BRIEF === "off" || !validSession(session))
+    return undefined;
+  const fits = (text) => fitsOutput(compose(reminder, text));
+  // Read the floor before anything can spend the budget: when the CLI runs
+  // out of time, the floor is still in hand to send.
+  let floorText;
+  try {
+    floorText = await readFloor(budget);
+  } catch {
+    floorText = undefined;
+  }
+  const floor = async (scope) => {
+    if (floorText === undefined || !fits(floorText)) return undefined;
+    if (!(await claimOnce(session, scope, "floor"))) return undefined;
+    return floorText;
+  };
+  if (!context) return floor(cwd);
+  const scope = context.root;
+  const { ids, count } = await flowIds(context, budget);
+  // Leave 7% for JSON escaping of the brief's newlines and quotes.
+  const room =
+    HOOK_OUTPUT_MAX_BYTES -
+    Buffer.byteLength(envelope(compose(reminder, "")), "utf8");
+  const maxBytes = Math.min(
+    BRIEF_MAX_BYTES,
+    Math.max(BRIEF_MIN_BYTES, Math.floor(room * 0.93)),
+  );
+  let args;
+  let flow;
+  if (count <= 1) {
+    flow = count === 1 && ids.length === 1 ? ids[0] : "project";
+    if (!(await claimOnce(session, scope, `flow:${flow}`))) return undefined;
+    args = [...(flow === "project" ? [] : [flow]), `--max-bytes=${maxBytes}`];
+  } else {
+    if (
+      !(await claimOnce(session, scope, `file:${path}`, {
+        maxFiles: MAX_FILE_CLAIMS,
+      }))
+    )
+      return undefined;
+    args = [`--file=${path}`, `--max-bytes=${maxBytes}`];
+  }
+  let brief;
+  try {
+    const cli = running ?? (await resolveCli(context, budget));
+    if (cli) brief = await runBrief(cli, context, args, budget);
+  } catch {
+    brief = undefined;
+  }
+  if (brief !== undefined && !brief.startsWith("# Design brief"))
+    brief = undefined;
+  if (brief !== undefined && flow === undefined) {
+    flow = /^Scope: flow (.+)$/m.exec(brief)?.[1] ?? "project";
+    if (!(await claimOnce(session, scope, `flow:${flow}`))) return undefined;
+  }
+  if (brief !== undefined && fits(brief.trimEnd())) {
+    // The brief already ends with the floor; never send it a second time.
+    await claimOnce(session, scope, "floor");
+    return brief.trimEnd();
+  }
+  return floor(scope);
+}
+
+const isObject = (value) =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+async function readJsonQuietly(path) {
+  try {
+    const stat = await fs.lstat(path);
+    if (!stat.isFile() || stat.size > 1048576) return undefined;
+    return JSON.parse(await fs.readFile(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+async function samePath(left, right) {
+  const real = async (path) => {
+    try {
+      return await fs.realpath(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  return (await real(left)) === (await real(right));
+}
+
+/**
+ * Whether Claude Code has the Idiom plugin installed and enabled for `root`:
+ * the project hook stands down so an older plugin (with no per-edit claim)
+ * and the project hook never both deliver. Unknown shapes read as false.
+ * Mirrors `installedPlugin`/`pluginEnabled` in src/doctor/surfaces.ts.
+ */
+export async function pluginActive(
+  root,
+  environment = process.env,
+  home = homedir(),
+) {
+  try {
+    if (typeof root !== "string" || !isAbsolute(root)) return false;
+    const config =
+      environment.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
+    const installed = await readJsonQuietly(
+      join(config, "plugins", "installed_plugins.json"),
+    );
+    if (!isObject(installed) || !isObject(installed.plugins)) return false;
+    let key;
+    for (const [name, installs] of Object.entries(installed.plugins)) {
+      if (name.split("@")[0] !== "idiom" || !Array.isArray(installs)) continue;
+      for (const install of installs) {
+        if (!isObject(install) || typeof install.scope !== "string") continue;
+        if (
+          install.scope === "user" ||
+          (typeof install.projectPath === "string" &&
+            (await samePath(install.projectPath, root)))
+        ) {
+          key = name;
+          break;
+        }
+      }
+      if (key !== undefined) break;
+    }
+    if (key === undefined) return false;
+    let enabled = true;
+    for (const path of [
+      join(config, "settings.json"),
+      join(root, ".claude", "settings.json"),
+      join(root, ".claude", "settings.local.json"),
+    ]) {
+      const settings = await readJsonQuietly(path);
+      const value = isObject(settings?.enabledPlugins)
+        ? settings.enabledPlugins[key]
+        : undefined;
+      if (typeof value === "boolean") enabled = value;
+    }
+    return enabled;
+  } catch {
+    return false;
+  }
+}
+
+const validToolUse = (id) =>
+  typeof id === "string" && id.length > 0 && id.length <= 256;
+
+/**
+ * The PostToolUse hook: on a UI edit, a one-line reminder plus (once per
+ * session) the project's brief or the bundled floor, written to stdout as
+ * the hook envelope. Shared by the plugin script and `idiom hook
+ * post-tool-use`; each edit is claimed once, so when both run for the same
+ * edit only one prints. Never throws.
+ *
+ * @param {{ cli?: string[], standDownForPlugin?: boolean }} [options]
+ */
+export async function runPostToolUse(options = {}) {
+  let input;
+  let context;
+  let path;
+  let reminder;
+  let floorOnly = false;
+  // True once this hook owns the edit (or no claim is possible).
+  const claimEdit = async (scope) => {
+    if (
+      options.standDownForPlugin === true &&
+      !process.env.CLAUDE_PLUGIN_ROOT &&
+      (await pluginActive(scope))
+    )
+      return false;
+    if (!validSession(input.session_id) || !validToolUse(input.tool_use_id))
+      return true;
+    try {
+      return await claimOnce(
+        input.session_id,
+        scope,
+        `edit:${input.tool_use_id}`,
+      );
+    } catch {
+      return true;
+    }
+  };
+  const budget = createBudget();
+  try {
+    input = await readInput(budget);
+    if (input && ["Edit", "Write", "MultiEdit"].includes(input.tool_name)) {
+      const file = input.tool_input?.file_path;
+      const absolute =
+        typeof file === "string"
+          ? resolve(input.cwd, file.replaceAll("\\", "/"))
+          : undefined;
+      context = await resolveContext(input.cwd, budget);
+      if (context) {
+        path = await normalizePath(context, absolute, budget);
+        if (
+          path &&
+          matchesUI(path, context.globs) &&
+          (await claimEdit(context.root))
+        ) {
+          await recordEdit(context, path, budget);
+          reminder = `UI changed: ${path.replace(/[\r\n\t]/g, " ").slice(0, 240)}. ${await flowReminder(context, budget)}`;
+          budget.check();
+        }
+      } else if (absolute && !(await hasProject(input.cwd, budget))) {
+        // No Idiom project at all: the bundled floor alone, no reminder.
+        const local = relative(input.cwd, absolute);
+        floorOnly =
+          !local.startsWith(`..${sep}`) &&
+          local !== ".." &&
+          matchesUI(local, DEFAULT_UI_GLOBS) &&
+          (await claimEdit(input.cwd));
+      }
+    }
+  } catch {
+    /* Hooks fail open, including malformed input and deadline expiry. */
+    reminder = undefined;
+    floorOnly = false;
+  } finally {
+    budget.close();
+  }
+
+  if (reminder === undefined && !floorOnly) return;
+  // A separate, longer budget: the reminder never waits on the brief, and a
+  // brief failure never loses the reminder.
+  let extra;
+  const brief = createBudget(BRIEF_BUDGET_MS);
+  try {
+    extra = await writeTimeBrief({
+      context: floorOnly ? undefined : context,
+      cwd: input.cwd,
+      session: input.session_id,
+      path,
+      reminder,
+      budget: brief,
+      ...(options.cli ? { cli: options.cli } : {}),
+    });
+  } catch {
+    extra = undefined;
+  } finally {
+    brief.close();
+  }
+  const output = hookOutput(reminder, extra);
+  if (output !== undefined) process.stdout.write(output);
 }

@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import { IdiomError } from "../errors.js";
 import { electronStateSchema, webStateSchema } from "../schemas/flow.js";
 import type { LearnedPlacement } from "../schemas/learned.js";
+import { resolveSurfaceKind, type SurfaceKind } from "../surface-kind.js";
 import type { FlowRecord } from "../validation.js";
 import { sentence } from "./candidate.js";
 import { type ListedStateCapture, listStateCaptures } from "./capture.js";
@@ -501,6 +502,7 @@ export async function placeObservation(options: {
         ? nearest.candidate.state
         : undefined,
   });
+  const surfaceKind = draftSurfaceKind(flow, state);
   const flowFile =
     flow === undefined ? undefined : relative(projectDirectory, flow.file);
   const content = `${JSON.stringify(
@@ -521,8 +523,9 @@ export async function placeObservation(options: {
               similarity: Math.round(nearest.similarity * 1000) / 1000,
             },
           }),
+      surfaceKind,
       state,
-      next: `Add \`state\` to ${flowFile === undefined ? "a flow's states" : `the states in ${flowFile}`}, keep its id, fill in the steps that reach it, then idiom capture ${flow === undefined ? "<flow>" : flowId}.`,
+      next: `Add \`state\` to ${flowFile === undefined ? "a flow's states" : `the states in ${flowFile}`}, keep its id, fill in the steps that reach it, check its surface kind (${surfaceKind.kind}: ${surfaceKind.reason}), then idiom capture ${flow === undefined ? "<flow>" : flowId}.`,
     },
     null,
     2,
@@ -544,6 +547,28 @@ export async function placeObservation(options: {
       placement: { via: "proposed", proposal: displayPath },
       message: `${why}; recording the miss as open against a draft state ${flowId}/${stateId} — ${displayPath}.`,
     },
+  };
+}
+
+/**
+ * The draft's proposed surface kind: what it inherits from its flow. The
+ * draft's `url` is only a reach point for the human to edit (the flow's first
+ * URL, or "/"), never the new state's own route, so it is not classified, and
+ * `state.surfaceKind` stays unset so pasting the draft declares nothing.
+ */
+function draftSurfaceKind(
+  flow: FlowRecord | undefined,
+  state: Record<string, unknown>,
+): { kind: SurfaceKind; reason: string } {
+  if (flow === undefined) return { kind: "operate", reason: "default" };
+  const id = typeof state.id === "string" ? state.id : "";
+  const resolved = resolveSurfaceKind(flow.flow, id);
+  return {
+    kind: resolved.kind,
+    reason:
+      resolved.source === "default"
+        ? `default for ${flow.flow.id}`
+        : `inherits ${flow.flow.id}`,
   };
 }
 

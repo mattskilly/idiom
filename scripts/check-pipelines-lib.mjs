@@ -349,9 +349,10 @@ export function autobuildWired(tomlText) {
   const config = parseToml(tomlText);
   return {
     command: config.commands?.["idiom-check"] ?? null,
-    inSteps: (config.verify?.steps ?? []).includes("idiom-check"),
+    // Autobuild 1.1+ stages: an item may be an array of step names.
+    inSteps: (config.verify?.steps ?? []).flat().includes("idiom-check"),
     verify: config.verify?.["idiom-check"] ?? null,
-    designReview: (config.landing ?? []).some(
+    designReview: (config.merge ?? config.landing ?? []).some(
       (rule) => rule?.label === "design-review",
     ),
   };

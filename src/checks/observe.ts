@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import postcss from "postcss";
 import { classifyDocument } from "../document.js";
 import { IdiomError } from "../errors.js";
+import { contractRoles } from "../interaction-contract/schema.js";
 import {
   type EffectiveInvariant,
   invariantLabel,
@@ -632,6 +633,11 @@ export async function observePage(
     return {
       version: 2,
       ...snapshot,
+      interactionContract: {
+        version: 1,
+        status: "unavailable",
+        reason: "non-HTML document",
+      },
       elements: [],
       headings: [],
       maskMembership: [],
@@ -677,6 +683,7 @@ async function observeWithTokens(
   if (observeOptions.legibility) await ensureLegibilityDom(page);
   const artifact: ObservationArtifact = await page.evaluate(
     async ({
+      contractRoleInput,
       tokenInput,
       axeTargets,
       maskSelectors,
@@ -1132,6 +1139,7 @@ async function observeWithTokens(
         "aria-valuemin",
         "aria-valuenow",
         "checked",
+        "data-assumed",
         "data-idiom-crop",
         "data-idiom-name",
         "translate",
@@ -3244,6 +3252,7 @@ async function observeWithTokens(
             selector: string;
             tokens?: string[];
             unresolved?: string[];
+            auto?: true;
           }
         > = {};
         for (const [property, shorthands] of Object.entries(
@@ -3343,6 +3352,11 @@ async function observeWithTokens(
             selector: winner.selector.slice(0, 200),
             ...(tokens.length ? { tokens } : {}),
             ...(unresolved.length ? { unresolved } : {}),
+            // A centring margin resolves to a used length; it is not a
+            // spacing value anyone chose.
+            ...(winner.text.trim().toLowerCase() === "auto"
+              ? { auto: true }
+              : {}),
           };
         }
         for (const property of ["fill", "stroke"])
@@ -10311,8 +10325,316 @@ async function observeWithTokens(
           if (isMarquee(current)) return current;
         return undefined;
       };
+      // Content a person still has to supply, marked data-assumed by the
+      // author; listed in reports instead of judged by invented-content.
+      const assumedContent: Array<{ selector: string; text: string }> = [];
+      for (const element of Array.from(
+        document.querySelectorAll("[data-assumed]"),
+      )) {
+        if (assumedContent.length >= 100) break;
+        if (!isRendered(element)) continue;
+        const text = ((element as HTMLElement).innerText ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 160);
+        if (text === "") continue;
+        assumedContent.push({ selector: selectorFor(element), text });
+      }
+      // This inventory is independent of check toggles, masks and probe regions.
+      const contractParent = (element: Element): Element | null => {
+        if (element.assignedSlot) return element.assignedSlot;
+        if (element.parentElement) return element.parentElement;
+        const root = element.getRootNode();
+        return root instanceof ShadowRoot ? root.host : null;
+      };
+      // Walk the composed tree: assigned content replaces a slot's fallback,
+      // and an open shadow root replaces its host's unassigned light children.
+      const contractChildren = (node: Node): Node[] => {
+        if (node instanceof HTMLSlotElement) {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length) return assigned;
+        }
+        return Array.from(
+          node instanceof Element && node.shadowRoot
+            ? node.shadowRoot.childNodes
+            : node.childNodes,
+        );
+      };
+      const contractElements = function* (node: Node): Generator<Element> {
+        if (node instanceof Element) yield node;
+        for (const child of contractChildren(node))
+          yield* contractElements(child);
+      };
+      const contractSelector = (element: Element): string => {
+        const root = element.getRootNode();
+        if (!(root instanceof ShadowRoot)) return selectorFor(element);
+        const parts: string[] = [];
+        for (
+          let current: Element | null = element;
+          current;
+          current = current.parentElement
+        ) {
+          if (
+            current.id &&
+            !generatedIdPattern.test(current.id) &&
+            root.querySelectorAll(`#${CSS.escape(current.id)}`).length === 1
+          ) {
+            parts.unshift(`#${CSS.escape(current.id)}`);
+            break;
+          }
+          const tag = current.tagName.toLowerCase();
+          const siblings = Array.from(
+            current.parentNode?.children ?? [],
+          ).filter((sibling) => sibling.tagName === current?.tagName);
+          parts.unshift(`${tag}:nth-of-type(${siblings.indexOf(current) + 1})`);
+        }
+        return `${contractSelector(root.host)} >>> ${parts.join(" > ")}`;
+      };
+      const contractText = (node: Node): string => {
+        if (node instanceof Element) {
+          if (
+            node.getAttribute("aria-hidden") === "true" ||
+            node.hasAttribute("hidden")
+          )
+            return "";
+          const style = getComputedStyle(node);
+          if (style.display === "none" || style.contentVisibility === "hidden")
+            return "";
+          if (style.visibility === "visible") {
+            if (node instanceof HTMLImageElement) return node.alt;
+            const aria = node.getAttribute("aria-label");
+            if (aria) return aria;
+          }
+        }
+        if (node.nodeType === Node.TEXT_NODE) {
+          const parent = node.parentElement;
+          return parent && getComputedStyle(parent).visibility !== "visible"
+            ? ""
+            : (node.textContent ?? "");
+        }
+        return contractChildren(node).map(contractText).join(" ");
+      };
+      const contractName = (
+        element: Element,
+        visited = new Set<Element>(),
+      ): string => {
+        if (visited.has(element)) return "";
+        visited.add(element);
+        const refs = element
+          .getAttribute("aria-labelledby")
+          ?.trim()
+          .split(/\s+/)
+          .map((id) => {
+            const root = element.getRootNode();
+            return root instanceof Document || root instanceof ShadowRoot
+              ? root.getElementById(id)
+              : null;
+          })
+          .filter((node): node is HTMLElement => node !== null);
+        if (refs?.length)
+          return refs
+            .map((ref) => contractName(ref, visited) || ref.textContent || "")
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
+        const label = element.getAttribute("aria-label")?.trim();
+        if (label) return label;
+        const labels = (element as HTMLInputElement).labels;
+        if (labels?.length)
+          return Array.from(labels)
+            .map(contractText)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
+        const tag = element.tagName.toLowerCase();
+        if (tag === "input") {
+          const input = element as HTMLInputElement;
+          if (input.type === "image") return input.alt || input.title;
+          if (["submit", "reset", "button"].includes(input.type))
+            return (
+              input.value ||
+              (input.type === "submit"
+                ? "Submit"
+                : input.type === "reset"
+                  ? "Reset"
+                  : "")
+            );
+          return input.title || input.placeholder;
+        }
+        // Native field values and option text are not accessible names.
+        if (tag === "textarea") {
+          const textarea = element as HTMLTextAreaElement;
+          return textarea.title || textarea.placeholder;
+        }
+        if (tag === "select") return element.getAttribute("title") ?? "";
+        // Landmark names are explicit; descendant prose is never their name.
+        const role = contractRole(element);
+        if (
+          [
+            "navigation",
+            "main",
+            "banner",
+            "contentinfo",
+            "complementary",
+            "search",
+            "form",
+            "region",
+          ].includes(role)
+        )
+          return element.getAttribute("title") ?? "";
+        return (
+          contractText(element).replace(/\s+/g, " ").trim() ||
+          element.getAttribute("title") ||
+          ""
+        );
+      };
+      const contractRole = (element: Element): string => {
+        const explicit = element.getAttribute("role")?.trim().split(/\s+/)[0];
+        if (explicit) return explicit;
+        const tag = element.tagName.toLowerCase();
+        if (tag === "input") {
+          const type = (element as HTMLInputElement).type;
+          if (type === "hidden") return "";
+          if (type === "number") return "spinbutton";
+          if (type === "search") return "searchbox";
+        }
+        if (
+          tag === "select" &&
+          ((element as HTMLSelectElement).multiple ||
+            (element as HTMLSelectElement).size > 1)
+        )
+          return "listbox";
+        const landmark: Record<string, string> = {
+          nav: "navigation",
+          main: "main",
+          aside: "complementary",
+          search: "search",
+          form: "form",
+          section: "region",
+        };
+        if (landmark[tag]) return landmark[tag] ?? "";
+        if (
+          (tag === "header" || tag === "footer") &&
+          !element.parentElement?.closest("article, aside, main, nav, section")
+        )
+          return tag === "header" ? "banner" : "contentinfo";
+        return implicitRole(element);
+      };
+      // display:contents has no own box. Use its rendered composed content
+      // for position evidence, including bare text and slotted/shadow content.
+      const contractContentRects = (node: Node): DOMRect[] => {
+        if (node instanceof Element) {
+          const style = getComputedStyle(node);
+          if (
+            node.hasAttribute("hidden") ||
+            node.hasAttribute("inert") ||
+            node.getAttribute("aria-hidden") === "true" ||
+            style.display === "none" ||
+            style.contentVisibility === "hidden"
+          )
+            return [];
+          if (style.visibility === "visible" && node.getClientRects().length)
+            return [node.getBoundingClientRect()];
+        } else if (node.nodeType === Node.TEXT_NODE) {
+          const parent = node.parentElement;
+          if (parent && getComputedStyle(parent).visibility === "visible") {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return Array.from(range.getClientRects()).filter(
+              (rect) => rect.width > 0 && rect.height > 0,
+            );
+          }
+        }
+        return contractChildren(node).flatMap(contractContentRects);
+      };
+      const contractEntries: Array<{
+        role: (typeof contractRoleInput)[number];
+        name: string;
+        selector: string;
+        position: string;
+        rect: { x: number; y: number; width: number; height: number };
+      }> = [];
+      for (const element of contractElements(document)) {
+        const role = contractRole(element);
+        if (
+          !contractRoleInput.includes(
+            role as (typeof contractRoleInput)[number],
+          )
+        )
+          continue;
+        let exposed = true;
+        let child = element;
+        for (
+          let ancestor: Element | null = element;
+          ancestor;
+          child = ancestor, ancestor = contractParent(ancestor)
+        ) {
+          const style = getComputedStyle(ancestor);
+          if (
+            ancestor.hasAttribute("hidden") ||
+            ancestor.hasAttribute("inert") ||
+            ancestor.getAttribute("aria-hidden") === "true" ||
+            style.display === "none" ||
+            style.contentVisibility === "hidden"
+          ) {
+            exposed = false;
+            break;
+          }
+          if (ancestor.matches("details:not([open])") && ancestor !== element) {
+            const summary = ancestor.querySelector(":scope > summary");
+            if (child !== summary) {
+              exposed = false;
+              break;
+            }
+          }
+        }
+        // Visibility is inherited but can be overridden by a descendant;
+        // unlike display:none or inert, a hidden ancestor is not decisive.
+        if (!exposed || getComputedStyle(element).visibility !== "visible")
+          continue;
+        const rects = contractContentRects(element);
+        if (!rects.length) continue;
+        const name = contractName(element).replace(/\s+/g, " ").trim();
+        if (!name) continue;
+        const x = Math.min(...rects.map((rect) => rect.x));
+        const y = Math.min(...rects.map((rect) => rect.y));
+        const width = Math.max(...rects.map((rect) => rect.right)) - x;
+        const height = Math.max(...rects.map((rect) => rect.bottom)) - y;
+        const position: string[] = [];
+        for (
+          let current: Element | null = element;
+          current;
+          current =
+            current.parentElement ??
+            (current.getRootNode() instanceof ShadowRoot
+              ? (current.getRootNode() as ShadowRoot).host
+              : null)
+        ) {
+          const parent = current.parentNode;
+          position.unshift(
+            `${parent instanceof ShadowRoot ? "#shadow-root/" : ""}${current.tagName.toLowerCase()}:${Array.from(parent?.children ?? []).indexOf(current)}`,
+          );
+        }
+        contractEntries.push({
+          role: role as (typeof contractRoleInput)[number],
+          name,
+          selector: contractSelector(element),
+          position: position.join("/"),
+          rect: {
+            x: x + scrollX,
+            y: y + scrollY,
+            width,
+            height,
+          },
+        });
+      }
       return {
         version: 2,
+        interactionContract: {
+          version: 1,
+          status: "ran",
+          entries: contractEntries,
+        },
         ...(Number.parseFloat(getComputedStyle(root).fontSize) > 0
           ? { rootFontSize: Number.parseFloat(getComputedStyle(root).fontSize) }
           : {}),
@@ -10533,6 +10855,7 @@ async function observeWithTokens(
         fieldGroups,
         emptyRegions,
         repeatedContainers,
+        assumedContent,
         ...frameOrnaments,
         ...chromeDefaults,
         ...legibility,
@@ -10554,6 +10877,7 @@ async function observeWithTokens(
     {
       shellInput: observeOptions.shell,
       overlayInput: observeOptions.floatingOverlays ?? [],
+      contractRoleInput: contractRoles,
       tokenInput: normalizedTokens,
       axeTargets: axeHeadingTargets,
       maskSelectors: masks,

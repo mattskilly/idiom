@@ -24,6 +24,14 @@ export function effectiveAttribution(
   const originals = new Map<number, IdentifiedDecision>();
   for (const entry of raw) {
     const correction = entry.record;
+    // A ratification is no finding decision, and cannot be reattributed.
+    if (
+      correction.decision === "ratify" ||
+      correction.decision === "contract-removal" ||
+      correction.decision === "intent" ||
+      correction.decision === "correction"
+    )
+      continue;
     if (correction.decision !== "reattribute") {
       originals.set(entry.source.line, {
         source: entry.source,

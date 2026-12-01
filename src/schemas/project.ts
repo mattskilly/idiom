@@ -9,6 +9,14 @@ import {
   designDriftConfigSchema,
 } from "./design.js";
 import { invariantSchema, isGroupInvariant } from "./invariant.js";
+import {
+  type ContentStressProfile,
+  contentStressProfileSchema,
+  contentStressProfiles,
+  type StressProfile,
+  stressProfileSchema,
+  stressProfiles,
+} from "./stress.js";
 
 import {
   normalizeTargetTolerance,
@@ -362,6 +370,33 @@ export const copyConfigSchema = z
 export type CopyConfig = z.infer<typeof copyConfigSchema>;
 export type CopyPolicy = z.infer<typeof copyPolicySchema>;
 
+export {
+  type ContentStressProfile,
+  contentStressProfileSchema,
+  contentStressProfiles,
+  type StressProfile,
+  stressProfileSchema,
+  stressProfiles,
+} from "./stress.js";
+
+function uniqueArray<T extends z.ZodType<string>>(item: T) {
+  return z
+    .array(item)
+    .min(1)
+    .superRefine((values, context) => {
+      const seen = new Set<string>();
+      for (const [index, value] of values.entries()) {
+        if (seen.has(value))
+          context.addIssue({
+            code: "custom",
+            path: [index],
+            message: `duplicate entry ${JSON.stringify(value)}`,
+          });
+        seen.add(value);
+      }
+    });
+}
+
 export const checksConfigSchema = z
   .object({
     shellVisibility: z
@@ -453,6 +488,49 @@ export const checksConfigSchema = z
               ),
           )
           .optional(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * `idiom check --stress`: worst-case content and viewport profiles. The
+     * profiles a configured run uses (default all six), whether `check` and
+     * `check --gate` run them on every capture (`gate`), and the project's
+     * fixture hook for content profiles. No zod default: keeps config hashes
+     * stable for projects without it.
+     */
+    stress: z
+      .object({
+        profiles: uniqueArray(stressProfileSchema).optional(),
+        gate: z.boolean().optional(),
+        fixture: z
+          .object({
+            param: z
+              .string()
+              .regex(
+                /^[A-Za-z][A-Za-z0-9_-]*$/,
+                "must be a query parameter name: a letter, then letters, digits, - or _",
+              ),
+            flows: uniqueArray(z.string().min(1)).optional(),
+            profiles: uniqueArray(contentStressProfileSchema).optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * The Claude Code plugin's Stop hook (`idiom turn-end`): whether it runs a
+     * check at all, its run budget (resolved default 90000; capped below the
+     * hook's 120 s provider timeout), the severity that blocks (resolved
+     * default major) and how many blocking rounds a session epoch allows
+     * (resolved default 3). No zod default: keeps config hashes stable.
+     */
+    turnEnd: z
+      .object({
+        enabled: z.boolean().optional(),
+        budgetMs: z.number().int().min(1000).max(100_000).optional(),
+        failOn: z.enum(["blocker", "major", "minor"]).optional(),
+        rounds: z.number().int().min(1).max(8).optional(),
       })
       .strict()
       .optional(),
@@ -645,6 +723,15 @@ export const checksConfigSchema = z
       .object({ enabled: z.boolean().default(true) })
       .strict()
       .prefault({}),
+    /**
+     * Report page scripts that read navigator.webdriver or name the
+     * HeadlessChrome token or Idiom's globals, and capture as a person sees
+     * the page (webdriver reads false, the UA has no headless token).
+     */
+    automationSniffing: z
+      .object({ enabled: z.boolean().default(true) })
+      .strict()
+      .prefault({}),
     browserDefaultStyle: z
       .object({ enabled: z.boolean().default(true) })
       .strict()
@@ -759,6 +846,10 @@ export const checksConfigSchema = z
         /** Tightest letter-spacing (em) exempt on display-size text; 0 turns the exemption off. */
         displayTracking: z.number().finite().min(-1).max(0).default(-0.03),
       })
+      .strict()
+      .prefault({}),
+    inventedContent: z
+      .object({ enabled: z.boolean().default(true) })
       .strict()
       .prefault({}),
     toolbarLayout: z
@@ -1188,6 +1279,78 @@ export function resolveGateConfig(project: {
   };
 }
 
+export type StressSettings = {
+  /** The profiles a configured run uses; every profile when unset. */
+  profiles: StressProfile[];
+  /** `check` and `check --gate` run the profiles on every capture. */
+  gate: boolean;
+  fixture?:
+    | { param: string; flows?: string[]; profiles: ContentStressProfile[] }
+    | undefined;
+};
+
+/** `checks.stress` with its defaults applied. */
+export function resolveStressConfig(project: {
+  checks: { stress?: z.infer<typeof checksConfigSchema>["stress"] };
+}): StressSettings {
+  const stress = project.checks.stress;
+  const fixture = stress?.fixture;
+  return {
+    profiles: [...(stress?.profiles ?? stressProfiles)],
+    gate: stress?.gate === true,
+    ...(fixture === undefined
+      ? {}
+      : {
+          fixture: {
+            param: fixture.param,
+            ...(fixture.flows === undefined ? {} : { flows: fixture.flows }),
+            profiles: [...(fixture.profiles ?? contentStressProfiles)],
+          },
+        }),
+  };
+}
+
+export type TurnEndSettings = {
+  enabled: boolean;
+  budgetMs: number;
+  failOn: "blocker" | "major" | "minor";
+  rounds: number;
+};
+
+/** `checks.turnEnd` when unset: on, 90 s, major, three rounds. */
+export const DEFAULT_TURN_END: TurnEndSettings = {
+  enabled: true,
+  budgetMs: 90_000,
+  failOn: "major",
+  rounds: 3,
+};
+
+/** The turn-end check's settings; `undefined` (no project) is every default. */
+export function resolveTurnEndConfig(
+  project:
+    | {
+        checks: {
+          turnEnd?:
+            | {
+                enabled?: boolean | undefined;
+                budgetMs?: number | undefined;
+                failOn?: TurnEndSettings["failOn"] | undefined;
+                rounds?: number | undefined;
+              }
+            | undefined;
+        };
+      }
+    | undefined,
+): TurnEndSettings {
+  const block = project?.checks.turnEnd;
+  return {
+    enabled: block?.enabled ?? DEFAULT_TURN_END.enabled,
+    budgetMs: block?.budgetMs ?? DEFAULT_TURN_END.budgetMs,
+    failOn: block?.failOn ?? DEFAULT_TURN_END.failOn,
+    rounds: block?.rounds ?? DEFAULT_TURN_END.rounds,
+  };
+}
+
 export type BriefSettings = {
   sections: BriefSection[];
   references: BriefReference[];
@@ -1252,6 +1415,8 @@ const projectInputSchema = z
         /**
          * Make navigator.webdriver read false, for apps that turn motion off
          * under automation. No default: keeps existing config hashes stable.
+         * Unset, it follows `checks.automationSniffing.enabled` (masked when
+         * on); set, it wins (`false` shows the real value).
          */
         hideWebdriver: z.boolean().optional(),
         fullPage: z.boolean().default(true),
@@ -1370,6 +1535,23 @@ const projectInputSchema = z
         out: z.string().min(1).optional(),
         /** The state nightly creates tickets in when `ab ticket states` is unavailable; must be a triage-role state when discovery works. */
         triageState: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    /** `idiom learn --corrections`: learn from a person's edits of verified agent UI changes. */
+    learn: z
+      .object({
+        corrections: z
+          .object({
+            /** Off by default; on records verified origins and proposes. */
+            enabled: z.boolean().optional(),
+            /** Author or committer names or emails whose commits are an agent's. */
+            agentAuthors: z
+              .array(z.string().trim().min(1, "must not be blank"))
+              .optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),

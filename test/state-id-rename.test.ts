@@ -289,7 +289,7 @@ describe("path-unsafe state ids", () => {
           "--scope",
           "rule",
           "--reason",
-          "intended",
+          "intended by the design",
           "--project",
           root,
         ])

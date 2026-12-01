@@ -24,7 +24,10 @@ import {
   leftoverServerMessage,
   reapLeftoverServers,
 } from "../capture/server-registry.js";
+import type { ActorDependencies } from "../decisions/actor.js";
 import { IdiomError, RunFailure, type RunFailureJson } from "../errors.js";
+import { integrityCheck } from "../integrity/run.js";
+import type { VendoredDependencies } from "../integrity/vendored.js";
 import {
   MINIMUM_NODE,
   NODE_UPGRADE_HINT,
@@ -34,6 +37,7 @@ import { validateForRun } from "../preflight.js";
 import { preflightFindingNameRegistry } from "../review/names.js";
 import { isWebFlow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
+import { conditionLine, fromVendoredEdit } from "../unattended/condition.js";
 import { conditionStorePath, openConditions } from "../unattended/store.js";
 import {
   inspectSurfaces,
@@ -99,6 +103,13 @@ export type DoctorDependencies = {
   nodeVersion?: string | undefined;
   onLeftoverServer?: ((message: string) => void) | undefined;
   surfaces?: SurfaceDependencies | undefined;
+  /** The integrity check's seams (agent hints, plugin location). */
+  integrity?:
+    | {
+        actor?: ActorDependencies | undefined;
+        vendored?: VendoredDependencies | undefined;
+      }
+    | undefined;
 };
 
 const STEP_ORDER: DoctorStepId[] = [
@@ -222,6 +233,11 @@ export async function runDoctor(options: {
   const validated = config.value;
   conditions = await openDoctorConditions(
     validated.stateProjectDirectory ?? validated.projectDirectory,
+    {
+      projectDirectory: validated.projectDirectory,
+      cwd: options.cwd,
+      integrity: options.dependencies?.integrity,
+    },
   );
   steps.push({
     id: "config",
@@ -548,7 +564,58 @@ function elapsed(started: number): number {
   return Math.round(performance.now() - started);
 }
 
+/** Vendored Idiom files edited, found by this doctor run (mode `doctor`). */
+async function liveVendoredConditions(options: {
+  projectDirectory: string;
+  cwd?: string | undefined;
+  integrity?: DoctorDependencies["integrity"];
+}): Promise<DoctorCondition[]> {
+  try {
+    const result = await integrityCheck({
+      projectDirectory: options.projectDirectory,
+      cwd: options.cwd,
+      config: false,
+      actor: options.integrity?.actor,
+      vendoredDependencies: options.integrity?.vendored,
+    });
+    const now = new Date().toISOString();
+    return result.vendored.map((edit) => {
+      const condition = fromVendoredEdit({
+        mode: "gate",
+        path: edit.path,
+        detail: edit.detail,
+      });
+      return {
+        key: condition.key,
+        cause: condition.cause,
+        line: conditionLine(condition).replace(/^idiom gate:/, "idiom doctor:"),
+        mode: "doctor",
+        firstSeen: now,
+        lastSeen: now,
+        runs: 1,
+        advisory: true,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
 async function openDoctorConditions(
+  projectDirectory: string,
+  live?: Parameters<typeof liveVendoredConditions>[0] | undefined,
+): Promise<DoctorCondition[]> {
+  const found = live === undefined ? [] : await liveVendoredConditions(live);
+  const stored = await storedDoctorConditions(projectDirectory);
+  return [
+    ...stored,
+    ...found.filter(
+      (condition) => !stored.some((entry) => entry.key === condition.key),
+    ),
+  ];
+}
+
+async function storedDoctorConditions(
   projectDirectory: string,
 ): Promise<DoctorCondition[]> {
   try {

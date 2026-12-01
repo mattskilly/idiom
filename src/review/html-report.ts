@@ -21,6 +21,8 @@ import {
   acceptanceText,
   basisDescription,
 } from "../findings/presentation.js";
+import { interactionContractHtml } from "../interaction-contract/report.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
 import {
   type HumanFoundSummary,
   humanFoundLine,
@@ -38,6 +40,13 @@ import {
 import type { DesignDriftEvidence, Finding } from "../schemas/finding.js";
 import type { RuleOverride } from "../schemas/rules.js";
 import type { UnruledDecision } from "../schemas/ruling.js";
+import { stressLabel } from "../stress/select.js";
+import {
+  type KindSeverity,
+  kindSeverityText,
+  type StateSurfaceKind,
+  surfaceKindLabel,
+} from "../surface-kind.js";
 import type { AdvisoryReview } from "./advisory.js";
 import type { SuppressedFinding } from "./findings.js";
 import { describeSpread, type FindingGroup, isRepeated } from "./groups.js";
@@ -54,6 +63,7 @@ import {
   type PageReviewScope,
   pageFindingEvidence,
   type ReviewOutcome,
+  STRESS_LABEL,
 } from "./report.js";
 
 function deferredDecisionLabel(
@@ -66,6 +76,7 @@ function deferredDecisionLabel(
 }
 
 export type ReviewHtmlOptions = {
+  interactionContract?: InteractionContract | undefined;
   humanFound?: HumanFoundSummary | undefined;
   now?: Date | undefined;
   flow: string;
@@ -106,6 +117,10 @@ export type ReviewHtmlOptions = {
     | undefined;
   /** `check` only: first-seen ranges of this run's new findings, by introductionKey. */
   introductions?: ReadonlyMap<string, RecordedIntroduction> | undefined;
+  /** Each reviewed state's surface kind and where it came from. */
+  surfaceKinds?: StateSurfaceKind[] | undefined;
+  /** Findings whose severity a declared surface kind moved. */
+  kindSeverities?: KindSeverity[] | undefined;
 };
 
 function findingCard(
@@ -114,8 +129,12 @@ function findingCard(
   page?: PageReviewScope | undefined,
   screenshots?: ReadonlyMap<string, string>,
   introductions?: ReviewHtmlOptions["introductions"],
+  kindSeverities?: ReviewHtmlOptions["kindSeverities"],
 ): string {
   const introduction = findingIntroduction(finding, introductions);
+  const kindSeverity = kindSeverities?.find(
+    (item) => item.fingerprint === finding.fingerprint,
+  );
   const pageEvidence = pageFindingEvidence(finding, page);
   const severityOverride = severityOverrides?.find(
     (item) => item.fingerprint === finding.fingerprint,
@@ -131,9 +150,10 @@ function findingCard(
         : "Manual confirmation is required.";
   return `<article class="finding">
     <h4>${escapeHtml(finding.id)}: ${escapeHtml(finding.category)}</h4>
-    <div class="summary">${badge(finding.severity, finding.severity)} ${badge(finding.layer)}${finding.basisDetails?.kind === "judged" && finding.basisDetails.confidence !== undefined ? ` ${badge(`confidence ${finding.basisDetails.confidence}`)}` : ""}${finding.acknowledgement === undefined ? "" : ` ${badge(acknowledgementLabel(finding.acknowledgement))}`}</div>
+    <div class="summary">${badge(finding.severity, finding.severity)} ${badge(finding.layer)}${finding.basisDetails?.kind === "judged" && finding.basisDetails.confidence !== undefined ? ` ${badge(`confidence ${finding.basisDetails.confidence}`)}` : ""}${finding.acknowledgement === undefined ? "" : ` ${badge(acknowledgementLabel(finding.acknowledgement))}`}${finding.stress === undefined ? "" : ` ${badge(`stress: ${stressLabel(finding.stress)}`)}`}</div>
     ${finding.acknowledgement === undefined ? "" : `<p><strong>Acknowledged (${escapeHtml(finding.acknowledgement.reference)}):</strong> not counted toward --fail-on or as new.${finding.acknowledgement.note === undefined ? "" : ` Note: ${escapeHtml(finding.acknowledgement.note)}`}</p>`}
     ${introduction === undefined ? "" : `<p>${escapeHtml(appearedLine(introduction))}</p>`}
+    ${kindSeverity === undefined ? "" : `<p>${escapeHtml(kindSeverityText(kindSeverity))}</p>`}
     ${severityOverride === undefined ? "" : `<p><strong>Severity override:</strong> ${escapeHtml(severityOverride.original)} → ${escapeHtml(severityOverride.effective)} by rule ${escapeHtml(severityOverride.override.id)} (${escapeHtml(severityOverride.override.reason)})</p>`}
     ${finding.rule === undefined ? "" : `<p><strong>Guidance:</strong> ${escapeHtml(finding.rule)}</p>`}
     ${(finding.evidence.references?.length ?? 0) === 0 ? "" : `<p><strong>References:</strong> ${(finding.evidence.references ?? []).map((label) => escapeHtml(label)).join(" · ")}</p>`}
@@ -378,7 +398,10 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
   const stateSections = states
     .map((state) => {
       const tuples = options.tuples.filter((tuple) => tuple.state === state);
-      return `<section><h2>${escapeHtml(state)}</h2>${tuples
+      const stateKind = options.surfaceKinds?.find(
+        (entry) => entry.state === state,
+      );
+      return `<section><h2>${escapeHtml(state)}</h2>${stateKind === undefined ? "" : `<p class="meta">Surface kind: ${escapeHtml(surfaceKindLabel(stateKind))}</p>`}${tuples
         .map((tuple) => {
           const screenshot =
             tuple.screenshotPath === undefined
@@ -391,10 +414,10 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
               finding.colorScheme ===
                 (tuple.colorSchemeAxis ? tuple.colorScheme : undefined),
           );
-          return `<section class="panel"><h3>${escapeHtml(tuple.viewport)}${axisAware ? ` / ${escapeHtml(tuple.colorScheme ?? "light")}` : ""} (${tuple.width}×${tuple.height})${tuple.combination === undefined ? "" : ` [${escapeHtml(tuple.combination)}]`}${tuple.intermediateWidth ? escapeHtml(INTERMEDIATE_WIDTH_LABEL) : ""}</h3>
+          return `<section class="panel"><h3>${escapeHtml(tuple.viewport)}${axisAware ? ` / ${escapeHtml(tuple.colorScheme ?? "light")}` : ""} (${tuple.width}×${tuple.height})${tuple.combination === undefined ? "" : ` [${escapeHtml(tuple.combination)}]`}${tuple.intermediateWidth ? escapeHtml(INTERMEDIATE_WIDTH_LABEL) : ""}${escapeHtml(STRESS_LABEL(tuple))}</h3>
           ${tuple.design ? designTupleHtml(tuple, screenshot, options.screenshots) : screenshot === undefined ? (tuple.screenshotPath === undefined ? "" : `<p>${evidenceLink(tuple.screenshotPath, "Open screenshot (too large to inline in this report)")}</p>`) : `<img class="screenshot" src="${escapeHtmlAttribute(screenshot)}" alt="${escapeHtmlAttribute(`${state} at ${tuple.viewport}${axisAware ? ` in ${tuple.colorScheme}` : ""}`)}">`}
           ${tuple.failure === undefined ? "" : `<p><strong>Capture failure:</strong> ${escapeHtml(tuple.failure.message)} (${evidenceLink(tuple.metadataPath, "metadata")})</p>`}
-          ${findings.length === 0 ? (tuple.failure?.budgetDeferred ? "<p>Review deferred: budget reached before this state.</p>" : tuple.failure?.hostDeferred ? "<p>Review deferred for this coordinate.</p>" : "<p>No findings.</p>") : findings.map((finding) => findingCard(finding, options.severityOverrides, options.page, options.screenshots, options.introductions)).join("")}
+          ${findings.length === 0 ? (tuple.failure?.budgetDeferred ? "<p>Review deferred: budget reached before this state.</p>" : tuple.failure?.hostDeferred ? "<p>Review deferred for this coordinate.</p>" : "<p>No findings.</p>") : findings.map((finding) => findingCard(finding, options.severityOverrides, options.page, options.screenshots, options.introductions, options.kindSeverities)).join("")}
           </section>`;
         })
         .join("")}</section>`;
@@ -414,6 +437,9 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
             const severityOverride = options.severityOverrides?.find(
               (item) => item.fingerprint === finding.fingerprint,
             );
+            const kindSeverity = options.kindSeverities?.find(
+              (item) => item.fingerprint === finding.fingerprint,
+            );
             const decisionLabel = deferredDecisionLabel(
               finding,
               options.deferredDecisionTargets,
@@ -424,8 +450,10 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
                 options.severityOverrides,
                 options.page,
                 options.screenshots,
+                undefined,
+                options.kindSeverities,
               )}`;
-            return `<li><strong>${escapeHtml(finding.id)}</strong> ${decisionLabel} (${escapeHtml(finding.severity)}, ${escapeHtml(finding.layer)}) — ${escapeHtml(finding.flow)} / ${escapeHtml(finding.state)} / ${escapeHtml(finding.viewport)}${finding.colorScheme === undefined ? "" : ` / ${escapeHtml(finding.colorScheme)}`}${finding.combination === undefined ? "" : ` [${escapeHtml(finding.combination)}]`} — ${escapeHtml(basisDescription(finding))} — ${escapeHtml(finding.explanation)}${severityOverride === undefined ? "" : ` — Severity override: ${escapeHtml(severityOverride.original)} → ${escapeHtml(severityOverride.effective)} by rule ${escapeHtml(severityOverride.override.id)} (${escapeHtml(severityOverride.override.reason)})`}</li>`;
+            return `<li><strong>${escapeHtml(finding.id)}</strong> ${decisionLabel} (${escapeHtml(finding.severity)}, ${escapeHtml(finding.layer)}) — ${escapeHtml(finding.flow)} / ${escapeHtml(finding.state)} / ${escapeHtml(finding.viewport)}${finding.colorScheme === undefined ? "" : ` / ${escapeHtml(finding.colorScheme)}`}${finding.combination === undefined ? "" : ` [${escapeHtml(finding.combination)}]`} — ${escapeHtml(basisDescription(finding))} — ${escapeHtml(finding.explanation)}${kindSeverity === undefined ? "" : ` — ${escapeHtml(kindSeverityText(kindSeverity))}`}${severityOverride === undefined ? "" : ` — Severity override: ${escapeHtml(severityOverride.original)} → ${escapeHtml(severityOverride.effective)} by rule ${escapeHtml(severityOverride.override.id)} (${escapeHtml(severityOverride.override.reason)})`}</li>`;
           })
           .join("")}</ul>`
   }</section>`;
@@ -439,7 +467,7 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
       : `<section><h2>Page-review scope</h2><ul><li>Page: ${escapeHtml(options.page.url)}</li><li>Brief: ${escapeHtml(options.page.brief ?? "not supplied")}</li><li>Art direction: ${escapeHtml(options.page.direction ?? "not supplied")}</li><li>Focus areas: ${escapeHtml(options.page.focus.length === 0 ? "none" : options.page.focus.join(", "))}</li></ul><p>Only the brief is the source of truth for the offer and every statistic; claims were not fact-checked against the web.</p></section>`;
   return renderHtmlDocument({
     title: `${heading} review: ${options.flow}`,
-    body: `<header><h1>${escapeHtml(heading)} review: ${escapeHtml(options.flow)}</h1><p class="meta">${options.outcome.kind === "quick" ? "Source commit" : "Captured commit"}: ${escapeHtml(options.commit)}${options.outcome.kind === "quick" ? " (live URL capture; no Git source identity)" : ""}</p>${options.build === undefined ? "" : `<p class="meta">Production build: ${escapeHtml(options.build.id)}</p>`}${(options.reportCoverage?.runDiagnostics ?? []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<div class="summary">${badge(`${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}`)}${options.outcome.kind === "quick" || options.page !== undefined ? "" : ` ${badge(`${modelDecisionCount} unruled decision${modelDecisionCount === 1 ? "" : "s"}`)}`}${questionCount === 0 ? "" : ` ${badge(`${questionCount} design system question${questionCount === 1 ? "" : "s"}`)}`} ${badge(options.outcome.kind, options.outcome.kind === "full" ? "good" : "neutral")}</div>${humanFoundParagraph(options)}<p>${escapeHtml(outcome)}</p>${truncatedReferences}${deterministicContext}${evidenceLimits}<p class="muted">${options.outcome.kind === "quick" || options.page !== undefined ? "Each finding is reported independently." : "Findings and unruled decisions are independent. Findings are decided through idiom decide; rulings are recorded only through idiom ruling."}</p></header>${repeatedSection(options)}${options.reportCoverage === undefined ? "" : renderCoverageHtml(options.reportCoverage, false)}${pageScope}${designSystemSection(options)}${unruledSection(options)}${stateSections}${acknowledgementsSection(options.acknowledgementLapses ?? [])}${suppressedSection(options.suppressed ?? [])}${deferredSection}${coverageTable(options)}${advisorySection(options.advisory)}${quickLimits}`,
+    body: `<header><h1>${escapeHtml(heading)} review: ${escapeHtml(options.flow)}</h1><p class="meta">${options.outcome.kind === "quick" ? "Source commit" : "Captured commit"}: ${escapeHtml(options.commit)}${options.outcome.kind === "quick" ? " (live URL capture; no Git source identity)" : ""}</p>${options.build === undefined ? "" : `<p class="meta">Production build: ${escapeHtml(options.build.id)}</p>`}${(options.reportCoverage?.runDiagnostics ?? []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<div class="summary">${badge(`${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}`)}${options.outcome.kind === "quick" || options.page !== undefined ? "" : ` ${badge(`${modelDecisionCount} unruled decision${modelDecisionCount === 1 ? "" : "s"}`)}`}${questionCount === 0 ? "" : ` ${badge(`${questionCount} design system question${questionCount === 1 ? "" : "s"}`)}`} ${badge(options.outcome.kind, options.outcome.kind === "full" ? "good" : "neutral")}</div>${humanFoundParagraph(options)}<p>${escapeHtml(outcome)}</p>${truncatedReferences}${deterministicContext}${evidenceLimits}<p class="muted">${options.outcome.kind === "quick" || options.page !== undefined ? "Each finding is reported independently." : "Findings and unruled decisions are independent. Findings are decided through idiom decide; rulings are recorded only through idiom ruling."}</p></header>${interactionContractHtml(options.interactionContract)}${repeatedSection(options)}${options.reportCoverage === undefined ? "" : renderCoverageHtml(options.reportCoverage, false)}${pageScope}${designSystemSection(options)}${unruledSection(options)}${stateSections}${acknowledgementsSection(options.acknowledgementLapses ?? [])}${suppressedSection(options.suppressed ?? [])}${deferredSection}${coverageTable(options)}${advisorySection(options.advisory)}${quickLimits}`,
     printable: true,
   });
 }

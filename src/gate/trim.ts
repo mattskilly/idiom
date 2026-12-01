@@ -64,6 +64,7 @@ export function trimToBudget(options: {
   budgetMs: number;
   probeTargetMs: number;
   probeBudgetMs?: number | undefined;
+  stress?: { profiles: number; scheme: string } | undefined;
 }): TrimResult {
   let states = options.states.map((state) => ({
     ...state,
@@ -80,6 +81,7 @@ export function trimToBudget(options: {
       concurrency: options.concurrency,
       probeBudgetMs,
       probeTargetMs: options.probeTargetMs,
+      stress: options.stress,
     });
   let current = estimate();
   const over = () => current.totalMs > options.budgetMs;

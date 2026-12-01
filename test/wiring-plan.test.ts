@@ -20,6 +20,7 @@ import {
   initProject,
   initSummaryLines,
 } from "../src/commands/init.js";
+import { CLAUDE_HOOK_COMMAND } from "../src/wiring/claude-hook.js";
 import { DESIGN_QA_BODY } from "../src/wiring/instructions.js";
 import { planWiring } from "../src/wiring/plan.js";
 import { renderWiringPlan, runWiring } from "../src/wiring/run.js";
@@ -85,6 +86,7 @@ test("the plan lists every surface with its default and reason", async () => {
   ).toEqual([
     ["agents", true, "create"],
     ["claude", true, "update"],
+    ["claude-hook", true, "create"],
     ["cursor", true, "create"],
     ["github", true, "create"],
     ["husky", false, "skipped"],
@@ -152,7 +154,7 @@ test("--yes applies the safe defaults only, and reruns change nothing", async ()
   const again = await runWiring(root, { yes: true }, seams, () => {});
   expect(
     again.proposals.filter((row) => row.selected).map((row) => row.disposition),
-  ).toEqual(["unchanged", "unchanged", "unchanged", "unchanged"]);
+  ).toEqual(["unchanged", "unchanged", "unchanged", "unchanged", "unchanged"]);
   expect(await snapshot(root)).toEqual(after);
 });
 
@@ -204,6 +206,7 @@ test("explicit opt-ins wire the hook, nightly and landing rule", async () => {
   ).toEqual([
     "agents",
     "claude",
+    "claude-hook",
     "cursor",
     "github",
     "husky",
@@ -213,7 +216,13 @@ test("explicit opt-ins wire the hook, nightly and landing rule", async () => {
 });
 
 test("each surface can be skipped individually and stays byte-identical", async () => {
-  for (const surface of ["agents", "claude", "cursor", "github"] as const) {
+  for (const surface of [
+    "agents",
+    "claude",
+    "claude-hook",
+    "cursor",
+    "github",
+  ] as const) {
     const root = await project();
     const before = await snapshot(root);
     const report = await runWiring(
@@ -229,6 +238,7 @@ test("each surface can be skipped individually and stays byte-identical", async 
       if (
         (surface === "agents" && path === "AGENTS.md") ||
         (surface === "claude" && path === "CLAUDE.md") ||
+        (surface === "claude-hook" && path.startsWith(".claude/")) ||
         (surface === "cursor" && path.startsWith(".cursor/")) ||
         (surface === "github" && path.startsWith(".github/"))
       )
@@ -448,4 +458,63 @@ test("CLI: dry-run previews; invalid combinations and ids are refused", async ()
   const flows = await cli(root, ["--wire", "--flows"]);
   expect(flows.code).not.toBe(0);
   expect(flows.stderr).toContain("--wire only wires");
+});
+
+test("the Claude Code hook merges into existing settings and leaves with agent.hooks: false", async () => {
+  const root = await project();
+  await mkdir(join(root, ".claude"));
+  await mkdir(join(root, ".idiom"));
+  const settings = {
+    permissions: { allow: ["Bash(ls)"] },
+    hooks: {
+      PostToolUse: [
+        { matcher: "Bash", hooks: [{ type: "command", command: "echo hi" }] },
+      ],
+    },
+  };
+  await writeFile(
+    join(root, ".claude/settings.json"),
+    `${JSON.stringify(settings, null, 2)}\n`,
+  );
+  await runWiring(root, { yes: true }, seams, () => {});
+  const wired = JSON.parse(
+    await readFile(join(root, ".claude/settings.json"), "utf8"),
+  );
+  expect(wired.permissions).toEqual(settings.permissions);
+  expect(wired.hooks.PostToolUse[0]).toEqual(settings.hooks.PostToolUse[0]);
+  expect(wired.hooks.PostToolUse[1].hooks[0].command).toBe(CLAUDE_HOOK_COMMAND);
+  await writeFile(
+    join(root, ".idiom/project.json"),
+    JSON.stringify({ version: 1, agent: { hooks: false } }),
+  );
+  const plan = await planWiring(root, {}, seams);
+  expect(
+    plan.proposals.find((row) => row.surface === "claude-hook"),
+  ).toMatchObject({ disposition: "update", reason: /agent.hooks is false/ });
+  await runWiring(root, { yes: true }, seams, () => {});
+  expect(
+    JSON.parse(await readFile(join(root, ".claude/settings.json"), "utf8")),
+  ).toEqual(settings);
+  const again = await planWiring(root, {}, seams);
+  expect(
+    again.proposals.find((row) => row.surface === "claude-hook")?.disposition,
+  ).toBe("unchanged");
+});
+
+test("a symlinked .claude/settings.json is protected and the other rows still apply", async () => {
+  const root = await project();
+  await mkdir(join(root, ".claude"));
+  await writeFile(join(root, "elsewhere.json"), "{}\n");
+  await symlink(
+    join(root, "elsewhere.json"),
+    join(root, ".claude/settings.json"),
+  );
+  const report = await runWiring(root, { yes: true }, seams, () => {});
+  expect(
+    report.proposals.find((row) => row.surface === "claude-hook")?.disposition,
+  ).toBe("protected");
+  expect(await readFile(join(root, "elsewhere.json"), "utf8")).toBe("{}\n");
+  expect(await readFile(join(root, "AGENTS.md"), "utf8")).toContain(
+    DESIGN_QA_BODY,
+  );
 });

@@ -2,6 +2,10 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
+import {
+  designVerdictContract,
+  designVerdictFindingContract,
+} from "../src/interface/contracts.js";
 import { findingSchema } from "../src/schemas/finding.js";
 import { flowSchema } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
@@ -275,4 +279,13 @@ describe("docs/schemas.md record examples", () => {
       }
     },
   );
+});
+
+test("the design verdict section lists every field of the published contract", () => {
+  const fence = sectionFences("## Design verdict");
+  for (const key of [
+    ...Object.keys(designVerdictContract.shape),
+    ...Object.keys(designVerdictFindingContract.shape),
+  ])
+    expect(fence, key).toMatch(new RegExp(`\\b${key}\\??:`));
 });

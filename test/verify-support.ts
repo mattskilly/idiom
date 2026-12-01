@@ -155,6 +155,7 @@ export function artifactV2(
 ): ObservationArtifact {
   return {
     version: 2,
+    interactionContract: { version: 1, status: "ran", entries: [] },
     viewport: { width: 800, height: 600 },
     document: {
       scrollWidth: 800,

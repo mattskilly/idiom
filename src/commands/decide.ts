@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
@@ -9,12 +10,15 @@ import {
 import {
   type Actor,
   type ActorDependencies,
+  newActor,
   resolveActor,
 } from "../decisions/actor.js";
 import {
   acknowledgements as acknowledgementEntries,
   appendAcknowledgement,
   appendDecision,
+  appendDecisionBatch,
+  appendRatifications,
   appendRulingDecision,
   decisionLogPath,
   judgments,
@@ -22,9 +26,15 @@ import {
 } from "../decisions/log.js";
 import { pendingDecisions } from "../decisions/pending.js";
 import { decisionQuestion } from "../decisions/question.js";
+import { MIN_ACCEPT_REASON, requireWaiverReason } from "../decisions/reason.js";
 import { reattributeDecisions } from "../decisions/reattribute.js";
 import { IdiomError } from "../errors.js";
 import { acceptanceText } from "../findings/presentation.js";
+import { type Loosened, loosenedLine, ratifyKey } from "../integrity/config.js";
+import { integrityCheck } from "../integrity/run.js";
+import type { VendoredDependencies } from "../integrity/vendored.js";
+import { parseContractRemoval } from "../interaction-contract/authorization.js";
+import { interactionKey } from "../interaction-contract/schema.js";
 import { findProjectDirectory, resolveProjectArgument } from "../project.js";
 import {
   type CatalogFinding,
@@ -44,6 +54,7 @@ import { type RulingAnswer, rulingAnswer } from "../rulings/answer.js";
 import { readEffectiveLaw } from "../rulings/effective.js";
 import { lookupUnruledDecision } from "../rulings/lookup.js";
 import type { Decision } from "../schemas/decision.js";
+import { contractRemovalDecisionSchema } from "../schemas/decision.js";
 import type { Finding } from "../schemas/finding.js";
 import type { PendingDecision } from "../schemas/pending-decision.js";
 import { loadProjectContext } from "../validation.js";
@@ -65,6 +76,8 @@ export type DecisionPrompt = (
 
 export type DecideDependencies = {
   actor?: ActorDependencies | undefined;
+  /** --ratify: the integrity check's plugin and vendored seams. */
+  vendored?: VendoredDependencies | undefined;
   prompt?: DecisionPrompt | undefined;
   now?: (() => Date) | undefined;
 };
@@ -88,6 +101,12 @@ export type DecideResult = {
   listed?: boolean | undefined;
   /** Set by --list: every lineage's lifecycle. */
   lifecycles?: FindingLifecycle[] | undefined;
+};
+
+export type RatifyResult = {
+  path: string;
+  /** The loosenings recorded, possibly none. */
+  ratified: Loosened[];
 };
 
 function trimmedReason(reason: string | undefined): string | undefined {
@@ -175,15 +194,23 @@ function defaultPrompt(write: (message: string) => void): DecisionPrompt {
       );
       if (action === "s" || action === "skip") return { action: "skip" };
       if (action === "q" || action === "quit") return { action: "quit" };
-      const reasonInput = (
-        await readline.question("Reason (optional): ")
-      ).trim();
-      const reason = reasonInput === "" ? undefined : reasonInput;
+      const askReason = async (required: boolean) => {
+        if (!required) {
+          const input = (await readline.question("Reason (optional): ")).trim();
+          return input === "" ? undefined : input;
+        }
+        let input: string;
+        do {
+          input = (
+            await readline.question(
+              `Reason (required, at least ${MIN_ACCEPT_REASON} characters): `,
+            )
+          ).trim();
+        } while (input.length < MIN_ACCEPT_REASON);
+        return input;
+      };
       if (action === "a" || action === "accept")
-        return {
-          action: "accept",
-          ...(reason === undefined ? {} : { reason }),
-        };
+        return { action: "accept", reason: await askReason(true) };
       let scope: string;
       do {
         scope = (
@@ -195,6 +222,7 @@ function defaultPrompt(write: (message: string) => void): DecisionPrompt {
           .toLowerCase();
         if (scope === "") scope = "instance";
       } while (scope !== "instance" && scope !== "rule");
+      const reason = await askReason(scope === "rule");
       return {
         action: "reject",
         scope,
@@ -242,6 +270,8 @@ export async function decideCommand(
     reason?: string | undefined;
     /** Internal adapter option: validate without normalizing human text. */
     preserveReason?: boolean | undefined;
+    /** Internal adapter option: the input name a refused reason names (MCP: `reason`). */
+    reasonField?: string | undefined;
     list?: boolean | undefined;
     /** With --list: the caller prints the lifecycles as JSON instead. */
     json?: boolean | undefined;
@@ -519,12 +549,10 @@ export async function decideCommand(
       throw new IdiomError(
         `${flag} applies to one finding; --scope does not apply`,
       );
-    if (options.reason !== undefined)
-      throw new IdiomError(
-        options.ack !== undefined
-          ? "--ack records a note with --note, not --reason"
-          : "--unack takes no --reason",
-      );
+    if (options.unack === true && options.reason !== undefined)
+      throw new IdiomError("--unack takes no --reason");
+    if (options.note !== undefined && options.reason !== undefined)
+      throw new IdiomError("provide only one of --note or --reason with --ack");
     if (options.group !== undefined)
       throw new IdiomError(`${flag} applies to one --finding, not a --group`);
     if (options.unack === true && options.note !== undefined)
@@ -534,6 +562,14 @@ export async function decideCommand(
     if (options.finding === undefined)
       throw new IdiomError(`${flag} requires a finding id`);
     let note: string | undefined;
+    if (options.reason !== undefined) {
+      const normalized = requireWaiverReason(
+        options.reason,
+        "ack",
+        options.reasonField,
+      );
+      note = options.preserveReason ? options.reason : normalized;
+    }
     if (options.note !== undefined) {
       if (options.note.trim() === "")
         throw new IdiomError("--note must not be blank");
@@ -632,10 +668,16 @@ export async function decideCommand(
       throw new IdiomError("--choose applies to one --finding, not a --group");
     if (options.choose !== undefined && options.scope !== undefined)
       throw new IdiomError("--scope applies only to --reject");
-    const normalizedReason = trimmedReason(options.reason);
-    const reason = options.preserveReason ? options.reason : normalizedReason;
     if (options.accept && options.scope !== undefined)
       throw new IdiomError("--scope applies only to --reject");
+    // An accept waives a finding at turn-end and a rule-scope reject hides
+    // it everywhere: both need words a person can read later.
+    if (options.accept)
+      requireWaiverReason(options.reason, "accept", options.reasonField);
+    else if (options.reject && options.scope === "rule")
+      requireWaiverReason(options.reason, "rule-reject", options.reasonField);
+    const normalizedReason = trimmedReason(options.reason);
+    const reason = options.preserveReason ? options.reason : normalizedReason;
     if (options.group !== undefined) {
       const group = await findGroup(catalog.runs, options.group);
       await persistCatalogFindingNames(catalog);
@@ -725,6 +767,10 @@ export async function decideCommand(
       skipped += 1;
       continue;
     }
+    if (response.action === "accept")
+      requireWaiverReason(response.reason, "accept");
+    else if (response.action === "reject" && response.scope === "rule")
+      requireWaiverReason(response.reason, "rule-reject");
     const reason = response.reason?.trim();
     const designChoice =
       response.action === "choose"
@@ -753,4 +799,123 @@ export async function decideCommand(
     rejected,
     skipped,
   };
+}
+
+/**
+ * `idiom decide --ratify --reason "<why>"`: a person accepts every check
+ * setting this change loosened, one record each, so the gate judges again.
+ * The actor comes from the environment alone: any agent hint refuses, and
+ * `--actor` is not accepted, so no agent can claim to be the person.
+ */
+export async function ratifyCommand(options: {
+  project?: string | undefined;
+  cwd?: string | undefined;
+  reason?: string | undefined;
+  dependencies?: DecideDependencies | undefined;
+  write?: ((message: string) => void) | undefined;
+}): Promise<RatifyResult> {
+  const reason = requireWaiverReason(options.reason, "ratify");
+  const projectDirectory = await findProjectDirectory(
+    resolveProjectArgument(options.project, options.cwd),
+  );
+  const actor = await resolveActor({
+    cwd: options.cwd,
+    projectDirectory,
+    dependencies: options.dependencies?.actor,
+  });
+  if (actor.actor !== "human")
+    throw new IdiomError(
+      `only a person can ratify a loosened check: run idiom decide --ratify in your own terminal, or commit the change yourself (detected: ${actor.agent ?? "agent"})`,
+    );
+  const context = await loadProjectContext({
+    project: options.project,
+    cwd: options.cwd,
+  });
+  const state = context.stateProjectDirectory ?? context.projectDirectory;
+  const integrity = await integrityCheck({
+    projectDirectory: context.projectDirectory,
+    stateDirectory: state,
+    cwd: options.cwd,
+    actor: options.dependencies?.actor,
+    vendored: false,
+  });
+  const write = options.write ?? (() => undefined);
+  const path = decisionLogPath(state);
+  if (integrity.loosened.length === 0) {
+    write("Nothing to ratify: no check setting is loosened against the base.");
+    return { path, ratified: [] };
+  }
+  let commit = "unknown";
+  try {
+    commit = (
+      await readGit(context.projectDirectory, ["rev-parse", "HEAD"])
+    ).trim();
+  } catch {
+    /* A project need not be a Git checkout. */
+  }
+  const at = (options.dependencies?.now?.() ?? new Date()).toISOString();
+  await appendRatifications(
+    state,
+    integrity.loosened.map((loosened) => ({
+      at,
+      commit,
+      ...ratifyKey(loosened),
+      decision: "ratify" as const,
+      subject: {
+        file: loosened.file,
+        path: loosened.path,
+        from: loosened.from,
+        to: loosened.to,
+      },
+      reason,
+      actor: "human" as const,
+    })),
+  );
+  for (const loosened of integrity.loosened)
+    write(
+      `Ratified ${loosenedLine(loosened).replace(/^config loosened: /, "")}`,
+    );
+  return { path, ratified: integrity.loosened };
+}
+
+/** A project-wide, reasoned authorization, separate from finding judgments. */
+export async function contractRemovalCommand(options: {
+  removal: string;
+  reason?: string | undefined;
+  project?: string | undefined;
+  cwd?: string | undefined;
+  dependencies?: DecideDependencies | undefined;
+}): Promise<string> {
+  const subject = parseContractRemoval(options.removal);
+  const reason = requireWaiverReason(options.reason, "contract-removal");
+  const context = await loadProjectContext(options);
+  const state = context.stateProjectDirectory ?? context.projectDirectory;
+  const attribution = await resolveActor({
+    projectDirectory: context.projectDirectory,
+    cwd: options.cwd,
+    dependencies: options.dependencies?.actor,
+  });
+  let commit = "unknown";
+  try {
+    commit = (
+      await readGit(context.projectDirectory, ["rev-parse", "HEAD"])
+    ).trim();
+  } catch {
+    /* Git is optional. */
+  }
+  const fingerprint = createHash("sha256")
+    .update(interactionKey(subject))
+    .digest("hex");
+  return appendDecisionBatch(state, [
+    contractRemovalDecisionSchema.parse({
+      at: (options.dependencies?.now?.() ?? new Date()).toISOString(),
+      commit,
+      findingId: `contract-removal:${fingerprint}`,
+      fingerprint,
+      decision: "contract-removal",
+      subject,
+      reason,
+      ...newActor(attribution),
+    }),
+  ]);
 }

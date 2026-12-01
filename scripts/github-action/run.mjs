@@ -2,10 +2,12 @@ import {
   appendFile,
   copyFile,
   cp,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,8 +24,8 @@ import {
   validateInputs,
   validateSummary,
 } from "./common.mjs";
-
 import { stageComparison, stageCurrent } from "./evidence.mjs";
+import { quickPolicy, runQuickReview } from "./quick.mjs";
 import { renderIndex, renderRootIndex } from "./report.mjs";
 import {
   previousHead,
@@ -39,7 +41,10 @@ export function environmentInputs(env = process.env) {
     flow: env.IDIOM_ACTION_FLOW,
     project: env.IDIOM_ACTION_PROJECT ?? ".",
     version: env.IDIOM_ACTION_VERSION ?? "latest",
-    failOn: env.IDIOM_ACTION_FAIL_ON ?? "major",
+    failOn: env.IDIOM_ACTION_FAIL_ON ?? "",
+    url: env.IDIOM_ACTION_URL ?? "",
+    start: env.IDIOM_ACTION_START ?? "",
+    readyUrl: env.IDIOM_ACTION_READY_URL ?? "",
     setup: env.IDIOM_ACTION_SETUP ?? "npm ci",
   };
 }
@@ -97,13 +102,17 @@ export async function runAction({
   await writeFile(log, "");
   const ownedWorktrees = [];
   let repository;
-  const run = (file, args, directory = cwd) =>
-    execute(file, args, { cwd: directory, env, log });
+  const run = (file, args, directory = cwd, signal) =>
+    execute(file, args, { cwd: directory, env, log, signal });
   const git = (args, directory = repository ?? cwd) =>
     run("git", args, directory);
   try {
-    validateInputs(inputs);
-    const resolved = resolveEvent(env.GITHUB_EVENT_NAME, event, env);
+    const deployment = env.GITHUB_EVENT_NAME === "deployment_status";
+    const resolved = deployment
+      ? { mode: "deployment_status", head: event.deployment?.sha }
+      : resolveEvent(env.GITHUB_EVENT_NAME, event, env);
+    if (!fullSha(resolved.head))
+      throw new Error("event head must contain a full commit hash");
     result.mode = resolved.mode;
     result.head = resolved.head;
     if (resolved.pr) {
@@ -112,10 +121,50 @@ export async function runAction({
         resolved.pr.head.repo?.full_name !== resolved.pr.base.repo?.full_name;
     }
     repository = await git(["rev-parse", "--show-toplevel"], cwd);
-    if ((await git(["rev-parse", "--is-shallow-repository"])) === "true")
+    try {
+      await git(["cat-file", "-e", `${result.head}^{commit}`]);
+    } catch {
       throw new Error(
-        "Full Git history is required; use actions/checkout with fetch-depth: 0",
+        `Missing commit ${result.head}; fetch PR head/full history (fetch-depth: 0)`,
       );
+    }
+    const headTree = join(scratch, "after");
+    await git(["worktree", "add", "--detach", headTree, result.head]);
+    ownedWorktrees.push(headTree);
+    const headProject = await evidencePath(
+      headTree,
+      beneath(headTree, inputs.project),
+    );
+    if (!(await stat(headProject)).isDirectory())
+      throw new Error("project must be a directory");
+    let configured = true;
+    try {
+      await lstat(join(headProject, ".idiom"));
+    } catch (error) {
+      if (error.code === "ENOENT") configured = false;
+      else throw error;
+    }
+    if (!configured) {
+      Object.assign(result, {
+        reviewMode: "quick",
+        ...quickPolicy(inputs.failOn),
+        findings: [],
+      });
+      if (deployment && event.deployment_status?.state !== "success") {
+        result.skipped = {
+          line: "Deployment is not successful; quick review skipped.",
+        };
+        return { result, resultFile, evidence };
+      }
+    } else {
+      result.failOn = inputs.failOn?.trim() || "major";
+      if (deployment) resolveEvent(env.GITHUB_EVENT_NAME, event, env);
+      if ((await git(["rev-parse", "--is-shallow-repository"])) === "true")
+        throw new Error(
+          "Full Git history is required; use actions/checkout with fetch-depth: 0",
+        );
+    }
+    validateInputs(inputs, { quick: result.reviewMode === "quick" });
     const present = async (sha) => {
       try {
         await git(["cat-file", "-e", `${sha}^{commit}`]);
@@ -129,13 +178,13 @@ export async function runAction({
         ? "fetch PR base/head and full history (fetch-depth: 0)"
         : "fetch full history (fetch-depth: 0)";
     // push checks its previous commit below: a missing one falls back.
-    for (const sha of result.mode === "push"
+    for (const sha of result.reviewMode === "quick" || result.mode === "push"
       ? [result.head]
       : [resolved.base, result.head])
       if (sha !== undefined && !(await present(sha)))
         throw new Error(`Missing commit ${sha}; ${fetchHint}`);
-    let base = resolved.base;
-    if (result.mode === "push") {
+    let base = result.reviewMode === "quick" ? undefined : resolved.base;
+    if (result.reviewMode !== "quick" && result.mode === "push") {
       // A new branch has no previous commit; a force push's may be gone.
       if (base !== undefined && !(await present(base))) {
         result.notices.push(
@@ -183,9 +232,33 @@ export async function runAction({
             "chromium",
           ])
       : async () => {};
-    const idiom = (args, directory) =>
-      run(cli[0], [...cli.slice(1), ...args], directory);
-    const trees = new Map();
+    const idiom = (args, directory, signal) =>
+      run(cli[0], [...cli.slice(1), ...args], directory, signal);
+    if (result.reviewMode === "quick") {
+      await runQuickReview({
+        inputs,
+        result,
+        evidence,
+        project: headProject,
+        tree: headTree,
+        idiom,
+        run,
+        installBrowsers,
+        env,
+        log,
+      });
+      return { result, resultFile, evidence };
+    }
+    const trees = new Map([
+      [
+        "after",
+        Promise.resolve({
+          side: "after",
+          tree: headTree,
+          project: headProject,
+        }),
+      ],
+    ]);
     // Each revision gets one worktree and one setup, shared by every flow.
     const worktree = (side, sha) => {
       if (!trees.has(side))
@@ -625,7 +698,7 @@ export async function runAction({
     if (env.GITHUB_OUTPUT)
       await appendFile(
         env.GITHUB_OUTPUT,
-        `evidence-directory=${evidence}\nresult-file=${resultFile}\nbaseline-sha=${result.baseline ?? ""}\noutcome=${outcome(result)}\nnew-findings=${result.flows.reduce((sum, entry) => sum + (entry.summary?.findings.length ?? 0), 0)}\n`,
+        `evidence-directory=${evidence}\nresult-file=${resultFile}\nbaseline-sha=${result.baseline ?? ""}\noutcome=${outcome(result)}\nadvisory=${result.advisory === true}\nnew-findings=${result.reviewMode === "quick" ? result.findings.length : result.flows.reduce((sum, entry) => sum + (entry.summary?.findings.length ?? 0), 0)}\n`,
       );
   }
   return { result, resultFile, evidence };
@@ -653,6 +726,14 @@ if (
           result.operationalErrors.push(
             `${key}: ${process.env[key] ?? "unavailable"}`,
           );
+      await writeFile(
+        process.env.IDIOM_ACTION_RESULT,
+        `${JSON.stringify(result, null, 2)}\n`,
+      );
+      if (result.advisory && result.operationalErrors.length)
+        console.warn(
+          `::warning::${result.operationalErrors.join("; ").replace(/[\r\n]/g, " ")}`,
+        );
       const passed = gate(result);
       if (passed.skipped) console.log(passed.skipped.line);
       for (const { flow, reason } of passed.deferred)

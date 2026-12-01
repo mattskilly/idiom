@@ -4,20 +4,19 @@ import { expect, test } from "vitest";
 import { initProject } from "../src/commands/init.js";
 import { readHistory } from "../src/skills/distribution.js";
 import { digest, manifestPath } from "../src/skills/pristine.js";
-import { templatesDirectory } from "../src/templates.js";
+import { idiomSkillFileNames, templatesDirectory } from "../src/templates.js";
 import { IDIOM_VERSION } from "../src/version.js";
 import { base, metadata, put, read, temporary, tree } from "./skill-support.js";
 
 test("init records all installed bytes and version without inflating the original counts", async () => {
   const root = await temporary();
   const first = await initProject({ project: root, yes: true });
-  expect(first.created).toHaveLength(11);
+  expect(first.created).toHaveLength(9 + idiomSkillFileNames.length);
   const record = await metadata(root);
-  expect(Object.keys(record.files).sort()).toEqual([
-    "idiom/SKILL.md",
-    "idiom/init.md",
-  ]);
-  for (const name of ["SKILL.md", "init.md"]) {
+  expect(Object.keys(record.files).sort()).toEqual(
+    idiomSkillFileNames.map((name) => `idiom/${name}`).sort(),
+  );
+  for (const name of idiomSkillFileNames) {
     const bytes = await read(root, `.agents/skills/idiom/${name}`);
     expect(await base(root, `idiom/${name}`)).toBe(bytes);
     expect(record.files[`idiom/${name}`]).toEqual({
@@ -28,7 +27,7 @@ test("init records all installed bytes and version without inflating the origina
   const before = await tree(root);
   expect(
     (await initProject({ project: root, yes: true })).unchanged,
-  ).toHaveLength(11);
+  ).toHaveLength(9 + idiomSkillFileNames.length);
   expect(await tree(root)).toEqual(before);
 });
 test("init never fabricates a baseline from customized bytes or refreshes older provenance", async () => {
@@ -57,11 +56,12 @@ test("gate wiring records pristine provenance only for the verifier skill it ins
   // The agent gate recipe runs the shared idiom-verify skill, so consenting to
   // gate wiring installs it; its record describes the bytes actually written.
   const files = (await metadata(root)).files;
-  expect(Object.keys(files).sort()).toEqual([
-    "idiom-verify/SKILL.md",
-    "idiom/SKILL.md",
-    "idiom/init.md",
-  ]);
+  expect(Object.keys(files).sort()).toEqual(
+    [
+      "idiom-verify/SKILL.md",
+      ...idiomSkillFileNames.map((name) => `idiom/${name}`),
+    ].sort(),
+  );
   const skill = (await tree(root))[".agents/skills/idiom-verify/SKILL.md"];
   expect(skill).toContain("name: idiom-verify");
   expect(files["idiom-verify/SKILL.md"]?.digest).toBe(
@@ -87,12 +87,12 @@ test.each([".agents", ".agents/skills/.idiom-pristine"])(
 test("offline catalog blobs have exact digests, tag provenance and absence-aware file maps", async () => {
   const history = await readHistory();
   expect(history.schema).toBe(1);
-  expect(history.releases).toHaveLength(29);
+  expect(history.releases).toHaveLength(30);
   expect(history.releases[0]).toMatchObject({
     version: "0.0.1",
     tag: "v0.0.1",
   });
-  expect(history.releases.at(-1)?.version).toBe("0.25.0");
+  expect(history.releases.at(-1)?.version).toBe("0.25.1");
   const blobs = new Set<string>();
   for (const release of history.releases) {
     expect(release.commit).toMatch(/^[a-f0-9]{40}$/);
@@ -122,6 +122,12 @@ test("offline catalog blobs have exact digests, tag provenance and absence-aware
     history.releases.at(-1)?.files["ab-verify-idiom/SKILL.md"],
   ).toBeUndefined();
   expect(history.releases.at(-1)?.files["idiom-verify/SKILL.md"]).toBeDefined();
+  // Releases before the split list only the files they shipped.
+  expect(
+    Object.keys(history.releases.at(-1)?.files ?? {}).filter((path) =>
+      path.startsWith("idiom/"),
+    ),
+  ).toEqual(["idiom/SKILL.md", "idiom/init.md"]);
   // Pinned fixture from v0.0.1; protects against cataloguing today's bytes as history.
   expect(history.releases[0]?.files["idiom/SKILL.md"]).toBe(
     "e0de111da6a429fb795b56e52d768b022bea2983983e9283f4879b2cf4469f82",
@@ -188,7 +194,7 @@ test("protected pristine bookkeeping reports separately without inflating init r
   await mkdir(join(root, ".agents/skills"), { recursive: true });
   await symlink(outside, join(root, ".agents/skills/.idiom-pristine"));
   const result = await initProject({ project: root, yes: true });
-  expect(result.created).toHaveLength(11);
+  expect(result.created).toHaveLength(9 + idiomSkillFileNames.length);
   expect(result.skipped).toEqual([]);
   expect(result.skillWarnings).toHaveLength(1);
   const { initSummaryLines } = await import("../src/commands/init.js");

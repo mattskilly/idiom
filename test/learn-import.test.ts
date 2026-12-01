@@ -1029,7 +1029,7 @@ test("learn CLI imports, lists by import, replays, prints JSON, and rejects conf
     ],
     [
       ["learn", "the dots should be 8px", "--import", "misses.md"],
-      "--import <file.md>, or --replay <import>",
+      "--import <file.md>, --replay <import>, --corrections",
     ],
     [
       ["learn", "--import", "misses.md", "--state", "editor"],

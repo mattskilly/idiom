@@ -21,9 +21,20 @@ import { runCapture } from "../capture/run.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import { IdiomError } from "../errors.js";
 import { annotateDeclaredExpectations } from "../findings/settings.js";
+import { contractAuthorizer } from "../interaction-contract/authorization.js";
+import { compareInteractions } from "../interaction-contract/compare.js";
+import { interactionContractLines } from "../interaction-contract/report.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
+import { interactionSubjects } from "../interaction-contract/subjects.js";
+import { recordVerifyReceipt } from "../receipt/verify.js";
 import { buildVerificationCoverage } from "../report/coverage.js";
 import { pngDataUri, writeHtmlReport } from "../report/html.js";
 import { loadCaptureRun } from "../review/artifacts.js";
+import { evaluateSteer } from "../steer/evaluate.js";
+import { parseSteerBlock } from "../steer/spec.js";
+import { parseTarget } from "../steer/system.js";
+import type { SteerVerification } from "../steer/types.js";
+import { collectSystemTokens } from "../system/tokens.js";
 import {
   appStartKey,
   baselineKey,
@@ -31,6 +42,7 @@ import {
   type Condition,
   ConditionsRaised,
   fromBrokenCoverage,
+  fromInteractionContract,
   fromRunFailure,
 } from "../unattended/condition.js";
 import { validateProject } from "../validation.js";
@@ -71,6 +83,10 @@ export type VerifyDependencies = {
 };
 
 export type VerifyRunResult = {
+  interactionContract?: InteractionContract | undefined;
+  conditions?: Condition[] | undefined;
+  verdict?: "unjudged" | undefined;
+  receiptWarning?: string | undefined;
   reportPath: string;
   htmlReportPath: string;
   outputDirectory: string;
@@ -85,6 +101,8 @@ export type VerifyRunResult = {
   coverage?: import("../report/coverage.js").ReportCoverage | undefined;
   /** Set when the build carries an Idiom design asset asserting this flow. */
   designAssets?: DesignAssetVerification | undefined;
+  /** Set when the spec carries an idiom:steer block. */
+  steer?: SteerVerification | undefined;
 };
 
 type VerifyTuple = {
@@ -199,6 +217,23 @@ export async function runVerify(options: {
     ? options.spec
     : resolve(validated.projectDirectory, options.spec);
   const findings = await readVerificationSpec(specPath);
+  // A steer plan names its source run; verify recomputes the system from it.
+  const steerBlock = parseSteerBlock(await readFile(specPath, "utf8"));
+  if (steerBlock !== undefined && steerBlock.flow !== flow.id)
+    throw new IdiomError(
+      `the idiom:steer block names flow ${JSON.stringify(steerBlock.flow)}, expected ${JSON.stringify(flow.id)}`,
+    );
+  const steerTarget =
+    steerBlock?.target === undefined
+      ? undefined
+      : parseTarget(steerBlock.target, flow);
+  const against = options.against ?? steerBlock?.run;
+  const fullFlow = options.fullFlow === true || steerBlock !== undefined;
+  const authorize = await contractAuthorizer({
+    projectDirectory: validated.projectDirectory,
+    stateProjectDirectory: validated.stateProjectDirectory,
+    spec: specPath,
+  });
   const assetBriefs = (
     await readDesignAssets(validated.projectDirectory)
   ).filter((brief) =>
@@ -221,15 +256,15 @@ export async function runVerify(options: {
     flow,
     project: validated.project,
   });
-  const tuples = options.fullFlow
-    ? selectCaptureTuples({ project: validated.project, flow }).map(
-        (tuple) => ({
-          state: tuple.state.id,
-          viewport: tuple.viewport.name,
-          colorScheme: tuple.colorScheme,
-        }),
-      )
-    : findingTuples;
+  // Every declared state participates in the interaction contract, even if
+  // the spec's finding blocks were removed or only cover another state.
+  const tuples = selectCaptureTuples({ project: validated.project, flow }).map(
+    (tuple) => ({
+      state: tuple.state.id,
+      viewport: tuple.viewport.name,
+      colorScheme: tuple.colorScheme,
+    }),
+  );
   const now = options.dependencies?.now?.() ?? new Date();
   const outputDirectory =
     options.out === undefined
@@ -251,8 +286,21 @@ export async function runVerify(options: {
   let published = false;
   let capturesRoot: string | undefined;
   try {
-    const manifest = createAttachmentManifest(tuples);
-    if (findings.length === 0) {
+    const manifest = createAttachmentManifest(findingTuples);
+    if (findings.length === 0 && against === undefined) {
+      const interactionContract = compareInteractions({
+        flow: flow.id,
+        before: [],
+        after: tuples,
+        legacyColorScheme: validated.project.capture.colorScheme,
+        authorize,
+      });
+      const contractState = fromInteractionContract(
+        interactionContract,
+        "verify",
+      );
+      const contractDiagnostic =
+        interactionContractLines(interactionContract).join("; ");
       if (assetBriefs.length > 0) {
         capturesRoot = await mkdtemp(join(tmpdir(), "idiom-verify-captures-"));
         checkCancelled();
@@ -262,6 +310,7 @@ export async function runVerify(options: {
           ? undefined
           : await checkAssets(capturesRoot);
       const reportCoverage = buildVerificationCoverage({
+        contractCoverage: true,
         flow,
         project: validated.project,
         tuples,
@@ -273,7 +322,8 @@ export async function runVerify(options: {
         currentRunA: "not run",
         currentRunB: "not run",
         manifest,
-        noFindings: true,
+        interactionContract,
+        diagnostic: contractDiagnostic,
         reportCoverage,
         designAssets,
       });
@@ -286,10 +336,15 @@ export async function runVerify(options: {
           currentRunA: "not run",
           currentRunB: "not run",
           manifest,
-          noFindings: true,
+          interactionContract,
+          diagnostic: contractDiagnostic,
           reportCoverage,
           designAssets,
         }),
+      );
+      await writeFile(
+        join(staging, "interaction-contract.json"),
+        `${JSON.stringify(interactionContract, null, 2)}\n`,
       );
       await writeAttachmentManifest(staging, manifest);
       await writeFile(
@@ -300,14 +355,28 @@ export async function runVerify(options: {
       checkCancelled();
       await publish(staging, outputDirectory, verifyOutputOwner);
       published = true;
+      const receiptWarning = await recordVerifyReceipt({
+        projectDirectory: validated.projectDirectory,
+        flow: options.flow,
+        reportCoverage,
+        interactionContract,
+        unjudged: true,
+        diagnostic: contractDiagnostic,
+        passed: designAssets?.passed,
+        now: options.dependencies?.now?.(),
+      });
       return {
+        ...(receiptWarning ? { receiptWarning } : {}),
         reportPath: join(outputDirectory, basename(reportPath)),
         htmlReportPath: join(outputDirectory, basename(htmlReportPath)),
         outputDirectory,
-        outcome: "no-findings",
-        passed: designAssets?.passed ?? true,
+        outcome: "failed",
+        verdict: "unjudged",
+        interactionContract,
+        conditions: contractState.conditions,
+        passed: false,
         findingCount: 0,
-        causes: designAssetCauses(designAssets),
+        causes: [contractDiagnostic, ...designAssetCauses(designAssets)],
         verdicts: [],
         newBlockers: [],
         ...(designAssets === undefined ? {} : { designAssets }),
@@ -317,7 +386,7 @@ export async function runVerify(options: {
     const baseline = await resolveBaseline({
       projectDirectory: validated.projectDirectory,
       findings,
-      against: options.against,
+      against,
       gitTopology: options.dependencies?.gitTopology,
     }).catch((error: unknown) => {
       if (!(error instanceof IdiomError)) throw error;
@@ -417,6 +486,37 @@ export async function runVerify(options: {
         legacyColorScheme: validated.project.capture.colorScheme,
       }),
     ]);
+    const interactionContract = compareInteractions({
+      flow: flow.id,
+      before: baselineLoaded.tuples,
+      after: tuples.map(
+        (selected) =>
+          loadedA.tuples.find(
+            (tuple) =>
+              tuple.state === selected.state &&
+              tuple.viewport === selected.viewport &&
+              (tuple.colorScheme ?? validated.project.capture.colorScheme) ===
+                selected.colorScheme,
+          ) ?? selected,
+      ),
+      confirmation: loadedB.tuples,
+      legacyColorScheme: validated.project.capture.colorScheme,
+      // The before run names every coordinate its flow declared; one it did
+      // not declare was added since. Legacy runs without run.json stay strict.
+      ...(baselineLoaded.record === undefined
+        ? {}
+        : {
+            beforeDeclared: new Set(
+              baselineLoaded.record.declared.map(captureTupleKey),
+            ),
+          }),
+      authorize,
+    });
+    const contractState = fromInteractionContract(
+      interactionContract,
+      "verify",
+    );
+    const contractBlocked = interactionContract.unjudgedStates.length > 0;
     annotateDeclaredExpectations(loadedA.tuples, flow);
     annotateDeclaredExpectations(loadedB.tuples, flow);
     const { conditions, cleared } = verifyConditions({
@@ -429,7 +529,7 @@ export async function runVerify(options: {
       runs: [loadedA.tuples, loadedB.tuples],
     });
     if (conditions.length > 0) throw new ConditionsRaised(conditions, cleared);
-    options.onCleared?.(cleared);
+    options.onCleared?.([...cleared, ...contractState.cleared]);
     if (runA.counts.failed > 0 || runB.counts.failed > 0) {
       const coordinate = (tuple: (typeof loadedA.tuples)[number]) =>
         `${tuple.state}/${tuple.viewport}${tuple.colorSchemeAxis ? `/${tuple.colorScheme ?? validated.project.capture.colorScheme}` : ""}`;
@@ -486,6 +586,9 @@ export async function runVerify(options: {
     // Composites are written before evaluation, so a failed verification still
     // publishes them; the Autobuild verifier attaches them as failure evidence.
     const comparisons = [];
+    const receiptSources: NonNullable<
+      Parameters<typeof recordVerifyReceipt>[0]["sources"]
+    > = [];
     for (const composite of manifest.composites) {
       const beforeTuple = baselineTuples.find(
         (tuple) =>
@@ -517,6 +620,12 @@ export async function runVerify(options: {
         readFile(beforePath),
         readFile(afterPath),
       ]);
+      receiptSources.push({
+        before: beforeSource,
+        after: afterSource,
+        beforeTuple,
+        afterTuple,
+      });
       await writeBeforeAfterComposite({
         beforePath,
         afterPath,
@@ -546,7 +655,7 @@ export async function runVerify(options: {
     let diagnostic: string | undefined;
     try {
       checkCancelled();
-      if (options.fullFlow) {
+      if (fullFlow) {
         const expected = expectedCaptureTupleKeys({
           project: validated.project,
           flow,
@@ -577,25 +686,47 @@ export async function runVerify(options: {
             );
         }
       }
+      const findingScope = (tuple: {
+        state: string;
+        viewport: string;
+        colorScheme?: string | undefined;
+      }) =>
+        fullFlow ||
+        findingTuples.some(
+          (selected) =>
+            selected.state === tuple.state &&
+            selected.viewport === tuple.viewport &&
+            (selected.colorScheme ?? validated.project.capture.colorScheme) ===
+              (tuple.colorScheme ?? validated.project.capture.colorScheme),
+        );
       evaluation = evaluateVerification({
-        fullFlow: options.fullFlow,
+        fullFlow,
         findings,
-        baseline: baselineTuples,
-        currentA: loadedA.tuples,
-        currentB: loadedB.tuples,
+        baseline: baselineTuples.filter(findingScope),
+        currentA: loadedA.tuples.filter(findingScope),
+        currentB: loadedB.tuples.filter(findingScope),
         legacyColorScheme: validated.project.capture.colorScheme,
         checksConfig: await projectChecksConfig(validated),
-        expectedTupleKeys: expectedCaptureTupleKeys({
-          collapsed: loadedB.collapsedTupleKeys,
-          project: validated.project,
-          flow,
-        }),
+        expectedTupleKeys: fullFlow
+          ? expectedCaptureTupleKeys({
+              collapsed: loadedB.collapsedTupleKeys,
+              project: validated.project,
+              flow,
+            })
+          : findingTuples.map((tuple) =>
+              captureTupleKey({
+                ...tuple,
+                colorScheme:
+                  tuple.colorScheme ?? validated.project.capture.colorScheme,
+              }),
+            ),
       });
     } catch (error) {
       checkCancelled();
       diagnostic = error instanceof Error ? error.message : String(error);
       evaluation = {
         passed: false,
+        rulesRun: [],
         calibrations: [],
         newBlockers: [],
         findings: findings.map((finding) => ({
@@ -609,6 +740,103 @@ export async function runVerify(options: {
         })),
       };
     }
+    if (evaluation) {
+      evaluation.findings = evaluation.findings.map((verdict) => {
+        const affected = interactionContract.unjudgedStates.some(
+          (state) => state.state === verdict.finding.state,
+        );
+        const removal = interactionContract.comparisons
+          .filter(
+            (comparison) =>
+              comparison.state === verdict.finding.state &&
+              comparison.viewport === verdict.finding.viewport &&
+              comparison.colorScheme ===
+                (verdict.finding.colorScheme ??
+                  validated.project.capture.colorScheme),
+          )
+          .flatMap((comparison) => comparison.removed)
+          .find((removal) => {
+            const colorScheme =
+              verdict.finding.colorScheme ??
+              validated.project.capture.colorScheme;
+            const before = baselineLoaded.tuples.find(
+              (tuple) =>
+                tuple.state === verdict.finding.state &&
+                tuple.viewport === verdict.finding.viewport &&
+                (tuple.colorScheme ?? validated.project.capture.colorScheme) ===
+                  colorScheme,
+            );
+            return [
+              verdict.finding.verification.locus?.target.selector,
+              verdict.finding.verification.params?.selector,
+            ].some(
+              (selector) =>
+                typeof selector === "string" &&
+                (selector === removal.entry.selector ||
+                  interactionSubjects(before, selector).includes(
+                    removal.entry.selector,
+                  )),
+            );
+          });
+        const removalAuthorization = removal?.authorization;
+        return affected || removal
+          ? {
+              ...verdict,
+              status: "unverifiable" as const,
+              ...(removalAuthorization ? { removalAuthorization } : {}),
+              reason: removalAuthorization
+                ? `Interaction intentionally removed, authorized by ${removalAuthorization.kind}: ${removalAuthorization.source}; excluded from fixed proof`
+                : "Interaction contract changed or is unavailable; deletion is not proof of a fix",
+            }
+          : verdict;
+      });
+      evaluation.passed =
+        !contractBlocked &&
+        diagnostic === undefined &&
+        evaluation.newBlockers.length === 0 &&
+        evaluation.findings.every(
+          (verdict) =>
+            verdict.status === "fixed" ||
+            verdict.removalAuthorization !== undefined,
+        );
+    }
+
+    let steer: SteerVerification | undefined;
+    if (steerBlock !== undefined) {
+      try {
+        steer = evaluateSteer({
+          verb: steerBlock.verb,
+          target: steerTarget,
+          before: baselineTuples,
+          after: loadedB.tuples,
+          scales: (await projectChecksConfig(validated)).scales,
+          tokens: await collectSystemTokens(
+            validated.projectDirectory,
+            validated.project.design.tokensFile,
+            validated.project.design.tokens,
+          ),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        steer = {
+          verb: steerBlock.verb,
+          passed: false,
+          direction: { met: false, metrics: [] },
+          offSystem: [],
+          derived: [],
+          causes: [`steer evaluation failed: ${message}`],
+        };
+      }
+      // A steer has no target finding to justify any new finding.
+      if (evaluation !== undefined)
+        evaluation = {
+          ...evaluation,
+          passed:
+            evaluation.passed &&
+            steer.passed &&
+            (evaluation.newFindings?.length ?? 0) === 0,
+        };
+    }
     checkCancelled();
     const designAssets = await checkAssets(capturesRoot);
     // The pinned design asset is part of the contract: its failure fails the run.
@@ -619,6 +847,7 @@ export async function runVerify(options: {
         ? loadedB.commit
         : `unavailable (calibration commits disagree: ${loadedA.commit} / ${loadedB.commit})`;
     const reportCoverage = buildVerificationCoverage({
+      contractCoverage: true,
       flow,
       project: validated.project,
       tuples,
@@ -630,6 +859,7 @@ export async function runVerify(options: {
       currentCommit,
     });
     const report = renderVerificationReport({
+      interactionContract,
       flow: options.flow,
       baselineRunId: baselineLoaded.runId,
       currentRunA: loadedA.runId,
@@ -637,6 +867,7 @@ export async function runVerify(options: {
       manifest,
       reportCoverage,
       designAssets,
+      steer,
       ...(evaluation === undefined
         ? { diagnostic: diagnostic ?? "unknown comparison failure" }
         : { evaluation }),
@@ -645,6 +876,7 @@ export async function runVerify(options: {
     await writeHtmlReport(
       staging,
       renderVerificationHtmlReport({
+        interactionContract,
         flow: options.flow,
         baselineRunId: baselineLoaded.runId,
         currentRunA: loadedA.runId,
@@ -654,10 +886,15 @@ export async function runVerify(options: {
         filmstripImages,
         reportCoverage,
         designAssets,
+        steer,
         ...(evaluation === undefined
           ? { diagnostic: diagnostic ?? "unknown comparison failure" }
           : { evaluation }),
       }),
+    );
+    await writeFile(
+      join(staging, "interaction-contract.json"),
+      `${JSON.stringify(interactionContract, null, 2)}\n`,
     );
     await writeAttachmentManifest(staging, manifest);
     await writeFile(
@@ -668,17 +905,51 @@ export async function runVerify(options: {
     checkCancelled();
     await publish(staging, outputDirectory, verifyOutputOwner);
     published = true;
+    const receiptWarning = await recordVerifyReceipt({
+      projectDirectory: validated.projectDirectory,
+      flow: options.flow,
+      reportCoverage,
+      interactionContract,
+      unjudged: contractBlocked,
+      evaluation,
+      diagnostic:
+        [
+          diagnostic,
+          ...contractState.conditions.map((condition) => condition.what),
+          ...designAssetCauses(designAssets),
+        ]
+          .filter(Boolean)
+          .join("; ") || undefined,
+      commit: loadedA.commit === loadedB.commit ? currentCommit : undefined,
+      runDirectories: [runA.runDirectory, runB.runDirectory],
+      sources: receiptSources,
+      now: options.dependencies?.now?.(),
+    });
     const causes =
       evaluation === undefined
         ? [diagnostic ?? "comparison failed"]
         : [
             ...evaluation.findings
-              .filter(({ status }) => status !== "fixed")
+              .filter(
+                ({ status, removalAuthorization }) =>
+                  status !== "fixed" && removalAuthorization === undefined,
+              )
               .map(({ finding, reason }) => `${finding.id}: ${reason}`),
             ...evaluation.newBlockers,
             ...designAssetCauses(designAssets),
+            ...(steer?.causes ?? []),
+            ...(steer === undefined
+              ? []
+              : (evaluation.newFindings ?? []).map(
+                  (finding) =>
+                    `new finding ${finding.rule} at ${finding.coordinate.state}/${finding.coordinate.viewport}`,
+                )),
           ];
     return {
+      interactionContract,
+      conditions: contractState.conditions,
+      ...(contractBlocked ? { verdict: "unjudged" as const } : {}),
+      ...(receiptWarning ? { receiptWarning } : {}),
       reportPath: join(outputDirectory, "before-after.md"),
       htmlReportPath: join(outputDirectory, "report.html"),
       outputDirectory,
@@ -686,8 +957,12 @@ export async function runVerify(options: {
       passed: evaluation?.passed === true,
       coverage: reportCoverage,
       findingCount: findings.length,
-      causes,
+      causes: [
+        ...causes,
+        ...contractState.conditions.map((condition) => condition.what),
+      ],
       ...(designAssets === undefined ? {} : { designAssets }),
+      ...(steer === undefined ? {} : { steer }),
       ...(evaluation === undefined
         ? {}
         : {

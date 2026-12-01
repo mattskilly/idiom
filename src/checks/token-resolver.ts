@@ -1,9 +1,5 @@
-import {
-  type Browser,
-  type BrowserContext,
-  chromium,
-  type Page,
-} from "playwright";
+import type { Browser, BrowserContext, Page } from "playwright";
+import { launchDefaultChromium } from "../capture/launch.js";
 
 /**
  * A blank page outside the captured application, where token values resolve
@@ -39,7 +35,7 @@ export function createIsolatedTokenSession(page: Page): IsolatedTokenSession {
     // browser to share, so they get a throwaway one.
     const shared = page.context().browser();
     const launched =
-      shared === null ? await chromium.launch({ headless: true }) : undefined;
+      shared === null ? await launchDefaultChromium() : undefined;
     let context: BrowserContext | undefined;
     try {
       context = await (shared ?? (launched as Browser)).newContext({

@@ -74,6 +74,37 @@ export function discoverSkills(directory, manifest, errors, path) {
   return skills;
 }
 
+// The finite Idiom skill tree: the template's support files (the
+// vendored registry in src/templates.ts), and the same files in each plugin
+// root, where init.md and floor.md sit under references/ too.
+export const idiomSkillTemplateFiles = [
+  "SKILL.md",
+  "init.md",
+  "floor.md",
+  ...[
+    "common",
+    "brief",
+    "start",
+    "build",
+    "check",
+    "fix",
+    "verify",
+    "steer",
+    "explore",
+    "autobuild",
+    "decisions",
+  ].map((name) => `references/${name}.md`),
+];
+export const idiomSkillTree = (claudeRoot = "plugins/claude") => [
+  ...idiomSkillTemplateFiles.map((file) => `templates/idiom/${file}`),
+  ...["skills/idiom", `${claudeRoot}/skills/idiom`].flatMap((base) =>
+    idiomSkillTemplateFiles.map(
+      (file) =>
+        `${base}/${file === "SKILL.md" || file.startsWith("references/") ? file : `references/${file}`}`,
+    ),
+  ),
+];
+
 export function checkPlugins(directory = root) {
   const errors = [];
   const check = (condition, path, field, expected) => {
@@ -298,12 +329,7 @@ export function checkPlugins(directory = root) {
     );
   }
   for (const path of [
-    "templates/idiom/SKILL.md",
-    "templates/idiom/init.md",
-    "skills/idiom/SKILL.md",
-    "skills/idiom/references/init.md",
-    `${claudeRoot}/skills/idiom/SKILL.md`,
-    `${claudeRoot}/skills/idiom/references/init.md`,
+    ...idiomSkillTree(claudeRoot),
     `${claudeRoot}/hooks/hooks.json`,
     `${claudeRoot}/hooks/lib.mjs`,
     `${claudeRoot}/hooks/post-tool-use.mjs`,

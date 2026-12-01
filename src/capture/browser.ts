@@ -23,6 +23,19 @@ import {
   legibilityOptions,
   type Project,
 } from "../schemas/project.js";
+import {
+  AUTOMATION_READ_BINDING,
+  AutomationReadRecorder,
+  automationReadLimits,
+  installWebdriverGuard,
+  maskHeadlessBrand,
+  type ScanHit,
+} from "./automation-reads.js";
+import {
+  type BrowserInstallDependencies,
+  launchWithBrowserInstall,
+  writeStderrLine,
+} from "./browser-install.js";
 import { ConsoleProvenance } from "./console-provenance.js";
 import { CspRecorder } from "./csp-violations.js";
 import { detectDevServer } from "./dev-server.js";
@@ -30,6 +43,7 @@ import { ExplanationCollector } from "./explanations.js";
 import { replayRequests } from "./failure-identity.js";
 import { FilmstripBudget, FilmstripCapture } from "./filmstrips.js";
 import { sweepFocusVisible } from "./focus.js";
+import { launchDefaultChromium } from "./launch.js";
 import {
   createLinkChecker,
   type LinkChecker,
@@ -87,6 +101,11 @@ export type BrowserRuntime = {
     | ((context: BrowserContext, tuple: BrowserTuple) => Promise<void>)
     | undefined;
   createLinkRequester?: (() => Promise<LinkRequester>) | undefined;
+  /**
+   * Self-install of a missing browser. Applies to the default launch, or to a
+   * stub launch when given as an object; `false` turns it off.
+   */
+  browserInstall?: BrowserInstallDependencies | false | undefined;
 };
 
 function reachContext(state: FlowState): ReachContext {
@@ -126,6 +145,14 @@ function hideWebdriver(): void {
     configurable: true,
     get: () => false,
   });
+}
+
+/** Whether capture records and masks automation reads for this tuple. */
+function automationSniffing(tuple: BrowserTuple): boolean {
+  return (
+    !tuple.designReference &&
+    tuple.project.checks.automationSniffing?.enabled !== false
+  );
 }
 
 export function deterministicContextOptions(
@@ -174,9 +201,7 @@ export async function captureReferenceUrl(options: {
     | ((page: Page, response: Response | null) => Promise<void>)
     | undefined;
 }): Promise<Buffer> {
-  const browser = await (
-    options.launch ?? (() => chromium.launch({ headless: true }))
-  )();
+  const browser = await (options.launch ?? (() => launchDefaultChromium()))();
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   let scrollbars: ScrollbarController | undefined;
@@ -214,6 +239,7 @@ async function captureInContext(
   tuple: BrowserTuple,
   runtime: BrowserRuntime,
   linkChecker: (() => LinkChecker) | undefined,
+  automationScans?: Map<string, Promise<ScanHit[]>> | undefined,
 ): Promise<TupleResult> {
   const records: ConsoleRecord[] = [];
   const timestamps = new Map<ConsoleRecord, number>();
@@ -221,6 +247,7 @@ async function captureInContext(
   let scrollbars: ScrollbarController | undefined;
   let provenance: ConsoleProvenance | undefined;
   let csp: CspRecorder | undefined;
+  let automation: AutomationReadRecorder | undefined;
   // Third-party probing shares one ledger across the sweep and the clicks.
   const safety =
     tuple.probe && tuple.probeSafety === "third-party"
@@ -234,6 +261,11 @@ async function captureInContext(
     // Without CDP provenance the tuple keeps the older console exemption.
     provenance = await ConsoleProvenance.create(page).catch(() => undefined);
     csp = await CspRecorder.create(page).catch(() => undefined);
+    // Before navigation, like the CSP recorder: the guard reports through it.
+    if (automationScans !== undefined && automationSniffing(tuple))
+      automation = await AutomationReadRecorder.create(page, {
+        cache: automationScans,
+      }).catch(() => undefined);
     const steps = "health" in tuple.state ? tuple.state.steps : [];
     const health = tuple.health ?? {
       allow:
@@ -465,6 +497,7 @@ async function captureInContext(
     const cspRecorder = csp;
     const result = await collectPageEvidence({
       page,
+      stress: tuple.stress,
       signal: tuple.signal,
       onActivity: tuple.onActivity,
       state: tuple.state,
@@ -598,6 +631,10 @@ async function captureInContext(
                 scrollbars as ScrollbarController,
               )
           : undefined,
+      automationReads:
+        automation === undefined
+          ? undefined
+          : () => (automation as AutomationReadRecorder).collect(page as Page),
       checkLinks:
         linkChecker === undefined
           ? undefined
@@ -804,7 +841,20 @@ export function createBrowserLauncher(
       prepareContext: overrides.prepareContext,
       createLinkRequester: overrides.createLinkRequester,
     };
-    const browser = await runtime.launch();
+    const install = overrides.browserInstall;
+    const selfInstall =
+      install !== false &&
+      (overrides.launch === undefined || install !== undefined);
+    const browser = selfInstall
+      ? await launchWithBrowserInstall(
+          runtime.launch,
+          {
+            ...install,
+            notify: install?.notify ?? options?.onNotice ?? writeStderrLine,
+          },
+          options?.signal,
+        )
+      : await runtime.launch();
     if (options?.signal?.aborted) {
       void browser.close().catch(() => undefined);
       options.signal.throwIfAborted();
@@ -833,10 +883,39 @@ export function createBrowserLauncher(
         return links;
       };
     };
+    // Script scans are cached per browser session, by URL and validators.
+    const automationScans = new Map<string, Promise<ScanHit[]>>();
+    // The browser's own user agent with the headless token removed, resolved once.
+    let personUserAgent: Promise<string | undefined> | undefined;
+    const maskedUserAgent = () => {
+      personUserAgent ??= (async () => {
+        const probe = await browser.newContext();
+        try {
+          const page = await probe.newPage();
+          const agent = await page.evaluate(() => navigator.userAgent);
+          return agent.replace(/HeadlessChrome\//g, "Chrome/");
+        } catch {
+          return undefined;
+        } finally {
+          await probe.close().catch(() => undefined);
+        }
+      })();
+      return personUserAgent;
+    };
     const newContext = async (tuple: BrowserTuple) => {
       tuple.signal?.throwIfAborted();
+      const sniffing = automationSniffing(tuple);
+      // An explicit hideWebdriver wins; unset, it follows the check.
+      const explicit =
+        tuple.hideWebdriver ?? tuple.project.capture.hideWebdriver;
+      const mask = explicit ?? (sniffing ? true : undefined);
+      const userAgent =
+        sniffing && runtime.contextOptions?.userAgent === undefined
+          ? await maskedUserAgent()
+          : undefined;
       const context = await browser.newContext({
         ...runtime.contextOptions,
+        ...(userAgent === undefined ? {} : { userAgent }),
         ...deterministicContextOptions(
           tuple.project,
           tuple.viewport,
@@ -862,7 +941,17 @@ export function createBrowserLauncher(
       // which throws (as an uncaught page error) in sandboxed frames.
       if (tuple.probe)
         await context.addInitScript(blockServiceWorkers).catch(fail);
-      if (tuple.hideWebdriver ?? tuple.project.capture.hideWebdriver)
+      if (sniffing) {
+        await context
+          .addInitScript(installWebdriverGuard, {
+            binding: AUTOMATION_READ_BINDING,
+            value: mask === true ? false : undefined,
+            maxCalls: automationReadLimits.maxCalls,
+          })
+          .catch(fail);
+        if (userAgent !== undefined)
+          await context.addInitScript(maskHeadlessBrand).catch(fail);
+      } else if (mask === true)
         await context.addInitScript(hideWebdriver).catch(fail);
       const attribute = tuple.project.capture.colorSchemeAttribute;
       if (attribute !== undefined) {
@@ -893,6 +982,28 @@ export function createBrowserLauncher(
               value: tuple.colorScheme ?? tuple.project.capture.colorScheme,
             },
           )
+          .catch(fail);
+      }
+      // The `rtl` stress profile without a fixture hook: the document is
+      // right-to-left before the app's scripts run, so load and layout-shift
+      // evidence are the page's own.
+      if (tuple.stress?.profile === "rtl" && tuple.stress.injection === "dom") {
+        await context
+          .addInitScript(() => {
+            if (window !== window.top && self.origin === "null") return;
+            const apply = () => {
+              const root = document.documentElement;
+              if (root === null) return false;
+              root.setAttribute("dir", "rtl");
+              return true;
+            };
+            if (!apply()) {
+              const observer = new MutationObserver((_, active) => {
+                if (apply()) active.disconnect();
+              });
+              observer.observe(document, { childList: true, subtree: true });
+            }
+          })
           .catch(fail);
       }
       // Before the app's scripts, so a click's requests are attributed even
@@ -926,6 +1037,7 @@ export function createBrowserLauncher(
             { ...tuple, filmstripBudget },
             runtime,
             linkCheckerFor(tuple),
+            automationScans,
           );
         } catch (error) {
           return {

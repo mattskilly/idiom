@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 
@@ -10,7 +10,13 @@ export type ActorDependencies = {
   isDirectory?: ((path: string) => Promise<boolean>) | undefined;
   exists?: ((path: string) => Promise<boolean>) | undefined;
   read?: ((path: string) => Promise<string>) | undefined;
+  /** Immediate subdirectory names; Autobuild 1.1+ keeps one per session. */
+  list?: ((path: string) => Promise<string[]>) | undefined;
 };
+const listDirectories = async (path: string) =>
+  (await readdir(path, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
 const nonblank = (value: string | undefined) => value?.trim() || undefined;
 const exists = async (path: string) =>
   stat(path).then(
@@ -63,19 +69,27 @@ export async function resolveActor(
   for (const path of paths) {
     if (!(await (deps?.isDirectory ?? isDirectory)(join(path, ".ab"))))
       continue;
-    try {
-      const context = JSON.parse(
-        await (deps?.read ?? ((file) => readFile(file, "utf8")))(
-          join(path, ".ab", "context.json"),
-        ),
-      );
-      const slug =
-        typeof context?.build === "string"
-          ? nonblank(context.build)
-          : undefined;
-      if (slug) return { actor: "agent", agent: `autobuild:${slug}` };
-    } catch {
-      /* Missing or broken context is not a build; live sessions set AB_* instead. */
+    // Autobuild 1.0 hydrates `.ab/context.json`; 1.1+ hydrates one
+    // `.ab/<session>/context.json` per phase session.
+    const sessions = (await (deps?.list ?? listDirectories)(join(path, ".ab")))
+      .slice()
+      .sort();
+    for (const file of [
+      join(path, ".ab", "context.json"),
+      ...sessions.map((name) => join(path, ".ab", name, "context.json")),
+    ]) {
+      try {
+        const context = JSON.parse(
+          await (deps?.read ?? ((file) => readFile(file, "utf8")))(file),
+        );
+        const slug =
+          typeof context?.build === "string"
+            ? nonblank(context.build)
+            : undefined;
+        if (slug) return { actor: "agent", agent: `autobuild:${slug}` };
+      } catch {
+        /* Missing or broken context is not a build; live sessions set AB_* instead. */
+      }
     }
   }
   if (autobuild) return { actor: "agent", agent: "autobuild" };

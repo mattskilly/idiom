@@ -363,7 +363,12 @@ test("desktop persistence cannot hide a new mobile occurrence, its evidence, or 
     join(project, ".idiom/rules.json"),
     JSON.stringify({ version: 1, overrides: [] }),
   );
-  await decideCommand({ project, finding: material[0]?.id, accept: true });
+  await decideCommand({
+    project,
+    finding: material[0]?.id,
+    accept: true,
+    reason: "Accepted for this test fixture",
+  });
   const accepted = await runReview({
     project,
     flow: "studio",
@@ -384,12 +389,18 @@ test("desktop persistence cannot hide a new mobile occurrence, its evidence, or 
   // Instance decisions currently leave ordinary review's stored status unchanged.
   // Baseline occurrences must preserve that same lifecycle behavior.
   expect((await check(project)).findings).toHaveLength(1);
-  await decideCommand({ project, finding: material[0]?.id, accept: true });
+  await decideCommand({
+    project,
+    finding: material[0]?.id,
+    accept: true,
+    reason: "Accepted for this test fixture",
+  });
   await decideCommand({
     project,
     finding: material[0]?.id,
     reject: true,
     scope: "rule",
+    reason: "Rejected for this test fixture",
   });
   expect(await check(project)).toMatchObject({
     findings: [],

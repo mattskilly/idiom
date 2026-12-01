@@ -5,9 +5,22 @@ import { performance } from "node:perf_hooks";
 import { parse, type TomlTable, type TomlValue } from "smol-toml";
 import type { StepSkill } from "../autobuild/setup.js";
 import {
+  type AutobuildFeatures,
+  type AutobuildVersion,
+  type AutobuildVersionSource,
+  autobuildFeatures,
+  autobuildUpgradeCommand,
+  compareVersions,
+  detectAutobuildVersion,
+  TESTED_AUTOBUILD,
+} from "../autobuild/version.js";
+import {
   gateCommand,
-  isCompatibleIdiomCommand,
   planAutobuildWiring,
+  verifierCommand,
+  verifierCommandFlow,
+  verifierCommandForm,
+  verifyStepNames,
 } from "../autobuild/wiring.js";
 import {
   findOptionalProjectDirectory,
@@ -26,9 +39,15 @@ import {
   type AutobuildSkill,
   autobuildSkillWriter,
 } from "../wiring/autobuild-skills.js";
+import {
+  CLAUDE_HOOK_PATH,
+  claudeHookState,
+  hooksSwitchedOff,
+} from "../wiring/claude-hook.js";
 import { executableOnPath } from "../wiring/detect.js";
 import { HOOK_COMMAND, huskyWriter } from "../wiring/hooks.js";
 import { cursorWriter, instructionWriter } from "../wiring/instructions.js";
+import { isDesignReviewRule } from "../wiring/landing.js";
 import { markers, sectionSpan } from "../wiring/sections.js";
 import type { DetectionDependencies, Writer } from "../wiring/types.js";
 
@@ -42,6 +61,7 @@ export type SurfaceStatus = (typeof SURFACE_STATUSES)[number];
 export const SURFACE_IDS = [
   "autobuild-gate",
   "autobuild-verifier",
+  "autobuild-landing",
   "autobuild-plan",
   "autobuild-implement",
   "autobuild-code-review",
@@ -50,6 +70,7 @@ export const SURFACE_IDS = [
   "claude",
   "cursor",
   "claude-plugin",
+  "claude-hook",
   "codex-mcp",
   "git-hook",
 ] as const;
@@ -69,17 +90,32 @@ export type SurfacesReport = {
   notice?: string | undefined;
   ms: number;
   entries: SurfaceEntry[];
+  /** The installed Autobuild, when autobuild.toml exists and it is found. */
+  autobuild?:
+    | {
+        version: string;
+        source: AutobuildVersionSource;
+        tested: string;
+        /** One line naming the gap to the newest tested release. */
+        advisory?: string | undefined;
+      }
+    | undefined;
 };
 export type SurfaceDependencies = {
   home?: string | undefined;
   environment?: NodeJS.ProcessEnv | undefined;
   platform?: NodeJS.Platform | undefined;
   executable?: ((path: string) => Promise<boolean>) | undefined;
+  /** Test seam: the installed Autobuild version detection. */
+  autobuildVersion?:
+    | ((root: string) => Promise<AutobuildVersion | undefined>)
+    | undefined;
 };
 
 const LABELS: Record<SurfaceId, string> = {
   "autobuild-gate": "Autobuild gate step",
   "autobuild-verifier": "Autobuild verifier step",
+  "autobuild-landing": "Autobuild design-review rule",
   "autobuild-plan": AUTOBUILD_SKILLS[0].label,
   "autobuild-implement": AUTOBUILD_SKILLS[1].label,
   "autobuild-code-review": AUTOBUILD_SKILLS[2].label,
@@ -88,6 +124,7 @@ const LABELS: Record<SurfaceId, string> = {
   claude: "Agent instruction (CLAUDE.md)",
   cursor: "Agent instruction (Cursor rule)",
   "claude-plugin": "Claude Code plugin hooks",
+  "claude-hook": "Claude Code project hook",
   "codex-mcp": "Codex MCP",
   "git-hook": "Git hook",
 };
@@ -258,7 +295,7 @@ async function autobuildGate(autobuild: Autobuild, root: string): Promise<Row> {
   const command = isTable(commands) ? commands["idiom-check"] : undefined;
   const step = isTable(verify) ? verify["idiom-check"] : undefined;
   const steps = isTable(verify) ? verify.steps : undefined;
-  const listed = Array.isArray(steps) && steps.includes("idiom-check");
+  const listed = verifyStepNames(steps)?.includes("idiom-check") === true;
   if (command === undefined && step === undefined && !listed)
     return {
       status: "missing",
@@ -307,6 +344,7 @@ function staticPrefix(glob: string): string {
 async function autobuildVerifier(
   autobuild: Autobuild,
   root: string,
+  features: AutobuildFeatures,
 ): Promise<Row> {
   const path = "autobuild.toml";
   if (autobuild.kind === "absent")
@@ -353,7 +391,7 @@ async function autobuildVerifier(
     };
   const [name, step] = found;
   const steps = isTable(verify) ? verify.steps : undefined;
-  if (!Array.isArray(steps) || !steps.includes(name))
+  if (!verifyStepNames(steps)?.includes(name))
     return {
       status: "stale",
       path,
@@ -361,15 +399,23 @@ async function autobuildVerifier(
       fix: `add "${name}" to [verify].steps in autobuild.toml`,
     };
   const command = isTable(commands) ? commands["idiom-verify"] : undefined;
-  if (!isCompatibleIdiomCommand(command))
+  const form = verifierCommandForm(command);
+  if (form === undefined)
+    return {
+      status: "stale",
+      path,
+      detail: `[commands].idiom-verify is not \`${verifierCommand("<flow>")}\``,
+      fix: `set [commands].idiom-verify to \`${verifierCommand("<flow>")}\` in autobuild.toml`,
+    };
+  if (form === "legacy" && features.contextDir)
     return {
       status: "stale",
       path,
       detail:
-        "[commands].idiom-verify is not `idiom verify <flow> --spec .ab/spec.md --out .ab/idiom`",
-      fix: "set [commands].idiom-verify to `idiom verify <flow> --spec .ab/spec.md --out .ab/idiom` in autobuild.toml",
+        "[commands].idiom-verify reads `.ab/spec.md`, which Autobuild 1.1+ no longer writes",
+      fix: "idiom upgrade",
     };
-  const flow = words(command as string).split(" ")[2] ?? "";
+  const flow = verifierCommandFlow(command) ?? "";
   const manifest = await inspect(root, `.idiom/flows/${flow}.json`).catch(
     () => ({ kind: "absent" as const }),
   );
@@ -401,6 +447,67 @@ async function autobuildVerifier(
     status: "wired",
     path,
     detail: `[verify.${name}] verifies flow ${flow}`,
+  };
+}
+
+/** The design-review consent rule, judged against the installed Autobuild. */
+function autobuildLanding(
+  autobuild: Autobuild,
+  features: AutobuildFeatures,
+  upgrade: string | undefined,
+): Row {
+  const path = "autobuild.toml";
+  if (autobuild.kind === "absent")
+    return { status: "not-applicable", detail: "no autobuild.toml" };
+  if (autobuild.kind === "unreadable")
+    return {
+      status: "not-applicable",
+      detail: "autobuild.toml could not be read",
+    };
+  const { document, source } = autobuild;
+  const rules = (key: "merge" | "landing") =>
+    Array.isArray(document[key]) ? (document[key] as unknown[]) : [];
+  const key = rules("merge").some(isDesignReviewRule)
+    ? "merge"
+    : rules("landing").some(isDesignReviewRule)
+      ? "landing"
+      : undefined;
+  if (key === undefined)
+    return {
+      status: "missing",
+      path,
+      detail: "optional consent rule for tickets labelled design-review",
+      fix: `${WIRE} --design-review`,
+    };
+  const rule = rules(key).find(isDesignReviewRule) as Record<string, unknown>;
+  const scope = Array.isArray(rule.paths)
+    ? ` on ${rule.paths.length} UI path${rule.paths.length === 1 ? "" : "s"}`
+    : "";
+  if (key === "landing" && features.mergeRules) {
+    const owned = sectionSpan(source, markers("autobuild-landing"));
+    const handWritten = owned
+      ? rules("landing").length > 1
+      : rules("landing").length > 0;
+    return {
+      status: "stale",
+      path,
+      detail:
+        "design-review rule uses the deprecated [[landing]] spelling; Autobuild warns on every run",
+      fix: owned && !handWritten ? "idiom upgrade" : "ab upgrade",
+    };
+  }
+  if (key === "merge" && features.known && !features.mergeRules)
+    return {
+      status: "stale",
+      path,
+      detail:
+        "design-review rule uses [[merge]], which this Autobuild does not read",
+      fix: upgrade ?? autobuildUpgradeCommand("package.json"),
+    };
+  return {
+    status: "wired",
+    path,
+    detail: `[[${key}]] design-review waits for consent${scope}`,
   };
 }
 
@@ -585,7 +692,12 @@ async function agentInstructions(
 
 // ── Claude Code plugin ───────────────────────────────────────────────────
 
-type PluginInstall = { key: string; version?: string; scope: string };
+export type PluginInstall = {
+  key: string;
+  version?: string;
+  scope: string;
+  installPath?: string;
+};
 
 async function readJson(path: string): Promise<unknown> {
   const text = await readOutside(path);
@@ -600,7 +712,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Unknown shapes read as not installed rather than failing doctor. */
-async function installedPlugin(
+export async function installedPlugin(
   config: string,
   root: string,
 ): Promise<PluginInstall | undefined> {
@@ -622,6 +734,9 @@ async function installedPlugin(
           scope: install.scope,
           ...(typeof install.version === "string"
             ? { version: install.version }
+            : {}),
+          ...(typeof install.installPath === "string"
+            ? { installPath: install.installPath }
             : {}),
         };
     }
@@ -701,6 +816,58 @@ async function claudePlugin(context: Context): Promise<Row> {
   return {
     status: "wired",
     detail: `installed ${install.version ?? "(unknown version)"} (${install.scope}), enabled, agent.hooks on`,
+  };
+}
+
+// ── Claude Code project hook ─────────────────────────────────────────────
+
+async function claudeHook(context: Context): Promise<Row> {
+  if (!context.initialized)
+    return { status: "not-applicable", detail: "no .idiom/project.json" };
+  const path = CLAUDE_HOOK_PATH;
+  const entry = await inspect(context.root, path);
+  if (entry.kind !== "absent" && entry.kind !== "file")
+    return {
+      status: "stale",
+      path,
+      detail: `${path} is protected (${entry.kind}); init leaves it alone`,
+      fix: `replace ${path} with a regular file, then ${WIRE}`,
+    };
+  const state =
+    entry.kind === "file" ? claudeHookState(entry.content) : "missing";
+  if (await hooksSwitchedOff(context.root))
+    return state === "missing"
+      ? {
+          status: "missing",
+          path: ".idiom/project.json",
+          detail: "hooks turned off by agent.hooks: false",
+          fix: "set agent.hooks to true in .idiom/project.json",
+        }
+      : {
+          status: "stale",
+          path,
+          detail:
+            "agent.hooks is false, but Idiom's hook is still in .claude/settings.json",
+          fix: `${WIRE} (removes it)`,
+        };
+  if (state === "missing")
+    return {
+      status: "missing",
+      path,
+      detail: "no Idiom PostToolUse hook",
+      fix: WIRE,
+    };
+  if (state === "stale")
+    return {
+      status: "stale",
+      path,
+      detail: "older Idiom PostToolUse hook",
+      fix: WIRE,
+    };
+  return {
+    status: "wired",
+    path,
+    detail: "runs idiom hook post-tool-use on Edit, Write and MultiEdit",
   };
 }
 
@@ -932,16 +1099,49 @@ export async function inspectSurfaces(
     }
   };
   const autobuild = await readAutobuild(root);
-  const [gate, verifier, workflow, instructions, plugin, codex, hook] =
-    await Promise.all([
-      guard("autobuild.toml", () => autobuildGate(autobuild, root)),
-      guard("autobuild.toml", () => autobuildVerifier(autobuild, root)),
-      guard(".github/workflows", () => github(root)),
-      agentInstructions(root),
-      guard("Claude Code settings", () => claudePlugin(context)),
-      guard("Codex config", () => codexMcp(context)),
-      guard(".husky/pre-push", () => gitHook(root)),
-    ]);
+  const installed =
+    autobuild.kind === "absent"
+      ? undefined
+      : await (
+          dependencies.autobuildVersion ??
+          ((directory: string) =>
+            detectAutobuildVersion(directory, {
+              environment,
+              ...(dependencies.platform === undefined
+                ? {}
+                : { platform: dependencies.platform }),
+              ...(dependencies.executable === undefined
+                ? {}
+                : { executable: dependencies.executable }),
+            }))
+        )(root).catch(() => undefined);
+  const features = autobuildFeatures(installed?.version);
+  const upgrade = installed
+    ? `${autobuildUpgradeCommand(installed.source)}, then idiom upgrade`
+    : undefined;
+  const [
+    gate,
+    verifier,
+    landing,
+    workflow,
+    instructions,
+    plugin,
+    projectHook,
+    codex,
+    hook,
+  ] = await Promise.all([
+    guard("autobuild.toml", () => autobuildGate(autobuild, root)),
+    guard("autobuild.toml", () => autobuildVerifier(autobuild, root, features)),
+    guard("autobuild.toml", async () =>
+      autobuildLanding(autobuild, features, upgrade),
+    ),
+    guard(".github/workflows", () => github(root)),
+    agentInstructions(root),
+    guard("Claude Code settings", () => claudePlugin(context)),
+    guard(CLAUDE_HOOK_PATH, () => claudeHook(context)),
+    guard("Codex config", () => codexMcp(context)),
+    guard(".husky/pre-push", () => gitHook(root)),
+  ]);
   const [planSkill, implementSkill, reviewSkill] = await Promise.all([
     autobuildSkill(root, AUTOBUILD_SKILLS[0]),
     autobuildSkill(root, AUTOBUILD_SKILLS[1]),
@@ -953,9 +1153,11 @@ export async function inspectSurfaces(
     "autobuild-code-review": reviewSkill,
     "autobuild-gate": gate,
     "autobuild-verifier": verifier,
+    "autobuild-landing": landing,
     github: workflow,
     ...instructions,
     "claude-plugin": plugin,
+    "claude-hook": projectHook,
     "codex-mcp": codex,
     "git-hook": hook,
   };
@@ -963,6 +1165,20 @@ export async function inspectSurfaces(
     root,
     initialized,
     ...(initialized ? {} : { notice: NOT_INITIALIZED_NOTICE }),
+    ...(installed
+      ? {
+          autobuild: {
+            version: installed.version,
+            source: installed.source,
+            tested: TESTED_AUTOBUILD,
+            ...(compareVersions(installed.version, TESTED_AUTOBUILD) < 0
+              ? {
+                  advisory: `Autobuild ${installed.version} is older than ${TESTED_AUTOBUILD}, the newest release Idiom is tested with. Upgrade: ${upgrade}`,
+                }
+              : {}),
+          },
+        }
+      : {}),
     ms: Math.round(performance.now() - started),
     entries: SURFACE_IDS.map((id) => {
       const row = rows[id];
@@ -997,6 +1213,8 @@ export function renderSurfaces(report: SurfacesReport): string[] {
   const label = Math.max(...report.entries.map((entry) => entry.label.length));
   const lines = ["Where Idiom runs:"];
   if (report.notice !== undefined) lines.push(`  ! ${report.notice}`);
+  if (report.autobuild?.advisory !== undefined)
+    lines.push(`  ! ${report.autobuild.advisory}`);
   for (const entry of report.entries) {
     lines.push(
       `  ${MARK[entry.status]} ${WORD[entry.status].padEnd(status)}  ${entry.label.padEnd(label)}  ${entry.detail}`.trimEnd(),

@@ -4,7 +4,7 @@ import {
   captureReferenceUrl,
   ReferenceNavigationError,
 } from "../capture/browser.js";
-import { IdiomError } from "../errors.js";
+import { IdiomError, RunFailure } from "../errors.js";
 import { referenceRoot } from "../references/catalog.js";
 import { addReference } from "../references/run.js";
 import { briefSettings, type Project } from "../schemas/project.js";
@@ -224,6 +224,7 @@ export async function runComparableResearch(options: {
         terms,
       });
     } catch (error) {
+      if (error instanceof RunFailure) throw error;
       comparables.push({
         ...base,
         status: "not-reachable",

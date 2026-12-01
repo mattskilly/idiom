@@ -7,12 +7,14 @@
 //   bun run measure:first-run --tarball <path>      a local npm pack tarball
 //   options: --record <file> (default docs/first-run.json), --no-record, --keep
 //
-// It reads the install and review commands from site/docs/getting-started.md
-// (any line it cannot follow is a docs-drift failure, never worked around),
-// runs them from an empty temporary HOME, npm cache and prefix with an
-// environment built from scratch, serves a bundled sample page for the doc's
-// localhost placeholder, and times install, browser download and the first
-// finding against a five-minute budget. The result is appended to the record.
+// It reads the Terminal one line (`npx @mattskilly/idiom quick <url>`) from
+// site/docs/getting-started.md (any line it cannot follow is a docs-drift
+// failure, never worked around), runs it pinned to the measured release from
+// an empty temporary HOME, npm cache and prefix with an environment built
+// from scratch (so no cached browser), serves a bundled sample page for the
+// doc's localhost placeholder, and times one line to first finding (the npx
+// fetch, the browser self-install and the review) against a two-minute
+// budget. The result is appended to the record.
 //
 // Needs network access. Each step is spawned as its own process group; on a
 // timeout only that group, by the PID this script spawned, is killed. Never
@@ -28,15 +30,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   appendRun,
+  BROWSER_INSTALL_START_LINE,
   BUDGET_MS,
   cleanEnvironment,
   evaluateRun,
   formatTable,
-  installCommand,
+  oneLineCommand,
   PACKAGE_NAME,
   parseGettingStarted,
   parseQuickSummary,
-  quickCommand,
 } from "./first-run-lib.mjs";
 import { runStep, stepNote } from "./process-step.mjs";
 
@@ -112,7 +114,7 @@ const docs = parseGettingStarted(await readFile(docsPath, "utf8"));
 const docsProblems = docs.ok ? [] : [...docs.problems];
 
 const nodeBin = dirname(process.execPath);
-for (const tool of ["npm", "npx"]) {
+for (const tool of ["npx"]) {
   if (!existsSync(join(nodeBin, tool))) {
     console.error(
       `first-run: ${tool} is not next to node in ${nodeBin}; run with a Node install that ships npm and npx`,
@@ -144,145 +146,90 @@ const steps = [];
 let firstFinding = null;
 let idiomVersion = tarball ? null : version;
 let browserCacheInsideHome = false;
+let selfInstalled = false;
 let sample;
 let exitCode = 1;
 
 try {
   if (docs.ok) {
-    // 1. install: the documented npm line, pinned to the measured version.
-    const install = installCommand({
-      npmLine: docs.install.npmLine,
+    // One step: the documented Terminal one line, pinned to the release.
+    sample = await serveSample();
+    const argv = oneLineCommand({
+      line: docs.install.oneLine.line,
+      placeholderUrl: docs.install.oneLine.placeholderUrl,
+      sampleUrl: sample.url,
       version,
       tarball,
     });
-    const installResult = await runStep("install", install, {
+    const result = await runStep("first-finding", argv, {
       env,
       cwd: work,
       timeoutMs: STEP_TIMEOUT_MS,
+      onStdoutLine: (line) => parseQuickSummary(line) !== null,
     });
-    const installOk = installResult.code === 0;
-    steps.push({
-      id: "install",
-      docLine: docs.install.npmLine,
-      command: tarball
-        ? `npm install -g ${basename(tarball)}`
-        : install.join(" "),
-      ms: Math.round(installResult.ms),
-      ok: installOk,
-      ...(installOk ? {} : { note: stepNote(installResult) }),
-    });
-
-    if (installOk) {
-      const installed = toolVersion(
-        join(env.npm_config_prefix, "bin", "idiom"),
-        env,
-      );
-      if (tarball) idiomVersion = installed?.split(/\s/)[0] ?? null;
-      else if (!installed?.startsWith(version))
-        docsProblems.push(
-          `installed idiom --version printed ${JSON.stringify(installed)}, expected ${version}`,
-        );
-      const installedPackage = JSON.parse(
-        await readFile(
-          join(
-            env.npm_config_prefix,
-            "lib",
-            "node_modules",
-            PACKAGE_NAME,
-            "package.json",
+    browserCacheInsideHome = [
+      join(env.HOME, "Library", "Caches", "ms-playwright"),
+      join(env.XDG_CACHE_HOME, "ms-playwright"),
+    ].some((path) => existsSync(path));
+    selfInstalled = result.stderr.includes(BROWSER_INSTALL_START_LINE);
+    const summary = parseQuickSummary(result.stdout);
+    const ok =
+      result.code === 0 &&
+      summary !== null &&
+      selfInstalled &&
+      browserCacheInsideHome;
+    if (summary && summary.count > 0) {
+      let first;
+      try {
+        const findings = JSON.parse(
+          await readFile(
+            join(dirname(summary.reportPath), "findings.json"),
+            "utf8",
           ),
-          "utf8",
-        ),
-      );
-      const pin = installedPackage.dependencies?.playwright;
-      if (pin !== docs.install.playwrightPin)
-        docsProblems.push(
-          `docs install Chromium for playwright@${docs.install.playwrightPin} but the package depends on playwright ${pin}`,
         );
-    }
-
-    // 2. browser: the documented npx line, verbatim.
-    if (installOk && docsProblems.length === 0) {
-      const browserArgv = docs.install.playwrightLine.split(" ");
-      const browserResult = await runStep("browser", browserArgv, {
-        env,
-        cwd: work,
-        timeoutMs: STEP_TIMEOUT_MS,
-      });
-      browserCacheInsideHome = [
-        join(env.HOME, "Library", "Caches", "ms-playwright"),
-        join(env.XDG_CACHE_HOME, "ms-playwright"),
-      ].some((path) => existsSync(path));
-      const browserOk = browserResult.code === 0 && browserCacheInsideHome;
-      steps.push({
-        id: "browser",
-        docLine: docs.install.playwrightLine,
-        command: docs.install.playwrightLine,
-        ms: Math.round(browserResult.ms),
-        ok: browserOk,
-        ...(browserOk
-          ? {}
-          : {
-              note:
-                browserResult.code === 0
-                  ? "browser cache not inside temporary home"
-                  : stepNote(browserResult),
-            }),
-      });
-
-      // 3. first-finding: the documented quick line on the bundled sample.
-      if (browserOk) {
-        sample = await serveSample();
-        const quick = quickCommand({
-          quickLine: docs.review.quickLine,
-          placeholderUrl: docs.review.placeholderUrl,
-          sampleUrl: sample.url,
-        });
-        const quickResult = await runStep("first-finding", quick, {
-          env,
-          cwd: work,
-          timeoutMs: STEP_TIMEOUT_MS,
-          onStdoutLine: (line) => parseQuickSummary(line) !== null,
-        });
-        const summary = parseQuickSummary(quickResult.stdout);
-        const quickOk = quickResult.code === 0 && summary !== null;
-        if (summary && summary.count > 0) {
-          let first;
-          try {
-            const findings = JSON.parse(
-              await readFile(
-                join(dirname(summary.reportPath), "findings.json"),
-                "utf8",
-              ),
-            );
-            first = Array.isArray(findings) ? findings[0] : undefined;
-          } catch {}
-          firstFinding = {
-            count: summary.count,
-            ruleId: first?.rule ?? first?.category ?? null,
-            title: first?.explanation
-              ? first.explanation.split("\n")[0].slice(0, 200)
-              : null,
-          };
-        } else if (summary)
-          firstFinding = { count: 0, ruleId: null, title: null };
-        steps.push({
-          id: "first-finding",
-          docLine: docs.review.quickLine,
-          command: `idiom quick ${docs.review.placeholderUrl} → ${quick.join(" ")}`,
-          ms: Math.round(quickResult.ms),
-          ok: quickOk,
-          ...(quickOk
-            ? {}
-            : {
-                note:
-                  quickResult.code === 0
-                    ? "no Quick review summary line"
-                    : stepNote(quickResult),
-              }),
-        });
-      }
-    }
+        first = Array.isArray(findings) ? findings[0] : undefined;
+      } catch {}
+      firstFinding = {
+        count: summary.count,
+        ruleId: first?.rule ?? first?.category ?? null,
+        title: first?.explanation
+          ? first.explanation.split("\n")[0].slice(0, 200)
+          : null,
+      };
+    } else if (summary) firstFinding = { count: 0, ruleId: null, title: null };
+    steps.push({
+      id: "first-finding",
+      docLine: docs.install.oneLine.line,
+      command: `${docs.install.oneLine.line} → ${
+        tarball
+          ? argv.join(" ").replace(tarball, basename(tarball))
+          : argv.join(" ")
+      }`,
+      substitutions: [
+        tarball
+          ? "package pinned to a local tarball"
+          : `package pinned to ${version}`,
+        "-y (npx's non-interactive default)",
+        "sample URL for the localhost placeholder",
+      ],
+      ms: Math.round(result.ms),
+      ok,
+      ...(ok
+        ? {}
+        : {
+            note:
+              result.code !== 0
+                ? stepNote(result)
+                : summary === null
+                  ? "no Quick review summary line"
+                  : !selfInstalled
+                    ? "the browser self-install line did not appear (was a browser already cached?)"
+                    : "browser cache not inside temporary home",
+          }),
+    });
+    if (tarball && summary)
+      idiomVersion =
+        /idiom-(\d+\.\d+\.\d+[^/]*?)\.tgz$/.exec(tarball)?.[1] ?? null;
   }
 
   const decision = evaluateRun({
@@ -314,19 +261,13 @@ try {
       node: process.version,
       npm: toolVersion(join(nodeBin, "npm"), env),
     },
-    docsCommands: docs.ok
-      ? [
-          docs.install.npmLine,
-          docs.install.playwrightLine,
-          docs.review.quickLine,
-        ]
-      : [],
+    docsCommands: docs.ok ? [docs.install.oneLine.line] : [],
     steps,
     totalMs: decision.totalMs,
     budgetMs: BUDGET_MS,
     notCounted: ["sample server start"],
     firstFinding,
-    isolation: { browserCacheInsideHome },
+    isolation: { browserCacheInsideHome, selfInstalled },
     passed: decision.passed,
     failure: decision.failure,
   };

@@ -10,13 +10,16 @@ export const BROWSER_TOOLS = [
   "idiom_issue",
   "idiom_decide",
   "idiom_fix_plan",
+  "idiom_steer",
   "idiom_verify",
+  "idiom_verdict",
 ] as const;
 
 /** Tools test/mcp-output-schemas.test.ts calls without a browser. */
 export const PLAIN_TOOLS = [
   "idiom_init",
   "idiom_setup_prompt",
+  "idiom_next",
   "idiom_context",
   "idiom_flows",
   "idiom_coverage",

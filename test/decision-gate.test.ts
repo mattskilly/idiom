@@ -2,10 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test, vi } from "vitest";
+import type { ChangedSelection } from "../src/changed/select.js";
 import { run } from "../src/cli.js";
 import type { CheckSummary } from "../src/commands/check.js";
 import { checkGate } from "../src/commands/check-gate.js";
 import { decisionQuestion } from "../src/decisions/question.js";
+import { latestReceiptRecord } from "../src/receipt/record.js";
 import type { PendingDecision } from "../src/schemas/pending-decision.js";
 
 vi.mock("../src/commands/check-gate.js", () => ({ checkGate: vi.fn() }));
@@ -31,8 +33,8 @@ function summary(
 ): CheckSummary {
   return {
     flow: "site",
-    runDirectory: "/run",
-    reportPath: "/run/report.md",
+    runDirectory: join(projectDirectory, ".idiom/reports/run"),
+    reportPath: join(projectDirectory, ".idiom/reports/run/report.md"),
     blocking: ordinary ? 1 : 0,
     ...(deferred ? { verdict: "deferred" } : {}),
     decisionNeeded: questions,
@@ -68,16 +70,30 @@ afterAll(() => rmSync(projectDirectory, { recursive: true, force: true }));
 function mockResult(summaries: CheckSummary[]) {
   // Only the controller's output formatting/status seam is replaced here;
   // pendingForRun and real CLI/storage integration are covered separately.
+  const selected = summaries.map((s) => ({ flow: s.flow, state: "home" }));
   vi.mocked(checkGate).mockResolvedValue({
     skipped: false,
-    plan: {},
+    plan: { skippedWork: [] },
     skippedWork: [],
     estimateMs: 0,
     budgetMs: 100,
     server: {},
     changed: {
-      checkedStates: 1,
-      selection: {},
+      checkedStates: selected.length,
+      selection: {
+        git: {
+          repository: projectDirectory,
+          head: "HEAD",
+          requestedBase: "main",
+          resolvedBase: "main",
+          baseReason: "explicit base",
+        },
+        files: [],
+        candidates: selected,
+        selected,
+        skipped: [],
+        fallbackFiles: [],
+      } satisfies ChangedSelection,
       checks: summaries.map((s) => ({
         flow: s.flow,
         status: "checked",
@@ -133,6 +149,10 @@ test("decision-only gate exits 4 at default major, preserving per-flow and aggre
   mockResult([summary()]);
   const result = await cli();
   expect(result.status, result.err).toBe(4);
+  expect(
+    (await latestReceiptRecord(join(projectDirectory, ".idiom/reports")))
+      ?.record,
+  ).toMatchObject({ outcome: "decision-needed", gate: { exitCode: 4 } });
   const payload = JSON.parse(result.out);
   expect(payload.interfaceVersion).toBe(1);
   expect(payload.decisionNeeded).toEqual([question]);
@@ -142,6 +162,7 @@ test("decision-only gate exits 4 at default major, preserving per-flow and aggre
 test.each([
   { ordinary: true, deferred: false, flags: [], exit: 1 },
   { ordinary: true, deferred: true, flags: [], exit: 3 },
+  { ordinary: false, deferred: true, flags: [], exit: 3 },
   { ordinary: true, deferred: true, flags: ["--deferred", "warn"], exit: 1 },
   { ordinary: false, deferred: true, flags: ["--deferred", "warn"], exit: 4 },
   { ordinary: true, deferred: false, flags: ["--fail-on", "never"], exit: 0 },
@@ -151,6 +172,11 @@ test.each([
     mockResult([summary([question], ordinary, deferred)]);
     const result = await cli(flags);
     expect(result.status, result.err).toBe(exit);
+    const receipt = (
+      await latestReceiptRecord(join(projectDirectory, ".idiom/reports"))
+    )?.record;
+    expect(receipt?.gate?.exitCode).toBe(exit);
+    if (deferred) expect(receipt?.outcome).not.toBe("passed");
     expect(JSON.parse(result.out).decisionNeeded).toEqual([question]);
   },
 );

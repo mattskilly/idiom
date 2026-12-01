@@ -142,6 +142,29 @@ async function markedProject() {
       reason: "MARKER_URL_7f3 is fine",
     })}\n`,
   );
+  const rating = (
+    fingerprint: string,
+    rule: string | undefined,
+    answer: string,
+  ) =>
+    JSON.stringify({
+      version: 1,
+      finding: { id: `MARKER_SEL_7f3-${fingerprint}`, fingerprint },
+      ...(rule === undefined ? {} : { rule }),
+      runId: "2026-11-28T10-00-00-000Z-MARKER_FLOW_7f3",
+      answer,
+      at: "2026-11-28T11:30:00.000Z",
+      rater: "person",
+    });
+  await writeFile(
+    join(root, ".idiom", "ratings.jsonl"),
+    `${[
+      rating("fp-1", "idiom:contrast", "real"),
+      rating("fp-2", undefined, "wrong"),
+      rating("fp-3", ".MARKER_SEL_7f3 > span", "unsure"),
+      rating("fp-4", "MARKER_STATE_7f3 rule", "real"),
+    ].join("\n")}\n`,
+  );
   await writeJson(join(root, ".idiom", "reports", "conditions.json"), {
     version: 1,
     conditions: [
@@ -243,6 +266,13 @@ test("the report carries counts and rule ids, never project text, URLs, selector
   expect(document?.decisions).toEqual([
     { rule: "idiom:contrast", accepted: 1, rejected: 0 },
   ]);
+  expect(document?.version).toBe(2);
+  // Rating totals only: non-slug rules merge into other, rule-less into critique.
+  expect(document?.ratings).toEqual([
+    { rule: "critique", real: 0, wrong: 1, unsure: 0 },
+    { rule: "idiom:contrast", real: 1, wrong: 0, unsure: 0 },
+    { rule: "other", real: 1, wrong: 0, unsure: 1 },
+  ]);
   expect(document?.conditions).toEqual([{ cause: "app-start", runs: 3 }]);
   expect(document?.misses).toEqual([
     {
@@ -273,6 +303,9 @@ test("the report carries counts and rule ids, never project text, URLs, selector
   expect(stderr).toBe("");
   const shown = JSON.parse(stdout);
   expect(shown.runs).toHaveLength(1);
+  expect(shown.ratings).toEqual(document?.ratings);
+  for (const secret of ["fp-1", "2026-11-28T10-00-00-000Z"])
+    expect(JSON.stringify(shown.ratings)).not.toContain(secret);
   for (const text of [stdout, JSON.stringify(document)])
     for (const marker of MARKERS) expect(text).not.toContain(marker);
   expect(stdout).not.toContain(root);

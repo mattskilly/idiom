@@ -19,12 +19,28 @@ for (const tag of tags) {
   const templates = git("show", `${commit}:src/templates.ts`);
   // Inspect each release's installation contract. Fail closed if its layout
   // changes, rather than inventing files for that release.
+  // The registry is read as a literal, never executed.
+  const registry = /idiomSkillFileNames = \[([^\]]*)\] as const/.exec(
+    templates,
+  )?.[1];
+  const names = [...(registry ?? "").matchAll(/"([^"]*)"/g)].map(
+    (match) => match[1],
+  );
   if (
     !init.includes('join(".agents", "skills", "idiom")') ||
-    !templates.includes('idiomSkillFileNames = ["SKILL.md", "init.md"]')
+    registry === undefined ||
+    registry.replace(/"[^"]*"|[\s,]/g, "") !== "" ||
+    names[0] !== "SKILL.md" ||
+    !names.includes("init.md") ||
+    new Set(names).size !== names.length ||
+    names.some(
+      (name) =>
+        !/^(?:[a-z0-9-]+\/)?[A-Za-z0-9-]+\.md$/.test(name) ||
+        name.split("/").some((part) => part === "." || part === ".."),
+    )
   )
     throw new Error(`Review the skill layout in ${tag} before cataloguing it`);
-  const paths = ["idiom/SKILL.md", "idiom/init.md"];
+  const paths = names.map((name) => `idiom/${name}`);
   if (templates.includes('"idiom-verify"')) paths.push("idiom-verify/SKILL.md");
   else if (init.includes("readAutobuildVerifierSkillTemplate"))
     paths.push("ab-verify-idiom/SKILL.md");

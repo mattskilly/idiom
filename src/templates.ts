@@ -14,7 +14,24 @@ export const templateNames = [
 
 export type TemplateName = (typeof templateNames)[number];
 
-export const idiomSkillFileNames = ["SKILL.md", "init.md"] as const;
+/** The vendored Idiom skill: a short router, the guided init and design-floor
+ * guides beside it, and the task references it routes to. */
+export const idiomSkillFileNames = [
+  "SKILL.md",
+  "init.md",
+  "floor.md",
+  "references/common.md",
+  "references/brief.md",
+  "references/start.md",
+  "references/build.md",
+  "references/check.md",
+  "references/fix.md",
+  "references/verify.md",
+  "references/steer.md",
+  "references/explore.md",
+  "references/autobuild.md",
+  "references/decisions.md",
+] as const;
 
 export type IdiomSkillFileName = (typeof idiomSkillFileNames)[number];
 
@@ -70,4 +87,13 @@ export async function readAutobuildFixSkillTemplate(): Promise<string> {
 /** Idiom-owned, not project-owned: never copied into `.idiom/` by init. */
 export function briefRubricPath(): string {
   return join(templatesDirectory(), "brief", "rubric.md");
+}
+
+/** The Idiom design floor: shipped with the skill, embedded in every brief. */
+export function idiomFloorPath(): string {
+  return join(templatesDirectory(), "idiom", "floor.md");
+}
+
+export async function readIdiomFloor(): Promise<string> {
+  return readFile(idiomFloorPath(), "utf8");
 }

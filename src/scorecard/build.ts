@@ -1,7 +1,9 @@
 import type { IdentifiedDecision } from "../decisions/attribution.js";
 import type { DigestOccurrence, DigestRecord } from "../digest/record.js";
 import type { LedgerEntry } from "../nightly/ledger.js";
+import { ratingTotals } from "../rate/store.js";
 import type { LearnedEntry } from "../schemas/learned.js";
+import type { Rating } from "../schemas/rating.js";
 import { type MatchVia, matchEntry, type ProblemOccurrence } from "./match.js";
 import { isoWeek, parseRecordDate, type Week, weekOf } from "./weeks.js";
 
@@ -70,6 +72,17 @@ export type ScorecardSources = {
   decisions: number;
 };
 
+export type RatedCounts = {
+  real: number;
+  wrong: number;
+  unsure: number;
+  /** real + wrong: unsure is not a vote either way. */
+  n: number;
+  /** real ÷ (real + wrong); null when n is 0. */
+  precision: number | null;
+};
+export type RatedRule = RatedCounts & { rule: string };
+
 export type Scorecard = {
   window: {
     from: string;
@@ -81,6 +94,8 @@ export type Scorecard = {
   weeks: ScorecardWeek[];
   overall: FoundCounts;
   acceptance: { weeks: AcceptanceWeek[]; overall: AcceptanceCounts };
+  /** Person-rated precision from every rating on record, not windowed. */
+  ratings: { rules: RatedRule[]; overall: RatedCounts };
   pairs?: ScorecardPair[];
   sources: ScorecardSources;
   notes: string[];
@@ -92,6 +107,7 @@ export type ScorecardInput = {
   ledger: readonly LedgerEntry[];
   learned: readonly LearnedEntry[];
   decisions: readonly IdentifiedDecision[];
+  ratings?: readonly Rating[] | undefined;
   flowSurfaces: ReadonlyMap<string, string>;
   window: readonly Week[];
   verbose?: boolean | undefined;
@@ -454,6 +470,7 @@ export function buildScorecard(input: ScorecardInput): Scorecard {
         agentExcluded: sum((week) => week.agentExcluded),
       },
     },
+    ratings: ratedPrecision(input.ratings ?? []),
     ...(input.verbose
       ? {
           pairs: edges.flatMap((edge): ScorecardPair[] => {
@@ -489,6 +506,24 @@ export function buildScorecard(input: ScorecardInput): Scorecard {
     },
     notes,
   };
+}
+
+function rated(real: number, wrong: number, unsure: number): RatedCounts {
+  const n = real + wrong;
+  return { real, wrong, unsure, n, precision: n === 0 ? null : real / n };
+}
+
+/** Per-rule person-rated precision; unsure ratings are excluded from n. */
+export function ratedPrecision(
+  ratings: readonly Rating[],
+): Scorecard["ratings"] {
+  const rules = ratingTotals(ratings).map((total) => ({
+    rule: total.rule,
+    ...rated(total.real, total.wrong, total.unsure),
+  }));
+  const sum = (key: "real" | "wrong" | "unsure") =>
+    rules.reduce((total, rule) => total + rule[key], 0);
+  return { rules, overall: rated(sum("real"), sum("wrong"), sum("unsure")) };
 }
 
 /** A readable name for a problem: flow, state and category or rule. */

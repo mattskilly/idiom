@@ -113,6 +113,46 @@ const STANDARDS: Standard[] = [
   },
 ];
 
+/**
+ * The real facts a request implies the screen will show. Matched against
+ * the request and its open questions, so a request with no content words
+ * gets no list.
+ */
+const FACTS: Array<{ fact: string; when: RegExp }> = [
+  {
+    fact: "Real names, roles and companies of the people shown, and each quote's exact words, with permission to use them.",
+    when: /\b(?:testimonials?|(?:customer|user|product|client|app store) reviews?|reviews (?:section|page|carousel|wall|grid)|(?:customer|pull|testimonial) quotes?|quotes (?:section|carousel|wall|grid)|case stud(?:y|ies)|customer stor(?:y|ies)|team page|about (?:us|page)|bios?|founders?|authors? (?:bios?|pages?)|(?:team|speaker|founder) profiles?)\b/i,
+  },
+  {
+    fact: "Real numbers and claims (customers, usage, ratings, awards), each with its source.",
+    when: /\b(?:stat(?:s|istics)? (?:strip|section|bar|row|band|block|grid)|(?:usage|impact|company|key|headline) (?:stats|statistics|metrics|numbers)|metrics? (?:strip|section|band|row)|social proof|trusted by|landing|hero|marketing|homepage|(?:star|customer|user|average|review|app store) ratings?|awards?(?: section| badges?)?)\b/i,
+  },
+  {
+    fact: "Real customer, partner or integration names and logos that may be shown.",
+    when: /\b(?:(?:customer|partner|client|brand|press|investor) logos?|logo (?:wall|strip|cloud|bar|grid|row|garden|carousel)|(?:our|featured|notable|key) (?:customers|clients)|customer stories|partners? (?:page|section|list|grid|directory)|integrations? (?:page|directory|list|grid|section|showcase))\b/i,
+  },
+  {
+    fact: "Real plan names, prices, limits and currency.",
+    when: /\b(?:pricing|plan prices|price (?:list|tiers?|cards?|table)|plans page|subscription (?:plans|tiers|page|options))\b/i,
+  },
+  {
+    fact: "Real contact details: address, phone, email, hours.",
+    when: /\b(?:contact (?:page|details|info(?:rmation)?|section|us)|footer (?:content|details|copy|info)|(?:office|mailing|street|postal|business) address(?:es)?|phone numbers? (?:to show|we show|on the page)|support (?:email|phone)|locations? page|store locations|opening hours|business hours)\b/i,
+  },
+];
+
+export const FACTS_CLOSING =
+  "If a fact is unknown, ask the requester; never invent it. Mark anything assumed with data-assumed so the report lists it.";
+
+/** The facts a request needs, then the closing rule; undefined when none. */
+export function factsNeeded(texts: string[]): string[] | undefined {
+  const haystack = texts.join("\n");
+  const facts = FACTS.filter((entry) => entry.when.test(haystack)).map(
+    (entry) => entry.fact,
+  );
+  return facts.length === 0 ? undefined : [...facts, FACTS_CLOSING];
+}
+
 export type BriefPlanTriage = {
   id: string;
   verdict: "design decision" | "no design decision";
@@ -130,6 +170,8 @@ export type BriefPlan = {
   referencesNote?: string | undefined;
   checks: Array<{ id: string; check: string }>;
   standards: Array<{ topic: string; look_for: string; url: string }>;
+  /** Real content the request implies; absent when it implies none. */
+  factsNeeded?: string[] | undefined;
   budget: { minutes: number; searches: { min: number; max: number } };
   rules: string[];
   recordShape: Record<string, unknown>;
@@ -263,6 +305,8 @@ export function buildBriefPlan(options: {
   const questions = noDecision ? [] : options.questions;
   const haystack = [options.request, ...questions].join("\n");
   const checks = BRIEF_PLAN_CHECKS.map(({ id, check }) => ({ id, check }));
+  // Content is needed whether or not there is a design decision.
+  const facts = factsNeeded([options.request, ...options.questions]);
   return {
     request: options.request,
     ...(options.triage === undefined ? {} : { triageId: options.triage.id }),
@@ -298,6 +342,7 @@ export function buildBriefPlan(options: {
     standards: STANDARDS.filter(
       (standard) => standard.when === undefined || standard.when.test(haystack),
     ).map(({ topic, look_for, url }) => ({ topic, look_for, url })),
+    ...(facts === undefined ? {} : { factsNeeded: facts }),
     budget: {
       minutes: options.minutes ?? BRIEF_PLAN_DEFAULT_MINUTES,
       searches: { ...BRIEF_PLAN_SEARCHES },
@@ -320,9 +365,20 @@ export function buildBriefPlan(options: {
   };
 }
 
+function factsSection(plan: BriefPlan): string[] {
+  if (plan.factsNeeded === undefined) return [];
+  return [
+    "## Facts this needs",
+    plan.factsNeeded.map((fact) => `- ${fact}`).join("\n"),
+  ];
+}
+
 export function renderBriefPlan(plan: BriefPlan): string {
   if (plan.noDecision === true)
-    return "No design decision: write the ticket as usual.";
+    return [
+      "No design decision: write the ticket as usual.",
+      ...factsSection(plan),
+    ].join("\n\n");
   const referenceTiers = Object.entries(plan.references);
   return [
     "# Research plan",
@@ -333,6 +389,7 @@ export function renderBriefPlan(plan: BriefPlan): string {
     plan.inventoryInstructions
       .map((instruction) => `- ${instruction}`)
       .join("\n"),
+    ...factsSection(plan),
     "## Build every state",
     plan.stateChecklist.map((instruction) => `- ${instruction}`).join("\n"),
     "## Rules",

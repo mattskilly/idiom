@@ -7,8 +7,10 @@ How to run each Idiom command, its flags and what it prints. What to write in `.
 `idiom --help` opens with a four-line **Start here** workflow (`idiom init`, `idiom init --validate`, `idiom check <flow>`, then `idiom fix` or `idiom decide`) and lists every command once under a group: Setup, Daily loop, Judgment and decisions, Briefs, Explore and inspect, Agents and integration, and Maintenance. `idiom <command> --help` shows the command's flags; `init`, `check`, `review`, `fix`, `decide` and `brief` also end with an **Examples** block.
 
 ```
+idiom                        # what to type next, from the project's state (runs nothing)
 idiom mcp                    # stdio MCP tools for coding agents
 idiom quick <url...>         # public-page review with no setup
+idiom start                  # interview for design intent; writes PRODUCT.md, DESIGN.md and decisions
 idiom init                   # safe project scaffold, then hand setup to your coding agent
 idiom init --wire            # wire agent files, CI, hooks and Autobuild in one confirmed plan
 idiom init --validate        # setup is done? ready, or not ready + Fix
@@ -27,6 +29,7 @@ idiom baseline record|accept [flow]  # record or accept the regression baseline
 idiom baseline advance [flow]        # advance the gate's base to the target tip, every flow that needs it
 idiom baseline rebase <flow>         # re-anchor baselines after a history move (same content, new commits)
 idiom fix <flow>             # bounded local agent repairs with calibrated proof
+idiom steer <verb> [target]  # bolder, quieter, denser, airier or polish, using only your system's values
 idiom sweep [flow] --all     # whole-product polish (choose a flow or --all)
 idiom learn <observation>    # turn a human-found miss into a check or ruling
 idiom learn --harvest        # collect UI corrections from build answers and PR reviews
@@ -36,8 +39,10 @@ idiom compare <flow>         # before/after composites between two stored captur
 idiom coverage               # routes no flow captures
 idiom review <flow>          # bounded deterministic + model critique
 idiom report [runId]         # open the newest or named HTML report
+idiom receipt                # shareable receipt for the latest verify or gate run
 idiom system [--learn]       # render or learn the project design system
 idiom decide [--list]        # persist decisions or list lifecycle
+idiom rate [runId]           # mark a run's findings real, wrong or unsure, one key each
 idiom brief triage|plan|research|gate|lint|record|decide|list|show  # before a UI ticket: triage, research, measure comparables, ask, decide, gate and lint
 idiom explore [flow]         # render three candidate directions for one state
 idiom explore resolve <run-id>  # record the judgment on an exploration
@@ -45,12 +50,58 @@ idiom ruling --decision <id> # resolve a reviewed design-law question
 idiom instruction            # render one accepted finding for pasting
 idiom tickets                # turn accepted findings into triage tickets
 idiom verify <flow>          # offline recapture and proof of resolution
-idiom context [flow]         # bounded write-time design brief on stdout
+idiom context [flow]         # bounded write-time design brief on stdout (--file <path>, --max-bytes <n>)
+idiom turn-end --session <id>  # what the Claude Code plugin's Stop hook runs (experimental)
+idiom hook post-tool-use     # what the Claude Code project hook from idiom init runs
 ```
+
+## Bare `idiom`: what to do next
+
+Run `idiom` with no arguments when you are not sure what to type. It reads the project's state and recommends two or three commands, best first, each with a one-line reason. It runs none of them, captures nothing and writes no file.
+
+It reads:
+
+- whether there is an Idiom project (`.idiom/project.json`, here or in a parent directory) and whether it validates;
+- which flows exist in `.idiom/flows/`;
+- whether a local dev server is answering: the project's `server.readyUrl`, or, with no project, `http://localhost` on ports 3000, 5173, 4321, 8080, 8000 and 4200. Each probe is one `GET`, and all of them share a 300 ms budget;
+- the Git tree: whether it is dirty, and which UI files changed since the latest report of any scope, so a `check --changed` run counts (Git is read without taking its optional locks, so even the index is left alone);
+- the newest full report of each flow (partial runs are left out, as in the trend), its age, and its open blocker, major and minor findings (rejected and acknowledged ones excluded);
+- which flows have no baseline;
+- open conditions from unattended runs, the same ones `idiom doctor` lists.
+
+Typical answers: no project and a server up gives `idiom quick <url>`, then `idiom init`; a project with no flows gives `idiom init --flows`; UI files changed since the last report give `idiom check --changed`, or `idiom check --changed=<report commit>` when commits landed since that report (with no base, `--changed` on the default branch sees only the uncommitted tree, so committed changes would check nothing); open major findings give `idiom fix <flow>`, then `idiom verify <flow> --spec <ticket-or-spec>`; a flow with no baseline gives `idiom baseline record <flow>`.
+
+In a terminal it prints the list. With `--json`, or when stdout is not a terminal, it prints `{ interfaceVersion, recommendations: [{ command, reason }], signals }` and exits 0; `--project <dir>` points it at another project. The MCP tool `idiom_next` returns the same object. `idiom --help` still prints the full command list. The JSON payload is experimental ([stability](stability.md)).
 
 ## mcp
 
 Run `idiom mcp [--project <dir>]` to expose eight local tools over stdio. The root is the launch directory or the resolved `--project` argument. Startup needs no initialized project; configured tools validate when called. Stdout contains only protocol messages. See [mcp.md](mcp.md) for client setup, schemas, progress/cancellation and the repair handoff.
+
+## turn-end
+
+```sh
+idiom turn-end --session <id> --json
+```
+
+Experimental and hook-facing: the Claude Code plugin's Stop hook runs it when a turn changed UI ([turn-end check](mcp.md#turn-end-check)); you rarely run it yourself. In a project with flow manifests it runs `idiom check --changed` against the app already answering at `server.readyUrl`, within `checks.turnEnd.budgetMs`, without starting a server or capturing a base. With no project it runs `idiom quick` on routes the changed files own, when a dev server answers on a common local port. It records the session's blocking rounds in `.idiom/agent-hooks/state.json` (with no project, in the plugin's data directory). `--session <id>` (1 to 256 characters) names the agent session.
+
+`--json` prints `{ interfaceVersion, status, block, line, reason?, skipped?, findings?, reportPaths?, round?, rounds?, open?, loosened?, mode }`. `status` is `pass`, `fail`, `open`, `not-covered`, `deferred`, `skipped`, `reminder` (the check is off; the hook shows its reminder) or `idle` (nothing due). `block` is true only for `fail` within the round budget; `reason` is then the text the agent reads. `line` is the one status line, such as `idiom: FAIL 2 of 9 states` or `idiom: SKIPPED: no app answering at http://localhost:3000/; UI changes not checked`. `skipped` is `no-app`, `capture-error`, `timeout`, `busy-host`, `budget` or `not-run` (every selected state is in a flow the turn-end check doesn't run, such as one that needs its own production build). Each `findings[]` entry has `id`, `flow?`, `rule?`, `severity`, `where`, `selector?`, `measurement` and `fixedWhen[]`. Without `--json` it prints the reason or the line. It always exits `0` once it has a result; only a usage error exits non-zero.
+
+The status line can also state a loosened check:
+
+- `; config loosened: <path> <from> → <to> (<rules> unjudged)`: a check setting this change loosened against the base, such as `checks.centeringTolerance 1.5 → 4` (see [Gate conditions](#gate-conditions)). It is stated on every line, including skipped and deferred ones, and on a blocking line the reason adds that only a person can ratify it. It never blocks. `loosened[]` carries `{ file, path, from, to, rules }`.
+
+Continuation Stops re-check repairs within `checks.turnEnd.rounds`; after the last allowed block the repair still gets checked, then remaining findings produce `OPEN`. Every completed attempt settles the digest captured before the check, including skipped and deferred attempts: an unchanged dirty tree does not rerun; a further edit does. Settlement is not successful check coverage. An outstanding blocker is rechecked even without a UI edit so a new acknowledgement can take effect. Accepts are repair judgments and never waive findings. Only on explicit user instruction to ship despite a finding, record `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<the user's words>"`.
+
+When the change switches the loop off itself (`checks.turnEnd.enabled: false` or `agent.hooks: false` against a base that had it on), turn end returns `reminder` with the line `idiom: turn-end check is off; config loosened: checks.turnEnd.enabled true → false (turn-end unjudged)`, and the Stop hook shows it once per session per config content in place of its reminder. A loop that was already off at the base, and `IDIOM_NO_TURN_END`, say nothing.
+
+## hook
+
+```sh
+idiom hook post-tool-use < hook-input.json
+```
+
+Hook-facing: the Claude Code PostToolUse hook that [`idiom init`](#wire-agents-ci-hooks-and-autobuild) writes to `.claude/settings.json` runs it; you rarely run it yourself. It reads Claude Code's hook JSON on stdin and does what the plugin's PostToolUse hook does ([MCP and hooks](mcp.md)): on a UI edit it prints the hook envelope with a one-line reminder, plus the project's design brief (or, with no project, the Idiom design floor) on the first UI edit per session. Each edit is claimed once per session, so with the plugin also installed only one of the two hooks prints; it also prints nothing while an enabled Idiom plugin is installed for the project, so an older plugin and this hook never both deliver. It loads only the hook code, not the rest of the CLI, so it adds tens of milliseconds to an edit. It always exits `0` and writes nothing to stderr, including on an unsupported Node, an unknown subcommand or malformed input. `agent.hooks: false` and `IDIOM_HOOK_BRIEF=off` apply as they do to the plugin.
 
 ## quick
 
@@ -71,6 +122,10 @@ idiom quick \
 ```
 
 The command captures every supplied page at desktop (1440×900) and mobile (390×844) sizes in both light and dark color schemes. It runs the deterministic checks and prints the exact `report.md` and `report.html` paths. By default, the timestamped result is written beneath `idiom-quick-reports/`; use `--out <dir>` for an exact new directory.
+
+`--json` prints `runDirectory`, `reportPath`, `htmlReportPath`, `findingsPath`, `findingCount` and `designVerdict` (the [design verdict](schemas.md#design-verdict): `pass`, `fail`, `unjudged` or `not-covered`, with every finding beyond the report's top five, judged at `major`) instead of the summary line; `counts`, `interaction` and `captureFailures` come along as experimental detail. The exit code is the same with or without it. Another skill or agent can prove the page it just produced with `npx @mattskilly/idiom quick <url> --json` and act on `designVerdict.findings`.
+
+When the directory you run it from has no Idiom project but holds a `DESIGN.md` in the shared design-file layout (YAML front matter or fenced `yaml` blocks with `colors`, `rounded`, `spacing`, `typography` and `components`, or `##` sections listing them), quick learns its tokens and judges `token-drift` against them: colours on light captures only, since a design file states one palette, and radii, spacing and control heights everywhere. The report says `Design tokens: N learned from DESIGN.md (…)` and lists values it could not read; `--json` adds `designSource` (`file`, `tokens`, `kinds`, `components`). A missing, malformed or token-free `DESIGN.md` changes nothing.
 
 When some captures fail, for example a screenshot that ran out of time on a slow page, the findings from the captures that succeeded are still reported, and the final line names the failed captures and what to do (`1 of 4 captures failed — page-1/mobile/dark: screenshot out of time: …`). The command exits 0. Only when no capture succeeded does it fail (exit 1) with the same list and advice. MCP `idiom_quick` follows the same rule.
 
@@ -106,6 +161,55 @@ The value can be a local PNG, JPEG or WebP image, a local HTML file or directory
 Read the final **Quick-review limits** section as part of the result. It names the fixture-dependent error and empty states, authenticated surfaces, destinations behind forms or other interactions, and product/design judgments that a public-page pass cannot cover. To cover those, run `idiom init`, declare a flow, and use `idiom review <flow>`.
 
 Quick review requires no Idiom files, product or design documents, flow manifest, interview, Git repository, or model credentials. It deliberately refuses to run in or below a directory that already contains `.idiom/project.json`; use that project's configured flow so quick review cannot bypass its states or guidance.
+
+## start
+
+`idiom start` interviews you about design intent before there is UI to check. It learns from your repository first: framework, styling and component libraries, authored Tailwind/CSS/DTCG tokens, components, README copy, filesystem routes, themes and any stated accessibility target. It runs offline without a model, browser or dev server. Missing signals stay open; unreadable token sources are reported as limitations.
+
+It shows learned facts with their source paths, then asks every remaining question together (at most nine): audience, desired outcome, feel in three words, density, references to emulate, anti-references, brand constraints, accessibility and themes. Every question has a recommendation and its reason. Facts already answering a question are not asked again.
+
+On a terminal, answer the numbered questions, then enter a blank line. `all recommended` accepts all recommendations; numbered answers override individual recommendations:
+
+```text
+all recommended
+3: calm, exact, quiet
+5: Example Editor | https://example.com | the calmest toolbar we know
+```
+
+For chat and scripts, first print the interview without writing:
+
+```sh
+idiom start --json
+```
+
+Relay all questions and recommendations to the person at once. Save their reply verbatim to a file, then complete the interview:
+
+```sh
+idiom start --answers reply.txt --json
+```
+
+Plain-text replies accept `3: answer`, `3. answer` or `3) answer`; following unnumbered lines continue that answer. JSON replies accept question numbers or stable ids:
+
+```json
+{"all":"recommended","answers":{"feel":"calm, exact, quiet","4":"compact"}}
+```
+
+Without `all recommended` (or `"all":"recommended"`), every asked question needs an answer. Unknown questions, empty answers and incomplete replies exit 1 before writing. Numbers refer to the current filtered interview; use ids when repository facts might change between the two commands. `--project <dir>` targets another repository; `--answers` paths resolve from the invoking directory. Without a terminal or `--answers`, the command only prints the interview.
+
+The result is PRODUCT.md, DESIGN.md with learned tokens and the usual rule sections, and one `intent` record per answer in `.idiom/decisions.jsonl`. Each record cites the question, number and answer; each document cites its answers or learned sources. This does not generate UI or configure capture.
+
+Files are treated in four ways:
+
+| State | Behavior |
+| --- | --- |
+| `missing` | Create the document. |
+| `scaffold` | Replace an untouched `idiom init` template. |
+| `managed` | Update start's hashed region; keep everything appended after its marker, including rulings. |
+| `edited` | Preserve human edits and skip that document's questions. |
+
+A second interview offers to revise: recorded answers become the recommendations. `all recommended` leaves unchanged documents and decisions alone. Answer a number differently to revise that answer and append one intent record. Recorded answers take precedence over newly learned facts. With two human-owned documents, start reports `existing` and writes nothing.
+
+Commit PRODUCT.md, DESIGN.md and `.idiom/decisions.jsonl`. Continue with `idiom init` for setup and flows; if token sources were learned, `idiom system --learn` can turn them into measured system rules. The command and JSON interview are experimental.
 
 ## init
 
@@ -182,7 +286,21 @@ underscore-prefixed files and directories, declarations and non-page modules
 such as Astro endpoints. It writes
 `.idiom/flows/site.json`, using the project's viewport names and color schemes.
 `--flows --yes` preserves a differing existing site flow; rerun interactively to
-approve replacing that file. Other authored flows are preserved. For projects
+approve replacing that file. Other authored flows are preserved.
+
+Generation also proposes a [surface kind](configuration.md#surface-kinds) for
+each route: `/` and marketing paths such as `/pricing` propose `persuade`,
+`/docs`, `/help` and similar paths propose `read`, and app paths (`/app`,
+`/settings`, `/dashboard`, …) and routes that redirect to a sign-in propose
+`operate`. It prints the proposal as `Proposed surface kinds for
+.idiom/flows/site.json (flow: <kind>):`, one `<route> → <kind> (<reason>)` line
+per route. In a terminal it then asks `Write these surface kinds to
+.idiom/flows/site.json? [y/N]`; declining writes the flow without them. With
+`--yes`, or when no one can answer, it writes them and ends with `Edit
+surfaceKind in .idiom/flows/site.json to change any of these.` The flow takes
+the most common kind and states that differ carry their own. A rerun over a
+file that already matches, with or without the kinds, changes nothing and asks
+nothing. For projects
 with multiple surfaces, pass `--surface <declared-id>`; a sole surface is selected
 automatically.
 
@@ -244,6 +362,7 @@ none of the wiring flags combine with `--validate` or `--print-setup-prompt`.
 | --- | --- | --- |
 | `agents` | on | A marked **Design QA (Idiom)** section in `AGENTS.md`, created when absent |
 | `claude` | on when `CLAUDE.md` exists | The same section in `CLAUDE.md`; a `CLAUDE.md` link to `AGENTS.md` is covered by `AGENTS.md` |
+| `claude-hook` | on | A Claude Code PostToolUse hook in `.claude/settings.json` that runs [`idiom hook post-tool-use`](#hook): the design brief or floor on the first UI edit, without the plugin (below) |
 | `cursor` | on when `.cursor/` exists | `.cursor/rules/idiom.mdc` with `alwaysApply: true` and the same section |
 | `github` | on when `.github/workflows/` exists | `.github/workflows/idiom.yml` (below) |
 | `husky` | off; `--git-hook` | A marked `idiom check --gate --fail-on blocker` step at the top of `.husky/pre-push` |
@@ -254,11 +373,11 @@ none of the wiring flags combine with `--validate` or `--print-setup-prompt`.
 | `autobuild-plan` | offered at a prompt when installed; applied by `--wire --yes`; managed sections refresh | UI context, Idiom design exports and expected checks in `ab-plan` |
 | `autobuild-implement` | offered at a prompt when installed; applied by `--wire --yes`; managed sections refresh | UI checks and authorized repairs before finishing `ab-implement` |
 | `autobuild-code-review` | offered at a prompt when installed; applied by `--wire --yes`; managed sections refresh | Compare changes against Idiom design asset criteria in `ab-code-review` |
-| `autobuild-landing` | off; `--design-review` | A `[[landing]]` rule `label = "design-review"`, `mode = "consent"` before your other landing rules: tickets labeled design-review wait for a person before merging |
+| `autobuild-landing` | off; `--design-review` | A consent rule `label = "design-review"`, `mode = "consent"` before your other merge rules: tickets labeled design-review wait for a person before merging. `[[merge]]` on Autobuild 1.1+, scoped with `paths` to the project's UI globs on 1.8+; `[[landing]]` on older or undetected versions ([configuration](configuration.md#autobuild)) |
 
 The Design QA section tells every agent to run `idiom brief triage
-"<request>"` before speccing UI, read `idiom context` before building a new
-screen, run `idiom check --changed` after changing UI, and not call a UI task
+"<request>"` before speccing UI, read `idiom context` (project law first, then
+the Idiom design floor) before writing UI, run `idiom check --changed` after changing UI, and not call a UI task
 done while blocking findings remain. It replaces the older two-line brief
 instruction offer. An earlier unmarked brief line is left exactly as it is;
 remove it by hand if the section makes it redundant.
@@ -297,11 +416,27 @@ Every plan also ends with a crontab line and the `idiom nightly --print-schedule
 launchd` command, for running the nightly check on a machine instead of in CI;
 nothing is written for them (see [nightly](#nightly)).
 
+The `claude-hook` row adds one entry under `hooks.PostToolUse` in
+`.claude/settings.json` (created when absent) and keeps every other setting and
+hook. Its command is the same on every machine, so the file can be committed:
+it runs `node_modules/.bin/idiom` under `$CLAUDE_PROJECT_DIR`, else `idiom` on
+`PATH`, else `npx --no-install @mattskilly/idiom` (an installed or cached
+package only; it never downloads), and prints nothing, exiting 0, when none is
+found. It delivers what the plugin's PostToolUse hook does ([MCP and
+hooks](mcp.md)); with both installed, each edit is delivered once. With
+`agent.hooks: false` in `.idiom/project.json`, the row removes Idiom's entry
+instead. The command needs a POSIX shell (Claude Code's on macOS and Linux, Git
+Bash on Windows).
+
 Every write is a marked section: `<!-- idiom:wiring:<name>:begin -->` /
 `<!-- idiom:wiring:<name>:end -->` in Markdown, `# idiom:wiring:<name>:begin` /
 `# idiom:wiring:<name>:end` in YAML, TOML and shell. Reruns replace only the
 marked section and leave every other byte alone; a second run with no changes
-writes nothing. An existing unmarked `idiom.yml` or `idiom.mdc`, a foreign
+writes nothing. JSON has no comments, so `.claude/settings.json` carries no
+markers: Idiom's entry is the one whose command runs `idiom hook
+post-tool-use`, a rerun updates only that entry, and a file that is not plain
+JSON (comments included) is protected. A hand-formatted settings file is
+rewritten with standard JSON spacing, which the diff shows. An existing unmarked `idiom.yml` or `idiom.mdc`, a foreign
 `idiom` lefthook command, malformed markers, a symlinked destination, or a shape
 init cannot patch narrowly is reported as protected and left untouched, without
 blocking the other surfaces. Skipping a surface leaves it byte-identical; it
@@ -312,7 +447,10 @@ confirmation, nothing is written; rerun `idiom init --wire`.
 
 To remove wiring by hand, delete each marker pair and the lines between them.
 Delete `.github/workflows/idiom.yml`, `.cursor/rules/idiom.mdc` or a created
-`.husky/pre-push` only when nothing of yours remains in it. A lefthook
+`.husky/pre-push` only when nothing of yours remains in it. In
+`.claude/settings.json`, delete the `hooks.PostToolUse` entry whose command
+runs `idiom hook post-tool-use`, or set `agent.hooks: false` and rerun
+`idiom init --wire`, which removes it. A lefthook
 `pre-push:` or `commands:` line that init added sits inside the markers and goes
 with them. Removing wiring never touches the scaffold, skills or the Autobuild
 gate below.
@@ -446,7 +584,7 @@ skill, the baseline finalize step, the brief instruction and any path-unsafe
 state id rename), printing the same
 exact diffs a prompt would show; `--dry-run` wins over `--yes`. `--skip-wiring
 <surface>` takes init's surface ids and leaves `autobuild-gate`,
-`autobuild-baseline`, `agents` or `claude` alone; the other ids are accepted
+`autobuild-baseline`, `agents`, `claude` or `claude-hook` alone; the other ids are accepted
 and change nothing here. Without `--yes`, `--json` and noninteractive runs never
 prompt or apply config/migration changes, and a human-readable run that left
 wiring unapplied ends with `Apply the offered wiring without a prompt: idiom upgrade --yes`.
@@ -454,7 +592,19 @@ A path-unsafe state id is renamed before the gate is wired, everywhere the
 id is keyed, with the old id kept in the state's `formerIds`
 ([flows](configuration.md#flows)); the report's optional `stateIds` carries
 the renames, the files and the diff.
-The report adds optional `autobuild` and `baselineAdvance` with `kind` (a
+On a project that runs Autobuild 1.1 or later, upgrade also rewrites a
+finding verifier's `--spec .ab/spec.md` to `--spec ${AB_CONTEXT_DIR:-.ab}/spec.md`
+(in the gate's diff, keeping its flow and paths) and offers to move an
+Idiom-written `[[landing]]` design-review rule to `[[merge]]`, with UI `paths`
+on 1.8 or later. It prints `Autobuild merge rule: <kind>` and the diff;
+`--dry-run` shows it, `--yes` applies it, and `--skip-wiring autobuild-landing`
+leaves it alone. Hand-written rules are never touched (run `ab upgrade` to
+rename those).
+Upgrade also adds (or brings current) the Claude Code hook in
+`.claude/settings.json`, as init's `claude-hook` row does, or removes it under
+`agent.hooks: false`. It prints `Claude Code hook: <kind>` and the diff;
+`--yes` applies it, and `--skip-wiring claude-hook` leaves it alone.
+The report adds optional `autobuild`, `baselineAdvance`, `mergeRule` and `claudeHook` with `kind` (a
 skipped surface reads `skipped`) and the `diff` and `migration` previews when
 available; manual outcomes name the reason and complete addition. Existing skill
 reports and conflict exits still apply.
@@ -596,7 +746,9 @@ idiom doctor booking --port 4100 --json
 
 Electron flows launch the app directly, so every server step is skipped for them. The first line is `idiom doctor <flow>: ok` or `idiom doctor <flow>: <failure>`; each failing or warning step adds a `fix:` line. The fixes cover the known causes: a start command that pins its port without `server.fixedPort`, a missing environment variable (add it to `server.env`), a port already in use, and a readiness URL that never returns `200`. `--json` prints `{ flow, ok, steps: [{ id, status, ms, detail, hint }], failure, surfaces }` (see [Where Idiom runs](#where-idiom-runs)).
 
-After the steps, doctor lists every open [unattended condition](#unattended-runs-never-fail-quietly) that nightly, the gate or the verify step recorded: `Open conditions (N):`, each with its one line, its ticket, and `seen <runs>× since <first>, last <last> by <mode>`, or `No open conditions from unattended runs.` The headline then reads `ok; N open condition(s)`. Conditions are informational here: they never change `ok` or doctor's exit code, and `--json` adds them as `conditions: [{ key, cause, line, mode, firstSeen, lastSeen, runs, ticket?, verdict?, advisory? }]` only when any are open. An [advisory](#unattended-runs-never-fail-quietly) condition (low probe coverage) ends its line with `(advisory)`.
+After the steps, doctor lists every open [unattended condition](#unattended-runs-never-fail-quietly) that nightly, the gate or the verify step recorded: `Open conditions (N):`, each with its one line, its ticket, and `seen <runs>× since <first>, last <last> by <mode>`, or `No open conditions from unattended runs.` The headline then reads `ok; N open condition(s)`. Conditions are informational here: they never change `ok` or doctor's exit code, and `--json` adds them as `conditions: [{ key, cause, line, mode, firstSeen, lastSeen, runs, ticket?, verdict?, advisory? }]` only when any are open. An [advisory](#unattended-runs-never-fail-quietly) condition (low probe coverage, an edited vendored file) ends its line with `(advisory)`.
+
+Doctor also compares the vendored Idiom files with what Idiom installed, live: the skills under `.agents/skills/` (against their pristine copies and every released copy), the Claude Code plugin's hook files (against this CLI's packaged copy, when the installed plugin is the same version) and the Idiom-marked pre-push block. Each edited file is a `vendored` condition that says `found now by doctor` instead of a run count. An edit already on the base, or committed by a person, is not listed. Customising a skill is supported, and `idiom upgrade` still three-way merges it; the condition only says that it happened.
 
 Doctor exits `0` when every step passes or warns, and `2` with the failing step's one-line cause when one fails. It captures nothing and writes nothing to the project. The MCP tool is `idiom_doctor`. [Troubleshooting](troubleshooting.md) covers each failure with its cause and fix.
 
@@ -617,7 +769,8 @@ Where Idiom runs:
 | Surface | Wired when | Stale when | Fix |
 | --- | --- | --- | --- |
 | Autobuild gate step | `autobuild.toml` already has the gate `idiom init --wire` would write; the detail names the wired skill (`idiom-verify` or `idiom-fix`) and any `paths` filter | the step is not in `[verify].steps`, uses the old `--fail-on major` command without `--deferred warn`, is the old `kind = "check"` step with `paths`, is owned by another command, or runs a skill (`idiom-verify` or `idiom-fix`) whose `.agents/skills/<skill>/SKILL.md` is not installed | `idiom init --wire`, `idiom upgrade` for a missing gate skill, or a hand edit when init cannot change it safely |
-| Autobuild verifier step | an `idiom-verify` agent step is listed in `[verify].steps`, its command names an existing flow, and its `paths` can match | the legacy `ab-verify-idiom` verifier (`idiom upgrade`), a missing flow, a `paths` glob whose fixed prefix does not exist, or a step that never runs | the named `autobuild.toml` edit |
+| Autobuild verifier step | an `idiom-verify` agent step is listed in `[verify].steps`, its command names an existing flow, and its `paths` can match | the legacy `ab-verify-idiom` verifier (`idiom upgrade`), a command that reads `.ab/spec.md` on Autobuild 1.1+ (`idiom upgrade`), a missing flow, a `paths` glob whose fixed prefix does not exist, or a step that never runs | the named `autobuild.toml` edit |
+| Autobuild design-review rule | a design-review consent rule under `[[merge]]` on Autobuild 1.1+, `[[landing]]` before 1.1, or either when the version is unknown; the detail names any `paths` | `[[landing]]` on 1.1+ (deprecated; Autobuild warns on every run), or `[[merge]]` on an Autobuild that does not read it | `idiom upgrade` for an Idiom-written rule, `ab upgrade` when hand-written `[[landing]]` rules exist, or the Autobuild upgrade command |
 | GitHub workflow | a workflow in `.github/workflows` uses the Idiom Action or runs `idiom check` | it pins an Idiom version older than this one | `idiom init --wire` for the managed `idiom.yml` section, otherwise the version to change |
 | Agent instruction (AGENTS.md, CLAUDE.md, Cursor rule) | the marked Design QA section matches what init writes | an older section, or unmarked Idiom text | `idiom init --wire` |
 | Claude Code plugin hooks | the `idiom` plugin is installed for the user or this project, enabled, `agent.hooks` is not `false`, and the project is initialized | the installed plugin is older | the `claude plugin` install, enable or update command |
@@ -626,7 +779,13 @@ Where Idiom runs:
 
 The Claude Code plugin is read from `~/.claude` (or `CLAUDE_CONFIG_DIR`): `plugins/installed_plugins.json`, then `enabledPlugins` in the user, project and local `settings.json`. Without `.idiom/project.json`, the section opens with `No .idiom/project.json: Claude Code hooks and the Autobuild gate are inactive until you run idiom init.`
 
-The section is read-only and fast: it reads a bounded set of files, starts no process (not even Git), uses no network and takes well under a second. It is informational and never changes doctor's exit code. `--json` adds `surfaces: { root, initialized, notice?, ms, entries: [{ id, label, status, path?, detail, fix? }] }`, where `id` is one of `autobuild-gate`, `autobuild-verifier`, `autobuild-plan`, `autobuild-implement`, `autobuild-code-review`, `github`, `agents`, `claude`, `cursor`, `claude-plugin`, `codex-mcp`, `git-hook` and `status` one of `wired`, `missing`, `stale`, `not-applicable`.
+When `autobuild.toml` exists, doctor reads the installed Autobuild version (see [configuration](configuration.md#autobuild)). On a version older than 1.11.1, the newest release Idiom is tested with, the section opens with one advisory line:
+
+```text
+  ! Autobuild 1.0.1 is older than 1.11.1, the newest release Idiom is tested with. Upgrade: bun add -d --exact @defrex/autobuild@1.11.1 && bun ab upgrade --no-self-update, then idiom upgrade
+```
+
+The section is read-only and fast: it reads a bounded set of files, uses no network and takes well under a second. It starts no process (not even Git), except a bounded `ab --version` when `autobuild.toml` exists and neither `node_modules` nor `package.json` names the Autobuild version. It is informational and never changes doctor's exit code. `--json` adds `surfaces: { root, initialized, notice?, autobuild?: { version, source, tested, advisory? }, ms, entries: [{ id, label, status, path?, detail, fix? }] }`, where `id` is one of `autobuild-gate`, `autobuild-verifier`, `autobuild-landing`, `autobuild-plan`, `autobuild-implement`, `autobuild-code-review`, `github`, `agents`, `claude`, `cursor`, `claude-plugin`, `claude-hook`, `codex-mcp`, `git-hook` and `status` one of `wired`, `missing`, `stale`, `not-applicable`.
 
 ## Unattended runs never fail quietly
 
@@ -669,7 +828,7 @@ Every command that captures uses the same exit codes:
 | `0` | the run completed and the gate passed |
 | `1` | the findings gate failed (`--fail-on`), or another error occurred (usage, I/O) |
 | `2` | the run could not happen: a refused precondition, a server that did not start, or a capture that could not start |
-| `3` | `check` deferred review: the host was busy and selected tuples still timed out after retry (additive at interface version 1); or `check --gate` could not judge the change (`unjudged`: no usable baseline and no base capture; `not covered`: no captured state renders the changed surface) |
+| `3` | `check` deferred review: the host was busy and selected tuples still timed out after retry (additive at interface version 1); or `check --gate` could not judge the change (`unjudged`: no usable baseline and no base capture, or a [check setting this change loosened](#gate-conditions); `not covered`: no captured state renders the changed surface) |
 | `4` | `check --gate` has unresolved explicit decision questions and no ordinary eligible failure (additive at interface version 1) |
 
 For an executed `check --gate --json`, `decisionNeeded` lists explicit reference
@@ -680,7 +839,7 @@ Run failures take precedence (2), then default host deferral (3), then ordinary
 eligible findings (1), then unjudged / not covered (3), then unanswered
 questions (4), then success (0). Questions raised by unjudged or not-covered
 flows stay in `decisionNeeded` but never exit 4.
-`--deferred warn` continues that evaluation. `--fail-on never` disables severity
+`--deferred warn` continues that evaluation, except for a loosened config, which exits 3 under `--deferred warn` too ([Gate conditions](#gate-conditions)). `--fail-on never` disables severity
 and decision gates while retaining truthful question JSON; default deferral still
 returns 3. Plain checks expose questions but keep their existing severity status.
 Non-UI skips and `--plan-only` do not scan old reports for questions.
@@ -754,6 +913,17 @@ A source checkout, or an install whose kind Idiom cannot identify (for example a
 - `NO_UPDATE_NOTIFIER` set to any value
 - `CI` set (other than `false` or `0`)
 - `"updateCheck": false` in `.idiom/project.json` ([configuration.md](configuration.md#update-check))
+
+## Browser install
+
+Every command that opens a browser (`quick`, `check`, `review`, `verify`, `sweep`, `baseline`, `reference add --url`, `learn`, brief research, design-system learning, flow generation and the MCP tools) uses the Playwright-managed Chromium that matches the exact `playwright` version Idiom pins. When it is missing, the first browser launch installs it once per machine with Playwright's own installer from that pinned package, prints `Installing the browser Idiom captures with (one time, ~150 MB)…` and a completion line on stderr, then retries the launch. MCP tools send the line as a progress notification and add it as a text block to the tool result. The installer's own output never reaches stdout. If the install fails (offline, a proxy, a full disk), the run exits `2` with the installer's error and `Fix: npx playwright@<version> install chromium`.
+
+**Turn it off.** Either of these keeps the fail-fast behaviour, with the manual install command as the hint, and no download:
+
+- `IDIOM_NO_BROWSER_INSTALL=1` (any value other than empty, `0` or `false`)
+- `CI` set (other than `false` or `0`) when neither stdin nor stderr is a terminal
+
+Outside capture, a missing browser with installation disabled is also a `RunFailure` with cause `browser-install` and the pinned manual fix. Optional live flow discovery reports browser-install failures as a warning with that fix and retains filesystem routes. The best-effort explanation of why Idiom missed a finding does not block recording a decision if its browser cannot start.
 
 ## reference
 
@@ -877,6 +1047,61 @@ idiom check studio-lab --all --ungrouped # full view, one entry per finding
 idiom check studio-lab --probe-budget 0 # no probe run target for this capture
 ```
 
+### Stress the content and layout
+
+`idiom check booking --stress` captures the selected states again with all six
+worst-case profiles, or the list in `checks.stress.profiles`.
+`idiom check booking --stress long-text` runs just that profile. Put the flow
+before `--stress`: its optional value would otherwise consume the flow name.
+
+| Profile | Worst case |
+| --- | --- |
+| `long-text` | Text repeated three times, with an unbroken first word |
+| `empty` | Lists and optional fields emptied |
+| `huge-numbers` | Standalone integers expanded to `987,654,321` |
+| `rtl` | Right-to-left document direction |
+| `zoom-200` | Half the base viewport's CSS width and height, equivalent to 200% browser zoom; bases at least 640px wide only |
+| `narrow` | One 320px viewport, unless a declared viewport is already 320px or narrower |
+
+Content profiles use the project's configured fixture query parameter when it
+covers the flow and profile. Findings and reports label this **fixture hook**
+(`injection: "data"`). Otherwise Idiom substitutes the reached page's content
+before capture and labels it **DOM substitution** (`injection: "dom"`). A
+covering hook always wins; Idiom never also substitutes that tuple's DOM.
+Viewport profiles use `injection: "viewport"`. See
+[stress configuration](configuration.md#stress-profiles) for hook setup and
+substitution limits.
+
+Stress captures use the default color scheme only, on web flows, excluding
+generated toggle combinations. Existing overflow, clipped-text, overlap,
+text-occlusion, responsive-layout, toolbar, word-break, contrast and layout-shift
+checks judge them; model critique and interaction probing do not run on stress
+tuples. Ellipsis truncation is not reported by the existing clipping checks;
+they do not inspect `title`. Layout shift is not judged after DOM text/list
+substitution; RTL direction is set before app scripts, so its load shift remains
+measurable. Stress findings already present with the same rule and selector in
+the base tuple are left out: the stress profile reports the additional defects
+it caused.
+
+Findings carry `stress: { profile, injection }` in JSON, a `[stress: long-text,
+DOM substitution]` suffix in text, and labels in Markdown and HTML reports. The
+JSON summary also carries `stress.profiles` with tuple and finding counts and
+`stress.skipped` with reasons.
+
+A one-off `--stress` run leaves stress tuples out of the baseline and digest.
+Their findings remain new and count against `--fail-on` on every run, including
+the first. With `checks.stress.gate: true`, all checks and baseline captures
+include the configured profiles; those findings are baselined and only new
+regressions block a later check or gate. The gate budget estimate includes the
+additional capture work. Turning this on can expose existing stress defects as
+new until you fix or explicitly accept them.
+
+`--stress` needs a fresh working-tree capture and cannot be combined with
+`--gate`, `--changed`, `--from`, `--latest` or `--ref`. To add stress profiles to
+`--gate` and `--changed`, configure `checks.stress.gate: true` instead.
+
+### Reading check results
+
 `check --json` includes optional `humanFound` counts and open entries when human-found misses have been logged; see [learn](#misses-idiom-has-not-caught-yet). The same metric appears once in text summaries.
 
 **Trend across runs.** Every check summary ends (before `Full report:`) with the flow's trend over its last five checked runs, oldest first, so a team can see whether the flow is getting better or worse:
@@ -903,6 +1128,8 @@ probe coverage: N% of candidates reached (R of C routes probed at least once)
 ```
 
 It counts only controls in scope. A row left out on purpose is not counted at all: unchanged since the gate's reference run, outside the changed surface, a repeated-row sample, past `checks.probe.maxControls`, past the nested-menu limit, or unavailable. A row lost to time or budget counts as not reached. Those reasons are `flow probe time exhausted`, `run budget reached`, `flow budget share`, `state budget`, `capture.maxMinutes`, `held replay reserve`, `nested-menu budget`, `probe stopped early: …`, `assigned state … did not complete`, `not completed in any state that shows it (tried …)` and `nested items not reached in any state that shows it`. The last two are what a control gets when later rounds also ran out of time. Completed, timed-out and skipped rows count as reached, as do controls reused from another state. A route is a state with at least one in-scope control, or one that timed out before producing any evidence. N is rounded down, so 99.6% reads 99%. Below 25%, or when no route was probed, the line starts with `warning: `. `--changed` and `--gate` print one line over every checked flow instead of one per flow. Reports and MCP show the same line. `--json` adds `probeCoverage: { reached, candidates, routesProbed, routes }`: per flow on a single check's summary, and summed at the top level for `--changed` and `--gate`. It is absent when nothing was probed.
+
+Each check summary (a full run, and each checked flow of `--changed` and `--gate`) carries `surfaceKinds: [{ state, kind, source }]`: every reviewed state's [surface kind](configuration.md#surface-kinds), with `source` `state`, `flow` or `default`. Reports show `Surface kind: <kind> (<source>)` under each state and, on a finding whose severity a declared kind moved, `Severity by surface kind: minor -> major on read`. When the flow declares a kind anywhere, the text output adds one `Surface kinds: operate ×12, read ×2` line; flows that declare none print nothing new.
 
 **The probe reaches every route before going deep.** In a flow's first probe round, each state is granted time for at least one control (`checks.probe.controlTimeoutMs`) before the rest of the round's time is split by assigned work. The state's replay and enumeration are covered too: until its first control settles, the state may use any spare wall time except the floors other states still need, and never past the run's target. While the round's time is too short for everything that is queued, a state stops after its first control if another state has not reached one yet. What it leaves is requeued for later rounds and, if those run out, reported as `not reached: flow probe time exhausted`. Time a state gives back goes first to the states that have not reached a control. When the budget is ample, none of this changes what is probed.
 
@@ -934,7 +1161,7 @@ A finding acknowledged with `idiom decide <finding> --ack <reference>` is listed
 
 A changed normalized `checks` configuration or installed check set warns that the baseline is **possibly stale**; comparison continues. Use `baseline accept` after intentional configuration changes. `idiom review studio-lab --since-baseline` supports the same gate, `--json` and `--fail-on` (the latter only gates review with this flag); model findings are counted separately as unclassified. Review also writes `baseline-comparison.json` beside its ordinary report.
 
-Unlike `review`, `check` lists every open finding, including those past the review's `model.maxFindings` attention cap. `--baseline` makes it a regression gate: findings already present in the baseline run are counted but not reported. `idiom context` carries a **Craft checks** section that tells a builder, before they write anything, what `check` will reject, using the project's own values.
+Unlike `review`, `check` lists every open finding, including those past the review's `model.maxFindings` attention cap. `--baseline` makes it a regression gate: findings already present in the baseline run are counted but not reported. `idiom context` tells a builder, before they write anything, what `check` will reject: its **Craft checks** section states the project's own configured values, and the Idiom design floor at its end states the generic laws with their rule ids.
 
 Every check and its settings are listed in [configuration.md](configuration.md#checks). The baseline directory setting is in [configuration.md](configuration.md#baselines).
 
@@ -994,10 +1221,12 @@ idiom check --gate                      # every flow, affected states only, 3m b
 idiom check checkout --gate             # one flow
 idiom check --gate --budget 90s         # budget: 90s, 3m, 2m30s or milliseconds
 idiom check --gate --reuse-server       # capture the dev server already at readyUrl
-idiom check --gate --changed main       # explicit base (default: the merge base)
+idiom check --gate --changed main       # explicit base (default: AB_VERIFY_BASE, else the merge base)
 idiom check --gate --json --fail-on major
 idiom check --gate --plan-only --json   # the plan or skip only: no server, browser or capture
 ```
+
+The base is `--changed <base>` when given; else, inside an Autobuild 1.10+ verify step, `AB_VERIFY_BASE` (a value that is not a commit here falls back to the merge base, with the reason in the plan); else the merge base with the default branch.
 
 `--gate` is the check to run inside a build loop. It starts from the same changed-file mapping as `--changed` and makes it cheaper, says what it costs before it starts, and fits a time budget (`--budget`, else `checks.gate.budgetMs`, default 3 minutes).
 
@@ -1015,7 +1244,26 @@ idiom check --gate --plan-only --json   # the plan or skip only: no server, brow
   - **not covered**: every changed file with an identified surface is a coverage gap and no state shows it (the `warning: coverage gap:` line, including when no candidate state has a capture yet). Nothing is judged, since every finding comes from a state the change does not render: `idiom check --gate: not covered: <files> — no captured state renders the changed surface (<tokens>); nothing was judged — fix: add a state that shows it, or capture the states without one`. When flows also had no usable baseline, the line adds `; also no baseline for <flows> — idiom baseline advance <flow>`. A change whose surface some state does show is judged as usual, and the gap for the other files stays a warning.
 
   `--json` adds `verdict: "unjudged"|"not-covered"` (it replaces `verdict: "deferred"` when both apply; `timedOutTuples` stays), `verdictReason`, `unjudgedFlows` and, when not covered, `notCoveredFiles`. Each `conditions` entry for a verdict carries `verdict` too. Outside `--gate`, `check` behaves as before.
+
+  Every `check --json` payload that ran (a full run, `--changed`, and the skipped and ran forms of `--gate`) also carries `designVerdict`, the versioned [design verdict](schemas.md#design-verdict) computed at `--fail-on`: `status` (`pass`, `fail`, `unjudged` or `not-covered`), `reason`, `blocking`, and `findings[]` with rule id, element, measurement, fixed-when conditions and absolute evidence paths. The string `verdict` field above is unchanged, and so is every exit code.
 - **Keep the base fresh cheaply.** `idiom baseline advance [flow]` captures the target branch's tip (the remote HEAD, else `main` or `master`; `--target <ref>` overrides) in its own worktree, from any checkout, and writes it to the shared base cache, so the next gates are case 1 with no capture. With no flow it advances every flow that needs it: a flow a stored record already covers by the rule above is `current` and captures nothing, a flow whose stored record is newer than the target is `superseded`, and a flow not on the target yet is `absent`. Only tuples the target commit declares are captured. If any capture fails, that flow writes nothing, the previous baseline stays, and the command prints `idiom: baseline advance failed for <flow> at <sha>: <reason>; the previous baseline is unchanged` on stderr and exits 2. Advances are serialised per project; `--wait <duration>` bounds the wait for another one (default `30m`). `--fetch` fetches the target's remote-tracking branch first, for a post-merge or finalize step. Run it after merges: init and upgrade wire it as an Autobuild finalize step, or as a GitHub job with `--advance-baseline` ([wiring](#wire-agents-ci-hooks-and-autobuild)). `--commit-file` also writes the committed `.idiom/baselines/<flow>.json` for a job that commits it on the target branch; `--prod` and `--json` work as for `record`. The cache lives in the Git common directory (`<git-common-dir>/idiom/base-cache/`), is untracked, shared by every worktree of the checkout, keyed by commit, checks configuration and Idiom build, and safe to delete. See [Advancing on every merge](configuration.md#baselines).
+
+#### Gate conditions
+
+- **Interaction removed (`contract-removed`).** Each captured state retains its named, reachable links, buttons, form controls and landmarks. The gate compares matching state/viewport/colour-scheme coordinates against the selected base. `contract: removed button "Save draft" from booking/review` is an **unjudged condition (exit 3)**. It is separate from findings and cannot be suppressed as a rule. Findings and pending questions in that state are excluded from the severity gate and fix handoff; other states still gate. Setup errors retain exit 2 and ordinary blocking findings in judged states retain exit 1. Neither `--deferred warn` nor `--fail-on never` waives an unauthorized removal. A state whose before inventory is missing is unjudged like a missing baseline: `--deferred warn` passes it with a warning, and a flow with no usable baseline at all reports only its baseline condition.
+- **Authorize an intended removal.** Mention the complete accessible name in the spec's Acceptance criteria or Out of scope section, including nested prose. Other sections and fenced finding payloads do not authorize it. Matching ignores case and repeated whitespace and respects text boundaries. The gate reads the active `$AB_CONTEXT_DIR` manifest's materialized spec (or legacy `.ab/spec.md`); it does not search old phase folders. Alternatively, record `idiom decide --contract-removal "button Save draft" --reason "The draft workflow is retired"`. Decisions match the full role/name project-wide and keep actor, commit, timestamp and reason. A selected but unreadable spec is an error.
+- **Renames, additions and unavailable evidence.** An unchanged role/name survives moves. After matching those identities, one unambiguous same-role replacement within one CSS pixel of the old document position is reported as `renamed`, with both names and coordinate, and does not block. Positional matching cannot judge whether the replacement has the same purpose. Additions never block. Duplicate names have set membership. Hidden, aria-hidden, inert and closed subtrees are excluded; offscreen and visible disabled controls remain. Historical captures and baselines without inventories are unavailable evidence, never an empty contract: the gate tries the existing base capture/cache within its budget, otherwise reports the affected states unjudged. Refresh with `idiom baseline advance <flow>` or recapture the base. Conditions clear only after all affected coordinates have been compared successfully and the identity is preserved or authorized.
+
+`--json`, Markdown and HTML reports expose `interactionContract` separately from findings, including removed entries and authorization sources, renamed pairs and additions. Gate JSON also lists `unjudgedStates: [{flow, state}]`. The retained `interaction-contract.json` contains the comparison evidence. A contract-blocked receipt is `not-judged` and never claims the deleted subject as a fix. An explicitly authorized removed finding can pass as intentionally retired; its verdict carries `removalAuthorization` and remains excluded from fixed proof.
+
+
+A deterministic gate is only worth its exit code if a build cannot pass it by weakening it. Every gate run also compares the project's own configuration and the vendored Idiom files with the base.
+
+- **Config loosened.** The gate compares `.idiom/project.json` and `.idiom/rules.json` with the base (the merge base with the default branch, as `--changed` uses) and states every change that lets more through as a condition: a rule disabled (`checks.<rule>.enabled`, `checks.turnEnd.enabled`, `agent.hooks`), a tolerance raised (each numeric check setting has a looser direction: `checks.centeringTolerance` higher, `checks.minGap` lower, and so on; budgets and declared design values are not thresholds), `checks.turnEnd.failOn` raised, and in `rules.json` a new `suppress` override, a new `severity` override below `blocker`, or an existing override whose severity dropped or whose `match` changed. Values are compared after defaults apply, so writing a default out is no change. The line is `config loosened: checks.centeringTolerance 1.5 → 4 (text-centering unjudged)`: the verdict is **unjudged** (exit `3`) for the rules that setting governs, and `--deferred warn` does not downgrade it. Findings still gate first: a loosened rule that still fails exits `1`. A base comparison the loosened configuration made stale is part of the same verdict, not a separate setup break. The skip path (no UI changes) checks it too. `--json` adds `integrity: { loosened: [{ file, path, from, to, rules }], vendored: [{ path, kind, detail }] }` and a `config` entry in `conditions`.
+- **Who can accept a loosening.** It is cleared by a person: either a commit by a person that contains it (the comparison starts from the newest commit in range that touched the file and carries no agent trailer such as `Co-Authored-By: Claude …` or `Generated with [Claude Code]`, and no bot author), or `idiom decide --ratify --reason "<why>"` ([decide](#decide)), which records a `ratify` decision for each open loosening. `--ratify` reads who is running it from the environment only and refuses in any agent session (Claude Code, Codex, an Autobuild build), whatever `--actor` says. "By a person" is a runtime hint, like decision attribution: an agent that strips its trailers outside a build reads as a person. Signing is out of scope.
+- **Inside an Autobuild build.** Every commit on the build branch is presumed the agent's, `--ratify` refuses, and only ratifications already on the base count, so nothing inside the build can clear its own loosening. A config change a ticket genuinely needs is landed on the default branch by a person first, so it is part of the base. The condition's fix says exactly that inside a build.
+- **Vendored files edited.** The vendored skill files, the Claude Code plugin's hook files and the Idiom-marked pre-push block are compared with what Idiom installed ([doctor](#doctor) lists the same). An edit that is not on the base and not committed by a person is an advisory `vendored` condition: printed, recorded for doctor, never a change to the exit code.
+- **Limits.** The base is the merge base with the default branch. In a repository with no remote that works directly on its default branch, only uncommitted edits are compared. Edits to app code that game a check indirectly are not detected.
 
 Before any server starts, the gate prints its plan and estimate to stderr:
 
@@ -1045,6 +1293,8 @@ MCP deferral semantics are unchanged.
 ### Run in Autobuild
 
 For the implementing caller after a failed check: Fix the top three findings in rank order (function before appearance), re-run, and stop after three rounds, reporting what remains. One round is one repair batch followed by one check; the initial check is not a repair round. Stop earlier when nothing remains. Repair only within the caller's authorization; remaining blocking findings still withhold completion and do not permit suppressions. The verify agent runs once and deposits its verdict; this does not change the pipeline retry policy.
+
+Idiom's Autobuild wiring supports Autobuild 1.0.x and 1.1 through 1.11.1; [configuration](configuration.md#autobuild) lists what changes by version (the `${AB_CONTEXT_DIR:-.ab}` input paths, `[[merge]]` rules, verify stages and `AB_VERIFY_BASE`). After moving a project to Autobuild 1.1 or later, run `idiom upgrade`.
 
 Interactive init/upgrade offer the pathless `idiom-check` agent gate by default, installing the shared `idiom-verify` skill and discovery link. Gate builds with `--gate --deferred warn`, and move full coverage to a scheduled run. The full run also refreshes the timing history and probe fingerprints the gate plans from:
 
@@ -1166,6 +1416,10 @@ Acceptance (director decisions on findings)
   2026-W45  no director accept/reject decisions
   2026-W46  no director accept/reject decisions (1 acknowledged)
   Window    3 accepted, 2 rejected, 2 acknowledged — 60% accepted (n=5); 1 agent decision excluded
+Rated by a person (real ÷ (real + wrong); unsure excluded; every rating on record)
+  contrast  3 real, 1 wrong — 75% (n=4); 1 unsure
+  critique  0 real, 1 wrong — 0% (n=1)
+  All rules 3 real, 2 wrong — 60% (n=5); 1 unsure
 Sources: 3 runs (oldest 2026-10-20; 1 watch root), 2 filed tickets, 7 learned (1 undated, not placed), 10 decisions
 note: Idiom runs before 2026-10-20 are not stored; Idiom-first may be undercounted
 ```
@@ -1177,6 +1431,7 @@ note: Idiom runs before 2026-10-20 are not stored; Idiom-first may be undercount
 - Idiom's side: the `digest.json` record every `check`, `check --gate`, `nightly` and `watch` run writes in its run directory under `.idiom/reports/`, and, when `idiom watch` has run, the same records in the watch tree (`<git common dir>/idiom/watch/<project>/tree/<project path>/.idiom/reports`). A run found in both is counted once. The filing ledger `.idiom/filed-tickets.json` adds the day each finding was filed.
 - The director's side: every record in `.idiom/learned.jsonl`, whether from `idiom learn`, the MCP tool `idiom_learn`, `learn --harvest` or `learn --import`.
 - Acceptance: `.idiom/decisions.jsonl`, with `reattribute` corrections applied.
+- Person ratings: `.idiom/ratings.jsonl`, written by [`idiom rate`](#rate).
 
 **An Idiom problem** is one digest occurrence group in a flow: occurrences sharing a group key, else a fingerprint, so one element failing at three viewports is one problem. Coverage problems (failed or interrupted captures, unmet declared expectations) are not UI problems and are skipped. Open, acknowledged and rejected findings all count: a rejected finding was still found. It was **first seen** at the earliest stored run containing it, or the earliest ticket filed for it, whichever is earlier. A filed ticket whose findings appear in no stored run (its runs were pruned, or ran in a build worktree that was discarded) is its own Idiom problem, first seen when it was filed, with an unrecorded category; it matches no learned record.
 
@@ -1192,11 +1447,41 @@ note: Idiom runs before 2026-10-20 are not stored; Idiom-first may be undercount
 
 **Acceptance.** Of the `accept`, `reject` and `acknowledge` decisions the director (actor `human`, after corrections) recorded in a week, each finding counts once, by its last such decision that week. Rate = accepted / (accepted + rejected), and **n = accepted + rejected**; acknowledged findings are shown beside it, outside the rate. Agent decisions are left out and counted as excluded. The window total sums the weeks.
 
+**Rated by a person.** Per rule, the share of findings a person rated real in [`idiom rate`](#rate): precision = real / (real + wrong), and **n = real + wrong**; unsure ratings are shown beside it, outside the rate. Findings without a rule (model critique) count under `critique`. It reads every rating on record, not just the window: each finding has one rating, and per-rule counts are small. The section appears only once a rating exists.
+
 **Empty weeks.** A week with no UI problems says `no UI problems recorded`, and a week with no director accept or reject says `no director accept/reject decisions`, never 0%. In `--json` their rates are `null`.
 
 **Limits.** The scorecard knows only what was stored. Gate runs inside build worktrees that were thrown away are seen only through the tickets they filed, and runs older than the oldest stored one are gone; the `note:` line says when the window starts before the oldest stored run, so Idiom-first may be undercounted.
 
-`--json` (experimental) prints `{ interfaceVersion, window: { from, to, start, end, weeks }, weeks: [{ week, start, end, idiom, director, total, directorShare, byCategory, bySurface }], overall, acceptance: { weeks: [{ week, start, end, accepted, rejected, acknowledged, n, rate, agentExcluded }], overall }, pairs?, sources, notes }`; `pairs` is present with `--verbose`. A malformed filing ledger prints a warning on stderr and the scorecard runs without it. The exit code is 0 whenever a scorecard is printed.
+`--json` (experimental) prints `{ interfaceVersion, window: { from, to, start, end, weeks }, weeks: [{ week, start, end, idiom, director, total, directorShare, byCategory, bySurface }], overall, acceptance: { weeks: [{ week, start, end, accepted, rejected, acknowledged, n, rate, agentExcluded }], overall }, ratings: { rules: [{ rule, real, wrong, unsure, n, precision }], overall }, pairs?, sources, notes }`; `pairs` is present with `--verbose`. A malformed filing ledger prints a warning on stderr and the scorecard runs without it. The exit code is 0 whenever a scorecard is printed.
+
+## rate
+
+Says, one key per finding, whether Idiom was right. Experimental. It walks the findings of the newest run with findings, or of the named run:
+
+```sh
+idiom rate                       # the newest run with findings
+idiom rate 2026-11-30T10-04-12-345Z
+idiom rate ./my-quick-report     # a run directory, such as a quick --out directory
+```
+
+Each finding shows its severity, rule, flow/state/viewport, what is wrong, why Idiom thinks so, and the path of its evidence screenshot (else the run's `report.html`). Then one key, no Enter:
+
+- `y`: real, a problem worth fixing
+- `n`: wrong, or not a problem
+- `u`: unsure
+- `s`: skip, nothing recorded
+- `q`: quit (Ctrl-C and Ctrl-D quit too)
+
+Each answer is written at once, so quitting midway keeps what was rated. A finding already rated shows its earlier answer; rating it again replaces it. Ratings are keyed by the finding's fingerprint, so a finding that appears in many runs has one rating.
+
+**Where ratings go.** `.idiom/ratings.jsonl`, one record per finding: `{ version, finding: { id, fingerprint }, rule?, runId, answer, at, rater: "person" }` (see [record schemas](schemas.md)). Commit it, like `decisions.jsonl`. Inside a project, `rate` reads runs from `.idiom/reports/`. Outside one, it reads `idiom-quick-reports/` in the current directory, so a `quick` run can be rated, and writes `./.idiom/ratings.jsonl` there.
+
+**A person only.** `rate` runs only when stdin is a terminal, `CI` is not set, and no agent session is detected (Autobuild, Claude Code or Codex, the same detection as [decision actors](stability.md#decision-actor-attribution)). Otherwise it exits 1 with the reason and records nothing. There is no flag to override this: a rating is a person's judgment, and agents already have `idiom decide`.
+
+**The suggestion.** After an interactive `quick`, `check` or `review` that stored findings, one stderr line suggests `idiom rate`. It never appears under `--json`, through MCP, in CI, for agents, or when stdin or stderr is not a terminal.
+
+**Where ratings are counted.** [`idiom scorecard`](#scorecard) shows person-rated precision per rule. With [reports to the maintainers](architecture.md#reports-to-the-maintainers) on, per-rule totals (`rule`, `real`, `wrong`, `unsure`) are sent; finding text, ids and run ids never are.
 
 ## escalations
 
@@ -1430,6 +1715,51 @@ prints only the exact first repair prompt (empty when no assignments exist), and
 creates no fix session, verification report, or decision. Progress and diagnostics
 use stderr.
 
+## steer
+
+Ask for a direction instead of a fix: make a flow bolder, quieter, denser, airier or more polished, and keep the result inside the project's own system.
+
+```sh
+idiom steer airier                    # the only flow, every state
+idiom steer bolder /pricing           # the states whose URL path or expected path is /pricing
+idiom steer denser .card --flow app   # elements matching .card, and their descendants
+idiom steer polish --json
+```
+
+`steer` takes one fresh full-flow capture (the same snapshot `idiom fix --dry-run` takes) and writes a plan. It calls no model and launches no agent: every change in the plan moves a value one step along a scale the project already has, so it never adds a colour, size, weight or spacing value the system lacks.
+
+| Verb | What moves | Stops |
+| --- | --- | --- |
+| `bolder` | Heading font sizes, heading weights and heading text colour (one step stronger on the neutral ramp) go up | At the top of each scale |
+| `quieter` | The same go down | A heading stays larger than body text, at or above body weight, and at 4.5:1 contrast or more |
+| `airier` | Every authored padding, margin and gap goes up | At the top of the spacing scale |
+| `denser` | Every authored padding, margin and gap goes down | At the smallest step above 0 |
+| `polish` | Every value off a declared scale (spacing, font size, weight) snaps to the nearest declared step, the lower one on a tie | Dimensions with no declared scale are skipped |
+
+**Where the system comes from.** Spacing is `checks.scales.spacing` (numbers and `{multipleOf}` entries) plus design tokens of kind `spacing`. Font sizes are tokens named like `font-size`, `fontSize`, `text-<step>` or `type-<step>` with a px or rem value; weights are tokens whose name contains `weight` with a value from 100 to 900; text colours are colour tokens. When a dimension declares at least two values, a plan steps only along those, and a value already in use off the scale is something to move, never a destination. When it declares fewer, the plan steps between the values the flow already uses. Those steps are only what is already there, so the largest value has nowhere to grow and order holds the rest: a whole-flow `airier` or `denser` without a declared spacing scale usually reports no further step, with a reason that names the scale to declare (`checks.scales.spacing`, or font-size, weight or colour tokens). Text colour moves only along neutral greys ordered by contrast against the state's background, so a heading is never recoloured to an error or brand colour.
+
+**Order is kept.** Values move from the leading edge (the largest first when stepping up), and a value moves only when its step stays short of the value above it, so an `h2` never catches up with the `h1` and two spacing steps never merge. One run moves at most one step; run it again to go further.
+
+**Targets.** A target starting with `/` is a route. Anything else is one simple selector (`.card`, `#hero`, `nav`, `[data-panel]`), matched as a whole token against the selectors Idiom stored for each element and its ancestors. It is a string match on the capture, not a DOM query. Without a target the whole flow is in scope. A target that matches nothing is an error (exit 1). Without `--flow`, steer uses the only configured flow, or, for a route, the one flow that has a state at it.
+
+**End of the scale.** When nothing can move, steer prints `No further step in your system: …` with one reason per dimension, writes no plan and exits 0. Going further is a change to the system itself: record it with `idiom decide` or extend the scale, never by inventing a value. When some dimensions moved and others could not, the plan lists the stuck ones under "Already at the end of your system".
+
+**The plan.** It is written to `.idiom/reports/steer-<verb>-<timestamp>/plan.md` and printed. Each change lists `from → to`, how many occurrences, example selectors and the states. The plan ends with an `idiom:steer` block and the exact next command:
+
+```sh
+idiom verify <flow> --spec .idiom/reports/steer-<verb>-<timestamp>/plan.md
+```
+
+**Verify.** The block names only the verb, flow, target and source run. Verify pins its before run to that capture, recaptures the full flow twice and recomputes the system from the before run, so editing the plan cannot widen what is allowed. It passes only when:
+
+- the direction moved: mean heading size, weight and contrast for `bolder` (none fell, at least one rose) and `quieter` (the reverse), mean authored spacing for `airier` and `denser`, and the count of off-scale values for `polish`;
+- no font size, weight, authored spacing or text colour appeared anywhere in the flow that is neither declared nor already used in the before run (values that were already there are not the steer's fault);
+- no new deterministic finding appeared, at any severity, and the interaction contract held.
+
+A value that follows a changed heading in proportion is derived, not off-system: a child sized in `em`, or the heading's own `em` padding, scales with it and is listed under derived values in the report. Values that follow a change through other relative units (`rem` on a changed root, `calc()`, viewport units) are not recognised and are reported as off-system, with "not proportional to the size change on <element>" when a changed ancestor exists. An element whose stored selector changed has no before counterpart, so its relative values are reported too.
+
+`--json` prints `{ verb, flow, target?, run, runDirectory, planPath?, markdown?, changes, exhausted, message, next? }` (experimental). The MCP tool is `idiom_steer`; pass its `next.arguments` to `idiom_verify`.
+
 ## sweep
 
 After an autonomous build, once a batch of builds lands, run a whole-product polish sweep:
@@ -1574,10 +1904,13 @@ Every learning also appends a line to `.idiom/learned.jsonl` naming the observat
      "file": ".idiom/flows/studio-lab.json",
      "observation": "the export menu items should be 32px tall",
      "nearest": { "flow": "studio-lab", "state": "editor", "viewport": "desktop", "runId": "…", "similarity": 0.41 },
+     "surfaceKind": { "kind": "operate", "reason": "default for studio-lab" },
      "state": { "id": "export-menu-item-32px", "description": "The export menu items should be 32px tall.", "from": "editor", "steps": [], "expect": {} },
-     "next": "Add `state` to the states in .idiom/flows/studio-lab.json, keep its id, fill in the steps that reach it, then idiom capture studio-lab."
+     "next": "Add `state` to the states in .idiom/flows/studio-lab.json, keep its id, fill in the steps that reach it, check its surface kind (operate: default for studio-lab), then idiom capture studio-lab."
    }
    ```
+
+   `surfaceKind` names the [surface kind](configuration.md#surface-kinds) the draft would have: the kind it inherits from its flow. The draft's `url`, when it has one, is only a starting point for you to edit, not the new state's route, so it is not classified and `state.surfaceKind` is left unset; declare one on the state if it differs.
 
    The draft is reached `from` the nearest captured state with the steps left for you to fill in (or from the flow's first URL when nothing was close). It already validates against the flow's state schema. Paste `state` into the flow's `states`, keep its id, add the steps, and run `idiom capture <flow>`. The learned record names that id, so run evidence covers it once the state is captured and checked. The proposal is part of the diff and is written only on confirm or `--yes`.
 
@@ -1757,6 +2090,46 @@ command = "idiom-harvest"
 
 A finalize step runs inside the build's worktree, so point `--project` at the main checkout, where the records are committed. A source that cannot be read never fails the step; only both sources unreadable exits non-zero.
 
+### Learn from your own corrections
+
+When you fix what an agent built (move a margin back, swap a colour for the token, rewrite a label), that edit says more about your taste than any review. With correction learning on, Idiom notices it and asks whether to remember it. It never records anything on its own.
+
+Turn it on in `.idiom/project.json` ([configuration](configuration.md#learning-from-corrections)):
+
+```json
+{
+  "learn": { "corrections": { "enabled": true, "agentAuthors": ["build-bot@example.com"] } }
+}
+```
+
+**What it learns from.** A passed `idiom check --gate` or `idiom verify` at one clean commit (the same commit in every checked run, no uncommitted edits) records a *verified origin*: the agent commits behind it and each design value they introduced that still holds there. A later commit by a person on the same branch that changes one of those values is a correction. If an agent changes the value first, nothing is proposed. Landing another agent build counts as the agent's change, even when a person makes the squash or merge commit: the commit introduces another verified origin, the merge brings in an agent commit touching the file, or the commit leaves the file exactly as an agent commit on a local or remote-tracking branch, one not yet in HEAD and not already known to have landed, left it. Squash and rebase merges are followed: Idiom finds the landed commit that introduced the verified value. Restoring an earlier verified value still counts as a human correction of the latest agent change.
+
+**What counts as a design value.** In `.css`, `.scss` and `.pcss` files: spacing (`margin*`, `padding*`, `gap`, `row-gap`, `column-gap`), colour (`color`, `background-color`, `border-color`, `fill`, `stroke`) and type (`font-family`, `font-size`, `font-weight`, `line-height`, `letter-spacing`) declarations; custom properties are not read. In `.jsx` and `.tsx` files: literal `className`/`class` utility tokens in the same families (so `gap-3` to `gap-4` is one change, and reordering classes is none), JSX text, and literal `aria-label`, `title`, `placeholder` and `alt`. Dynamic expressions, plain `.ts`, HTML, JSON, translation catalogs, tests, fixtures, docs, build output and paths in `checks.gate.nonUi` are never read.
+
+**Who is an agent.** A commit with an agent's trailer or identity (the same markers the gate's integrity check uses, such as a `Co-Authored-By: Claude` trailer or a `[bot]` author), or whose author or committer name or email matches `learn.corrections.agentAuthors` (case-insensitive). Anything else is a person.
+
+For example: an agent's verified build of a pricing page uses `gap-3` in three cards; you change all three to `gap-4`. Idiom proposes:
+
+```text
+- correction-3f9a1c0b2d4e: src/Plans.tsx: gap-4 instead of gap-3 (3 places)
+  You changed this in 9c1d2e3 after agent commit 4b5a6f7 (verified at 4b5a6f7). Remember it?
+```
+
+```sh
+idiom learn --corrections                    # list every pending proposal, with ids
+idiom learn --corrections --batch            # the daily batch: at most three, once a day
+idiom learn --accept-correction <id> --reason "cards breathe at space-4"
+idiom learn --decline-correction <id> --reason "one-off for the launch demo"
+```
+
+Accepting appends a `correction` decision to `.idiom/decisions.jsonl` with both commits as evidence, and `idiom context` lists it under "Remembered corrections". Declining appends one too, and the same proposal is never asked again. Both need a non-blank `--reason` and never prompt; commit `.idiom/decisions.jsonl` afterwards. `--yes` and `--confirm` never answer a correction.
+
+**The daily batch.** On a terminal, a bare `idiom` adds at most three proposals after its recommendations, at most once every 24 hours (never-shown ones first). The Idiom skill runs `idiom learn --corrections --batch --json` once per invocation and asks you about what it shows. `idiom --json`, a bare `idiom` outside a terminal, and the `idiom_next` MCP tool never show or spend the batch. Plain `--corrections` is never throttled and spends nothing. `--json` works with all four forms and carries `status` (`listed`, `shown`, `empty`, `throttled` or `disabled`; `accepted` or `declined` for an answer), `proposals`, `pending` and `diagnostics`.
+
+**Where state lives.** Verified origins, the pending queue and the batch clock are kept in the repository's Git directory (`.git/idiom/corrections/`), shared by every worktree and never tracked. A value whose ownership ended is skipped only on histories containing the commit that ended it; scanning a sibling branch does not hide your branch’s corrections. If a sibling scan replaces the pending queue while you consider a proposal, answering reconstructs it from your checkout’s history with the same evidence. Answers live only in `.idiom/decisions.jsonl`, so clearing that cache never undoes one.
+
+**Limits.** A verification that runs only in CI, on another machine, records no origin here. History before you turned it on is not learned. For each verified value Idiom reads at most 200 later commits touching its file, and says so when it stops. When a commit adds or removes elements beside a value (a new sibling before it, say), that value is not read as corrected and a note says so: Idiom prefers no proposal to a guessed one. An unanchored agent build squashed after its branch was deleted is not recognised as the agent's, and may be proposed. Within a day of the last batch, or while HEAD, the recorded origins and `agentAuthors` are unchanged since the last scan, `--batch`, `--corrections` and a bare `idiom` read no history and report what the last scan found.
+
 ### Importing a table of misses
 
 A catalog of misses caught by eye is usually a Markdown table: what was seen, the general rule it suggests, and sometimes a category, how it could be checked and the state that would show it. `idiom learn --import` reads the whole table in one pass:
@@ -1834,8 +2207,8 @@ Each unmeasured record has exactly one reason, taken in this order: no check nam
 
 Replay reports stored evidence, so it is only as current as the runs it names: run `idiom check <flow>` (or re-review a stored capture with `idiom review <flow> --from <run> --deterministic-only`) after upgrading Idiom before quoting the catch rate. `--json` prints the import result or the replay (`name`, `total`, `caught`, `missed`, `unmeasured`, `measured`, `catchRate` (null when nothing is measured), `unmeasuredBy` with `no-run`, `proposed`, `undeclared` and `no-check`, `runs` (flow → the runs read), `newestRuns` (flow → its newest reviewed run, or null), and `records[]` with `status` (`caught`, `missed` or `unmeasured`), `reason` (unmeasured only), `detail`, `runId` and `check`). With `--json`, the payload is printed before the exit 1.
 
-Choose exactly one learn mode: an observation, `--list`, `--covered`, `--fixture`, `--harvest`, `--confirm`, `--import <file.md>` or `--replay <import>`.
-`--by` requires `--covered`, `--out` requires `--fixture`, `--since` and `--dry-run` require `--harvest`, and `--json` requires `--list`, `--harvest`, `--import` or `--replay`.
+Choose exactly one learn mode: an observation, `--list`, `--covered`, `--fixture`, `--harvest`, `--confirm`, `--import <file.md>`, `--replay <import>`, `--corrections`, `--accept-correction <id>` or `--decline-correction <id>`.
+`--by` requires `--covered`, `--out` requires `--fixture`, `--since` and `--dry-run` require `--harvest`, `--batch` requires `--corrections`, `--reason` applies only to a correction answer, and `--json` requires `--list`, `--harvest`, `--import`, `--replay`, a corrections mode or an observation.
 `--state`, `--screenshot`, `--selector`, `--ruling`, `--wording` and `--from-brief` apply only to an observation, not with `--list`, `--import` or `--replay`.
 
 ## compare
@@ -2005,6 +2378,22 @@ idiom report --off    # turn them off and clear the local queue
 
 Discovery and named lookup are limited to direct children of `.idiom/reports/`. HTML reports are offline and read-only: screenshots are data-embedded, evidence links stay local, and there are no finding or ruling controls. Choose **Print or save as PDF** to open the browser's native print dialog. The printed form hides controls but keeps findings, unruled questions, unclipped text evidence, and labeled static before/after pairs; tall full-page images are scaled to the paper box instead of clipped. Continue to record finding decisions through `idiom decide` and design rulings through `idiom ruling`.
 
+## receipt
+
+```sh
+idiom receipt
+idiom receipt --out .ab/receipt
+idiom receipt --json
+```
+
+Writes `receipt.md` and `receipt.html` from the newest recorded verify or gate run. The default directory is `.idiom/receipt/`; `--out <dir>` resolves against the project directory. The Markdown fits a PR comment (under 60 lines). The HTML is one self-contained file with embedded PNGs and no external requests. Nothing is sent or hosted. `--json` returns `{ kind, outcome, createdAt, markdownPath, htmlPath }` with the interface version.
+
+The receipt lists covered states and tuples, viewports, colour schemes, rules run, fixed and still-open findings (including pre-existing open work), and, for gates, counts of decisions actually honoured. Pre-existing findings remain labelled as such and do not change the gate’s exit rules. Before/after thumbnails show up to six fixed findings, with an explicit overview label when geometry is unavailable. Markdown lists fixes as text and points to `receipt.html` for images.
+
+An incomplete capture is **Deferred**; an unjudged change is **Not judged**; gated pending questions can require a **Decision needed** outcome. A gate continued with `--deferred warn` can exit zero while its receipt still reports incomplete or unjudged evidence. The reason remains visible in both files. `--fail-on never` does not require pending decisions to be answered. Verify without embedded findings reports **No findings**, without starting a browser just for a receipt.
+
+Records start with the next verify or gate run after updating. Historical baseline images cannot be recreated retroactively: new captures retain small local crops, and an existing immutable historical run may supply a legacy crop only when its source and finding identity match. Missing or corrupt historical evidence is disclosed as unavailable; fixes remain listed as text. Pairs beyond the six-pair limit are counted. An optional baseline tuple `receiptEvidence` reference points to a disposable Git-local cache, not a hosted image. Already-written receipts own their images and survive deletion of original runs or the cache. The newest 20 receipt records are retained locally. Run verify or gate first if no receipt record exists.
+
 ## coverage
 
 ```sh
@@ -2087,7 +2476,9 @@ idiom system --learn --yes  # print the same diff and explicitly apply it
 
 Learning recursively discovers Tailwind v3 `tailwind.config.{js,cjs,mjs,ts,cts,mts}`,
 v4 `@theme` (including `inline` and `static`), CSS custom properties in `:root`
-and literal `[data-theme="…"]` rules, and DTCG design-token JSON. It skips
+and literal `[data-theme="…"]` rules, DTCG design-token JSON, and a root
+`DESIGN.md` in the shared design-file layout that states tokens (source kind
+`design-md`; see [schemas](schemas.md)). It skips
 `node_modules`, `.git`, `dist`, `build`, `.next`, `.output`, `coverage`, `.idiom`,
 `.ab`, and `.autobuild`, and never follows directory symlinks. Local stylesheet
 imports must remain inside the project. Tailwind v3 configuration is executable
@@ -2166,6 +2557,17 @@ behavior described above; confirmed `--learn` also atomically updates
 
 ## decide
 
+With `--ack <reference>`, `--reason <text>` is an alias for the acknowledgement note and requires at least 12 trimmed characters. Use either `--note` or `--reason`, never both. `--unack` takes no reason. To ship despite a finding on explicit user instruction, use `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<the user's words>"`; `--accept` still means the repair is worth doing.
+
+To authorize an intended interaction removal independently of finding decisions:
+
+```sh
+idiom decide --contract-removal "button Save draft" --reason "The draft workflow is retired"
+```
+
+The first token must be a supported control or landmark role; the remaining text is its full accessible name. A meaningful reason of at least 12 characters is required. This mode cannot be mixed with finding arguments or other decision modes. It appends a `contract-removal` record to `.idiom/decisions.jsonl`; ordinary finding lists, attribution corrections and acceptance statistics skip these records.
+
+
 ### Execution actor and history corrections
 
 `--actor <human|agent>` controls who executed a decision. MCP always records `agent` with label `mcp`, even for relayed human instructions; it exposes no public actor override. CLI detects Autobuild before Claude Code before Codex. Build environment/context gives `autobuild:<slug>` (or `autobuild` when the slug is unavailable); Claude markers give `claude-code`; Codex session/thread markers or `CODEX_CI=1` give `codex`. See [the detection contract](stability.md#decision-actor-attribution).
@@ -2196,6 +2598,10 @@ idiom decide --finding finding-2 --reject
 idiom decide --finding finding-3 --reject --scope rule --reason "This treatment is intentional"
 idiom decide --group group-1a2b3c4d5e6f --reject --scope rule --reason "Decorative; the hit area is the row"
 ```
+
+`--accept` and `--reject --scope rule` need `--reason` of at least 12 characters (trimmed). An accept is what lets a finding through at turn end, and a rule-scope reject hides it from `check`, the gate and every report, so both carry words a person can read later. Without an adequate reason the command exits `1`, writes nothing and names the fix: `--accept needs a reason of at least 12 characters. Add --reason "<why this is acceptable, in the user's words>".` The interactive prompt asks again until the reason is long enough. An instance `--reject`, `--choose` and `--ack` are unchanged. Decisions already in the log, with or without a reason, are untouched and still count.
+
+`idiom decide --ratify --reason "<why>"` accepts every check setting this change loosened against the base ([Gate conditions](#gate-conditions)), one `ratify` record each, and prints `Ratified <path> <from> → <to>` per setting, or `Nothing to ratify` when none is open. Only a person can run it: it reads who is running it from the environment alone and refuses, writing nothing, inside a Claude Code or Codex session or an Autobuild build (`only a person can ratify a loosened check: run idiom decide --ratify in your own terminal, or commit the change yourself (detected: <agent>)`). It takes no `--actor`, cannot be combined with other modes, is not exposed over MCP, and `--reattribute` never relabels a ratification. Commit `.idiom/decisions.jsonl` with the change.
 
 `--group <id>` (from `idiom check` output or `groups.json`) appends one decision per member of the group in the newest run that recorded it, including members past the review's attention cap. It applies to the run's whole group, which can hold members `check` did not show because a baseline or status filtered them. `--finding` and `--group` cannot be combined.
 
@@ -2250,8 +2656,8 @@ A future brief-ambiguity route needs an explicit marker, stable identity and opt
 
 ### Reject, accept or acknowledge
 
-- **Reject**: not a problem. An instance rejection answers this occurrence; `--scope rule` is a standing suppression that hides future matches.
-- **Accept**: a problem worth fixing here. It becomes repair instructions and tickets.
+- **Reject**: not a problem. An instance rejection answers this occurrence; `--scope rule` is a standing suppression that hides future matches, and needs a `--reason` of at least 12 characters.
+- **Accept**: a problem worth fixing here. It becomes repair instructions and tickets, and needs a `--reason` of at least 12 characters. An accept does not waive a finding: at turn end it keeps blocking until it is fixed. To ship despite a finding on the user's instruction, acknowledge it instead: `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<the user's words>"`.
 - **Acknowledge**: a real problem already tracked somewhere else. The finding stays in every report, but it stops counting toward `--fail-on` and is never reported as new, until the acknowledgement lapses.
 
 ```sh
@@ -2302,7 +2708,9 @@ idiom brief lint .ab/spec.md --strict --json
 
 `plan <target>` prints research instructions for the calling agent: the open questions with what to check (hover, touch, keyboard, small screen, empty and error states), the reference products by tier, standards to look for, a time budget, the research rules and the exact JSON shape `record` accepts. The target is a triage id (no model call), or the request text or a draft-ticket path. With `--question <text>` (repeatable, up to 8) it plans those questions with no model call, also outside a project; without, it runs and stores a model triage first. `--minutes <n>` sets the budget (1–60, default 10). `--json` prints the plan object.
 
-Before options, `plan` asks for the screen's one question in one line and an inventory of real objects and magnitudes; gather facts rather than invent counts. Optional `screenQuestion` (nonblank, single line) and `inventory` (nonempty list of nonblank strings) are accepted by `record`, retained through `decide`, and rendered before alternatives in the decision section. Old briefs render as before. JSON/MCP plans add `inventoryInstructions` and `stateChecklist` arrays.
+Before options, `plan` asks for the screen's one question in one line and an inventory of real objects and magnitudes; gather facts rather than invent counts. Optional `screenQuestion` (nonblank, single line) and `inventory` (nonempty list of nonblank strings) are accepted by `record`, retained through `decide`, and rendered before alternatives in the decision section. Old briefs render as before.
+
+When the request or its questions imply content (testimonials, reviews, quotes, stats, a landing or hero section, customer logos, pricing, contact details), `plan` adds a `## Facts this needs` section after the inventory, and `factsNeeded` in JSON and MCP results: the real names, numbers, claims, prices or contact details to collect, then the rule "If a fact is unknown, ask the requester; never invent it. Mark anything assumed with data-assumed so the report lists it." A request with no content words gets no section. A no-design-decision plan still adds it after its one line. JSON/MCP plans add `inventoryInstructions` and `stateChecklist` arrays.
 
 The state checklist covers every block's empty, zero, loading and error states, and every row/item's hover, selected, focus and disabled states. Declare important cases as named flow states, including opened drawers, dialogs and menus, so Idiom captures them. For example, with `editor` declared as a base state:
 
@@ -2452,7 +2860,7 @@ Deduplication checks individual members before grouping, across arbitrary Markdo
 
 Temporal findings add optional before/after contact sheets to `before-after.md`, HTML and `attachments.json`. Before uses the original stored pixels; both ordinary recaptures explicitly request the same semantic action so a passing fix still has an after sheet. Probe ordinals alone never establish a match. Missing or ambiguous actions are reported unavailable and do not change calibrated verification verdicts. Paired sheets share a region and scale; uncaptured portions of a wider common region appear gray and partial, and the original sheet is retained. All attachments remain under the verification output after temporary captures are removed.
 
-Verify one or more machine-readable findings embedded in a ticket spec:
+Verify one or more machine-readable findings embedded in a ticket spec, or a [steer](#steer) plan (its `idiom:steer` block sets `--against` to the plan's source run and checks the whole flow):
 
 ```sh
 idiom verify booking --spec .ab/spec.md
@@ -2463,15 +2871,17 @@ idiom verify booking --spec .ab/spec.md --out .ab/idiom
 
 Verification is fully local and never constructs the critique adapter, reads a model credential, calls `fetch`, or contacts an external API. It resolves the immutable source capture by matching the exact historical fingerprint and an intersection of the ticket finding's canonical/legacy ID set with the retained finding's ID set, while still requiring the same flow, state, viewport, color scheme, and commit. A safe run id is searched beneath the current checkout's `.idiom/reports/` and, from a linked worktree, the primary checkout discovered through Git's common-worktree topology. An explicit absolute or project-relative capture directory supports retained evidence copied elsewhere. Keep the original ignored capture: a missing baseline is never replaced by recapturing the already-fixed tree.
 
-Only the exact referenced state/viewport/color-scheme triples are captured—never their independent Cartesian cross-product. Historical findings without a scheme resolve to `capture.colorScheme`. Verification of an inert-scheme finding deliberately selects the flow's full declared grid. Idiom performs two independent setup/data/build/server/browser lifecycles for those tuples. Current A/B evidence must agree under the full version-2 structured rendered profile at every selected triple and under the exact historical comparison profile before any finding can be marked fixed. Version-1 captures remain supported without recapture through a rendered-only projection of their shared subtree text, computed styles, and ancestor-relative geometry. Non-rendered script/flight records are removed first; 500-character-boundary, temporal, and masked-ancestor text is suppressed and reported. Browser-evaluated version-2 mask membership is transferred structurally to version 1, widened when possible, or uses a reported temporal-mask fallback. Malformed masks, A/B mask drift, corrupt ancestry, platform mismatch, and nondeterminism fail closed.
+Idiom captures the full declared flow grid in two independent setup/data/build/server/browser lifecycles for the interaction contract. Finding calibration and attachments use the exact referenced state/viewport/color-scheme triples, never their independent Cartesian cross-product, except full-flow findings which already require the whole grid. Historical findings without a scheme resolve to `capture.colorScheme`. Current A/B evidence at finding-selected triples must agree under the full version-2 structured rendered profile and the exact historical comparison profile before a finding can be marked fixed. Version-1 finding evidence retains its rendered-only projection of shared subtree text, computed styles, and ancestor-relative geometry, while missing historical interaction inventories leave the contract unjudged. Non-rendered script/flight records are removed first; 500-character-boundary, temporal, and masked-ancestor text is suppressed and reported. Browser-evaluated version-2 mask membership is transferred structurally to version 1, widened when possible, or uses a reported temporal-mask fallback. Malformed masks, A/B mask drift, corrupt ancestry, platform mismatch, and nondeterminism fail closed.
 
-The verdict uses structured DOM text, allow-listed semantic/presentation attributes, computed style, deterministic checks, and stable-island-relative geometry. Dates and times plus their layout reflow are normalized away. PNG differences and raw dimensions are inspectable evidence only, and unequal image sizes are padded safely for the paired composite. A declared target may disappear consistently when its stable region remains coherent; unrelated changes outside a bounded locus cannot prove a finding fixed.
+The verdict uses structured DOM text, allow-listed semantic/presentation attributes, computed style, deterministic checks, and stable-island-relative geometry. Dates and times plus their layout reflow are normalized away. PNG differences and raw dimensions are inspectable evidence only, and unequal image sizes are padded safely for the paired composite. An unnamed content target may disappear consistently when its stable region remains coherent; a named interaction is also governed by the interaction contract. Unrelated changes outside a bounded locus cannot prove a finding fixed.
 
-Output defaults to a fresh `.idiom/reports/verify-<timestamp>/`. An explicit `--out` is the exact verify-owned directory and is atomically replaced on retry. It contains `before-after.md`, `report.html`, `attachments.json`, one `before-after-<state>-<viewport>.png` per referenced tuple (a state or viewport name with characters outside letters, digits, `.`, `_` and `-` is written as a sanitized stem plus a short hash, so each composite stays a single file in the output directory), and `current-a/` plus `current-b/` recapture artifacts. Both reports identify finding-selected scope—or the full declared grid required by a full-flow finding—and the historical baseline and current recapture commits; neither scope is presented as a fresh whole-flow review. The self-contained HTML embeds labeled before/after images and provides a presentation-only comparison slider plus the browser-native print/save action. Its content-security policy forbids external requests. The slider disappears in print while the static pair remains. Attachment kinds are stable and distinct: `idiom-before-after-001`, `idiom-before-after-002`, and so on in manifest order, plus `idiom-verify-report`.
+Output defaults to a fresh `.idiom/reports/verify-<timestamp>/`. An explicit `--out` is the exact verify-owned directory and is atomically replaced on retry. It contains `before-after.md`, `report.html`, `attachments.json`, one `before-after-<state>-<viewport>.png` per referenced tuple (a state or viewport name with characters outside letters, digits, `.`, `_` and `-` is written as a sanitized stem plus a short hash, so each composite stays a single file in the output directory), and `current-a/` plus `current-b/` recapture artifacts. Both reports identify the declared grid selected for interaction coverage, retain finding-selected attachments, and show the historical baseline and current recapture commits; neither scope is presented as a fresh whole-flow review. The self-contained HTML embeds labeled before/after images and provides a presentation-only comparison slider plus the browser-native print/save action. Its content-security policy forbids external requests. The slider disappears in print while the static pair remains. Attachment kinds are stable and distinct: `idiom-before-after-001`, `idiom-before-after-002`, and so on in manifest order, plus `idiom-verify-report`.
 
 Default verify outputs can be opened with `idiom report`. Custom outputs outside `.idiom/reports/` are intentionally not discovered; for the example above, open `.ab/idiom/report.html` directly in a browser.
 
-Exit `0` means every finding is fixed or the spec contains no findings. The no-findings outcome reports zero exercised states and tuples and no captured commit identity; it performs no Git source inspection, setup, build, server, browser, provider, or external API work. Exit `1` names every reproduced finding, new deterministic blocker, or calibration/projection failure and points to the published report. Review and verification reports describe evidence and limits; they never calculate a score or grade.
+Verification compares the interaction contract across **all declared flow tuples**, including states without embedded findings, using the same authorization and rename rules as the gate. Both fresh inventories must agree on role/name membership before a preserved contract or rename is trusted; unrelated prose or layout drift is not a contract change. Finding calibration and attachments retain their finding scope. MCP and repair-generated finding specs also retain authorization from the active build spec.
+
+Exit `0` means the interaction contract is judged and the ordinary finding checks pass. Exit `3` means an unauthorized removal, missing historical inventory/coordinate, or A/B contract disagreement: reports and a not-judged receipt are published before returning. Removing finding blocks does not bypass verification. A spec with no finding blocks needs an explicit `--against <capture>` for the before inventory; without one, verify publishes an unjudged result with a remedy and starts no finding recaptures. Exit `1` names every reproduced finding, new deterministic blocker, or calibration/projection failure and points to the published report. Review and verification reports describe evidence and limits; they never calculate a score or grade.
 
 For authorized repairs by the implementing caller: Fix the top three findings in rank order (function before appearance), re-run, and stop after three rounds, reporting what remains. One round is one repair batch followed by one check; the initial check is not a repair round. Stop earlier when nothing remains. Repair only within the caller's authorization; remaining blocking findings still withhold completion and do not permit suppressions. The verifier runs once and deposits a verdict.
 
@@ -2485,15 +2895,23 @@ Everything above improves UI after it renders. `idiom context` is the other half
 idiom context
 idiom context booking
 idiom context booking --project /path/to/app
+idiom context --file src/app/booking/page.tsx
+idiom context booking --max-bytes 6000
 ```
 
-It is offline, model-free, and read-only: no provider is constructed, no credential is read, `fetch` is never called, no browser or server is started, and neither checkout is written to. The only child process is the same local Git topology query verify uses, and its failure degrades rather than fails.
+**Options.** `--file <path>` picks the flow a source file maps to, using the same route and import mapping as `idiom check --changed`; exactly one distinct flow wins and adds a `Mapped from <path>: states …` line under `Scope:`, while a global file, an unmapped file, a file reaching several flows, or any mapping failure gives the project-wide brief. A named flow wins over `--file`, and a path outside the project is an error. `--max-bytes <n>` lowers the byte ceiling to any integer from 6,000 to 12,000; when anything was dropped the brief ends with a `Full brief:` line naming the unbounded command.
+
+**Surface kinds.** After the floor, the brief adds a group for each [surface kind](configuration.md#surface-kinds) among the states in scope: `### On <kind> surfaces`, an `Applies to:` line naming the states (`<state>` in a flow brief, `<flow>/<state>` project-wide, or `every state in this scope`), then three to five floor lines for that kind, each naming its rules. Groups are ordered by how many states they cover. A brief mapped from `--file` narrows them to the mapped states, and a project-wide brief with no flows, or one whose manifests fail validation, has none. Each group fits whole or not at all; a group a lowered ceiling leaves out is named on a `Surface-kind lines omitted for: <kinds>` line.
+
+It is offline, model-free, and read-only: no provider is constructed, no credential is read, `fetch` is never called, no browser or server is started, and neither checkout is written to. The only child processes are the same local Git topology query verify uses and, with `--file`, a `git rev-parse` for the repository root; their failure degrades rather than fails.
 
 **Scope.** With no argument the brief is the complete project-wide view and reads no flow manifest at all, so it succeeds in a repository that has none yet. With a flow argument it validates exactly `.idiom/flows/<flow>.json` and requires the manifest's `id` to equal the argument; a missing, malformed, or mismatched named manifest fails with the usual project-relative diagnostic, and unrelated manifests are never read. An unknown flow is an error, never an empty under-scoped brief.
 
-**Sections, in this fixed order.** `Recorded rulings`, `Design law`, `Standing prohibitions`, the conditional `Decided design briefs`, `Craft checks`, `Design tokens`, `Project rules`, `Accepted work not yet built`, and `Product intent`. The design-law section carries the human-authored portion of `DESIGN.md`; appended ruling blocks are parsed into atomic rule/no-rule entries in the first section. Product intent carries `PRODUCT.md` unchanged. Parse section boundaries by scanning for these titles in order. Output carries no invocation-specific data, so two runs over unchanged data are byte-identical.
+**Precedence.** The header's `Precedence:` line states the order an agent follows: this project's design law and recorded rulings, then its decisions (standing prohibitions, decided briefs, project rules), then the Idiom design floor, which applies only where the project is silent.
 
-**Craft checks.** Common checks retain configured sizes, spacing, frame, mirrored pairs and copy rules. Product flows (including omitted kind) get app guidance: color on data/status, prominent numbers as type, sparse status marks and badges, numerical alignment, stable chips, actionable queue counts, framed empty sections, token-styled browser surfaces, expanded-state disclosure indicators and consistent icon meanings. Published flows (`kind: "published"`) or projects with `checks.page` get page guidance: clear section headings, shared gutters and no blank bands. Without a flow, only the project page profile selects page guidance; the default is app guidance. `review --page` is transient and does not change later context output; `context` has no `--page` option. These are preventive instructions, not a claim that checks cover every convention. Rule labels identify actual checks and describe partial coverage.
+**Sections, in this fixed order.** `Recorded rulings`, `Design law`, `Standing prohibitions`, the conditional `Decided design briefs`, `Craft checks`, `Design tokens`, `Project rules`, `Accepted work not yet built`, `Product intent`, and finally `Idiom design floor`: Idiom's short floor of states and measured craft, each line naming the rules that check it (also shipped as the skill's `references/floor.md`). The design-law section carries the human-authored portion of `DESIGN.md`; appended ruling blocks are parsed into atomic rule/no-rule entries in the first section. Product intent carries `PRODUCT.md` unchanged. Parse section boundaries by scanning for these titles in order. Output carries no invocation-specific data, so two runs over unchanged data are byte-identical.
+
+**Craft checks.** Only values this project configured: a line appears when its key is set under `checks` in `.idiom/project.json` (component sizes, spacing targets, the page frame, mirrored pairs, `minGap`, `centeringTolerance`, learned `controlGap`, `negativeSpacing`, `toolbarLayout` and `textCentering` laws, layout invariants), is configured by a law in `.idiom/learned.jsonl` (`idiom learn` records a law that equals the default there without editing `project.json`), comes from `.idiom/glossary.json` or the copy settings, or is a component size inferred from `DESIGN.md`. Being set or learned, not differing from the default, decides: a learned law that equals the default still shows. A project that configures none gets `No project craft values configured.` Generic craft (dead controls, contrast, glyph icons, invented content and the rest) lives once, cited, in the Idiom design floor, so it is not repeated here and never crowds the project's own law out of a capped brief.
 
 **Standing prohibitions are project-wide.** A rule-scope rejection suppresses its fingerprint everywhere, exactly as review already treats it, so every active one appears in every brief regardless of the flow argument. Aliases are resolved across a lineage, and the latest rule-scope record for that lineage decides: a later rule acceptance removes the prohibition. The prohibited behavior is sourced from the lineage's *latest* finding — `Do not repeat this rejected pattern: <explanation>`, plus its `rule` (or `category`), the recorded reason or `No reason recorded`, the rejection count, project-wide applicability, and the *first* observed surface as provenance. A fingerprint is traceability metadata, never a behavior description: when a rejection has no finding artifacts anywhere, the entry degrades explicitly to `Do not reintroduce the standing rejected pattern identified by fingerprint <fingerprint>; descriptive finding evidence is unavailable.`
 
@@ -2501,7 +2919,7 @@ It is offline, model-free, and read-only: no provider is constructed, no credent
 
 **Design tokens** lists each configured custom property as `--name: authored value`, sorted by name, parsed by the same loader the token-drift check uses. When `design.tokensFile` is not configured the section says so explicitly, so an agent knows token coverage is unavailable rather than assuming there are no tokens. A configured path that is absolute, escapes the project, cannot be read, cannot be parsed, or declares no custom property fails with the existing diagnostic; so does a malformed `project.json`, `rules.json`, `decisions.jsonl`, or reviewed `findings.json`, and a missing configured `DESIGN.md`/`PRODUCT.md`.
 
-**Size ceiling.** A brief never exceeds **12,000 UTF-8 bytes**. Headers, every unavailable-evidence marker, and every section heading are reserved first; content is then allocated as recorded rulings and standing prohibitions, design law and craft checks, design tokens and project rules, accepted work, and finally product intent. Rulings are atomic and outrank replaceable prose, so a long law cannot hide its recorded resolutions. Truncation happens only at complete-entry and line boundaries: a ruling or prohibition is never split and neither is a multi-byte character. Whatever did not fit is reported in place, for example `(37 further lines omitted to stay within the 12000-byte ceiling)`.
+**Size ceiling.** A brief never exceeds **12,000 UTF-8 bytes** (or the `--max-bytes` value). The Idiom design floor (about 4 KB) is reserved whole before anything else and is never truncated. Headers, every unavailable-evidence marker, and every section heading are reserved next; content is then allocated as recorded rulings and standing prohibitions, design law and craft checks, design tokens and project rules, accepted work, and finally product intent. Rulings are atomic and outrank replaceable prose, so a long law cannot hide its recorded resolutions. Truncation happens only at complete-entry and line boundaries: a ruling or prohibition is never split and neither is a multi-byte character. Whatever did not fit is reported in place, for example `(37 further lines omitted to stay within the 12000-byte ceiling)`.
 
 **Evidence resolution across checkouts.** The brief resolves the tracked `.idiom/finding-names.json` registry alongside two gitignored stores, all through the same Git-topology boundary: the current checkout plus, from a linked worktree, the primary checkout. `.idiom/reports/` supplies the finding evidence that makes a prohibition behavioral; `.autobuild/tickets/` supplies the tracker state that tells built work from open work. Registry entries are unioned with the current checkout's names winning, so every rendered reference uses the same canonical name. The project's own report root wins on a run collision, and `context` writes to neither checkout. When a store is unreachable the brief still emits, marked:
 

@@ -27,7 +27,7 @@ export function capturePredicateIdentity(project: Project, flow: Flow): string {
     hostPressureThreshold: _pressure,
     ...capture
   } = project.capture;
-  const { gate: _gate, ...rest } = project.checks;
+  const { gate: _gate, turnEnd: _turnEnd, ...rest } = project.checks;
   const checks = {
     ...rest,
     links: { ...project.checks.links, concurrency: undefined },

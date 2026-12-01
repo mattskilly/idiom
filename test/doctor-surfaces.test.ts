@@ -32,6 +32,7 @@ import {
   AUTOBUILD_SKILLS,
   autobuildSkillWriter,
 } from "../src/wiring/autobuild-skills.js";
+import { claudeHookWriter } from "../src/wiring/claude-hook.js";
 import { githubWriter } from "../src/wiring/github.js";
 import { huskyWriter, lefthookWriter } from "../src/wiring/hooks.js";
 import { cursorWriter, instructionWriter } from "../src/wiring/instructions.js";
@@ -70,6 +71,8 @@ async function fixture(
     project?: object;
     environment?: NodeJS.ProcessEnv;
     executables?: string[];
+    /** The installed Autobuild version; unknown when absent. */
+    autobuild?: string;
   } = {},
 ): Promise<Fixture> {
   const root = await temporary("idiom-surfaces-");
@@ -91,6 +94,10 @@ async function fixture(
     platform: "linux",
     executable: async (path) =>
       (options.executables ?? []).some((name) => path === `/bin/${name}`),
+    autobuildVersion: async () =>
+      options.autobuild === undefined
+        ? undefined
+        : { version: options.autobuild, source: "node_modules" },
   };
   const inspect = () => inspectSurfaces({ cwd: root, dependencies });
   return {
@@ -117,6 +124,23 @@ kind = "check"
 command = "test"
 `;
 const WIRE = "idiom init --wire";
+
+test("a malformed owned merge-rule marker does not hide other doctor surfaces", async () => {
+  const f = await fixture({ autobuild: "1.11.1" });
+  await f.write(
+    "autobuild.toml",
+    `${BASE_TOML}\n# idiom:wiring:autobuild-landing:begin\n[[landing]]\nlabel = "design-review"\nmode = "consent"\n`,
+  );
+  const report = await f.inspect();
+  expect(
+    report.entries.find((entry) => entry.id === "autobuild-landing"),
+  ).toMatchObject({
+    status: "stale",
+    detail: expect.stringContaining("Malformed or duplicate markers"),
+  });
+  expect(report.entries.some((entry) => entry.id === "agents")).toBe(true);
+});
+
 const installSkill = (
   f: { write: (path: string, content: string) => Promise<unknown> },
   skill: string,
@@ -586,6 +610,45 @@ test("claude plugin: missing when disabled, hooks off, or not initialized; stale
 
 // ── Codex MCP ────────────────────────────────────────────────────────────
 
+test("claude hook: not applicable uninitialised; missing, wired, stale, and switched off", async () => {
+  expect(
+    await (await fixture({ initialized: false })).entry("claude-hook"),
+  ).toMatchObject({ status: "not-applicable" });
+  const f = await fixture();
+  expect(await f.entry("claude-hook")).toMatchObject({
+    status: "missing",
+    path: ".claude/settings.json",
+    fix: WIRE,
+  });
+  const wired = claudeHookWriter('{\n  "model": "x"\n}\n').candidate;
+  await f.write(".claude/settings.json", wired);
+  expect(await f.entry("claude-hook")).toMatchObject({
+    status: "wired",
+    detail: "runs idiom hook post-tool-use on Edit, Write and MultiEdit",
+  });
+  await f.write(
+    ".claude/settings.json",
+    wired.replace('"timeout": 10', '"timeout": 4'),
+  );
+  expect(await f.entry("claude-hook")).toMatchObject({
+    status: "stale",
+    fix: WIRE,
+  });
+  await f.write(
+    ".idiom/project.json",
+    JSON.stringify({ version: 1, agent: { hooks: false } }),
+  );
+  expect(await f.entry("claude-hook")).toMatchObject({
+    status: "stale",
+    fix: `${WIRE} (removes it)`,
+  });
+  await f.write(".claude/settings.json", '{\n  "model": "x"\n}\n');
+  expect(await f.entry("claude-hook")).toMatchObject({
+    status: "missing",
+    path: ".idiom/project.json",
+  });
+});
+
 test("codex mcp: not applicable, missing, stale, wired", async () => {
   const f = await fixture();
   expect((await f.entry("codex-mcp")).status).toBe("not-applicable");
@@ -699,6 +762,7 @@ test("one unreadable surface does not hide the others", async () => {
   expect(report.entries.map((entry) => entry.id)).toEqual([
     "autobuild-gate",
     "autobuild-verifier",
+    "autobuild-landing",
     "autobuild-plan",
     "autobuild-implement",
     "autobuild-code-review",
@@ -707,6 +771,7 @@ test("one unreadable surface does not hide the others", async () => {
     "claude",
     "cursor",
     "claude-plugin",
+    "claude-hook",
     "codex-mcp",
     "git-hook",
   ]);
@@ -741,6 +806,7 @@ test("read-only, offline and under a second with every surface wired", async () 
   await f.write("CLAUDE.md", instructionWriter("").candidate);
   await f.write(".cursor/rules/idiom.mdc", cursorWriter("").candidate);
   await f.write(".husky/pre-push", huskyWriter("").candidate);
+  await f.write(".claude/settings.json", claudeHookWriter("").candidate);
   await f.write(
     "~/.claude/plugins/installed_plugins.json",
     installed([userInstall()]),
@@ -762,6 +828,7 @@ test("read-only, offline and under a second with every surface wired", async () 
   ).toEqual({
     "autobuild-gate": "wired",
     "autobuild-verifier": "missing",
+    "autobuild-landing": "missing",
     "autobuild-plan": "not-applicable",
     "autobuild-implement": "not-applicable",
     "autobuild-code-review": "not-applicable",
@@ -770,6 +837,7 @@ test("read-only, offline and under a second with every surface wired", async () 
     claude: "wired",
     cursor: "wired",
     "claude-plugin": "wired",
+    "claude-hook": "wired",
     "codex-mcp": "wired",
     "git-hook": "wired",
   });
@@ -915,4 +983,149 @@ test("mixed phase skill states remain independent", async () => {
       (target) => report.entries.find((e) => e.id === target.surface)?.status,
     ),
   ).toEqual(["missing", "wired", "stale"]);
+});
+
+// ── Autobuild versions ──────────────────────────────────────────────────
+
+const LEGACY_VERIFY =
+  "idiom verify checkout --spec .ab/spec.md --out .ab/idiom";
+const CONTEXT_VERIFY =
+  "idiom verify checkout --spec ${AB_CONTEXT_DIR:-.ab}/spec.md --out .ab/idiom";
+const versionedVerifierToml = (command: string, steps = '["test", "idiom"]') =>
+  `[commands]\nidiom-verify = ${JSON.stringify(command)}\n\n[verify]\nsteps = ${steps}\n\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\n`;
+
+test.each([
+  ["1.0.1", LEGACY_VERIFY, "wired"],
+  ["1.0.1", CONTEXT_VERIFY, "wired"],
+  ["1.11.1", CONTEXT_VERIFY, "wired"],
+  ["1.11.1", LEGACY_VERIFY, "stale"],
+  [undefined, LEGACY_VERIFY, "wired"],
+  [undefined, CONTEXT_VERIFY, "wired"],
+] as const)(
+  "verifier on Autobuild %s with %s is %s",
+  async (version, command, status) => {
+    const f = await fixture(
+      version === undefined ? {} : { autobuild: version },
+    );
+    await f.write("autobuild.toml", versionedVerifierToml(command));
+    await f.write(".idiom/flows/checkout.json", "{}");
+    const entry = await f.entry("autobuild-verifier");
+    expect(entry.status, entry.detail).toBe(status);
+    if (status === "stale") {
+      expect(entry.detail).toContain("Autobuild 1.1+ no longer writes");
+      expect(entry.fix).toBe("idiom upgrade");
+    }
+  },
+);
+
+test("staged verify steps count as listed", async () => {
+  const f = await fixture({ autobuild: "1.11.1" });
+  await f.write(
+    "autobuild.toml",
+    versionedVerifierToml(CONTEXT_VERIFY, '["lint", ["test", "idiom"]]'),
+  );
+  await f.write(".idiom/flows/checkout.json", "{}");
+  expect((await f.entry("autobuild-verifier")).status).toBe("wired");
+  const plan = planAutobuildWiring(
+    BASE_TOML.replace('steps = ["test"]', 'steps = [["test", "lint"]]'),
+    await readAutobuildTemplate(),
+  );
+  await f.write("autobuild.toml", plan.candidate);
+  await installSkill(f, "idiom-verify");
+  const gate = await f.entry("autobuild-gate");
+  expect(gate.status, gate.detail).toBe("wired");
+});
+
+const ownedRule = (key: "landing" | "merge", paths = "") =>
+  markedBlock(
+    "autobuild-landing",
+    `[[${key}]]\nlabel = "design-review"\nmode = "consent"${paths}`,
+    "\n",
+  );
+
+test.each([
+  ["1.0.1", "landing", "wired", undefined],
+  ["1.0.1", "merge", "stale", "bun add -d --exact @defrex/autobuild@1.11.1"],
+  ["1.11.1", "merge", "wired", undefined],
+  ["1.11.1", "landing", "stale", "idiom upgrade"],
+  [undefined, "landing", "wired", undefined],
+  [undefined, "merge", "wired", undefined],
+] as const)(
+  "design-review rule on Autobuild %s as [[%s]] is %s",
+  async (version, key, status, fix) => {
+    const f = await fixture(
+      version === undefined ? {} : { autobuild: version },
+    );
+    await f.write("autobuild.toml", `${BASE_TOML}\n${ownedRule(key)}\n`);
+    const entry = await f.entry("autobuild-landing");
+    expect(entry.status, entry.detail).toBe(status);
+    if (fix) expect(entry.fix).toContain(fix);
+    else expect(entry.fix).toBeUndefined();
+  },
+);
+
+test("a deprecated rule with hand-written [[landing]] rules points at ab upgrade", async () => {
+  const f = await fixture({ autobuild: "1.11.1" });
+  await f.write(
+    "autobuild.toml",
+    `${BASE_TOML}\n${ownedRule("landing")}\n[[landing]]\nfrom = "leaf"\nmode = "auto"\n`,
+  );
+  const entry = await f.entry("autobuild-landing");
+  expect(entry.status).toBe("stale");
+  expect(entry.detail).toContain("deprecated [[landing]] spelling");
+  expect(entry.fix).toBe("ab upgrade");
+});
+
+test("a scoped rule names its paths; no rule is an optional missing row", async () => {
+  const f = await fixture({ autobuild: "1.11.1" });
+  await f.write(
+    "autobuild.toml",
+    `${BASE_TOML}\n${ownedRule("merge", '\npaths = ["src/ui/**"]')}\n`,
+  );
+  expect((await f.entry("autobuild-landing")).detail).toBe(
+    "[[merge]] design-review waits for consent on 1 UI path",
+  );
+  await f.write("autobuild.toml", BASE_TOML);
+  expect(await f.entry("autobuild-landing")).toMatchObject({
+    status: "missing",
+    fix: "idiom init --wire --design-review",
+  });
+});
+
+test("doctor prints one advisory line on an Autobuild older than the tested release", async () => {
+  for (const [version, advised] of [
+    ["1.0.1", true],
+    ["1.11.1", false],
+    ["1.12.0", false],
+    [undefined, false],
+  ] as const) {
+    const f = await fixture(
+      version === undefined ? {} : { autobuild: version },
+    );
+    await f.write("autobuild.toml", BASE_TOML);
+    const report = await f.inspect();
+    const lines = renderSurfaces(report).filter((line) =>
+      line.includes("newest release Idiom is tested with"),
+    );
+    if (advised) {
+      expect(lines).toEqual([
+        "  ! Autobuild 1.0.1 is older than 1.11.1, the newest release Idiom is tested with. Upgrade: bun add -d --exact @defrex/autobuild@1.11.1 && bun ab upgrade --no-self-update, then idiom upgrade",
+      ]);
+      expect(report.autobuild).toMatchObject({
+        version: "1.0.1",
+        source: "node_modules",
+        tested: "1.11.1",
+      });
+    } else expect(lines).toEqual([]);
+    if (version === undefined) expect(report.autobuild).toBeUndefined();
+  }
+});
+
+test("no autobuild.toml: the version is never looked up", async () => {
+  const f = await fixture({ autobuild: "1.0.1" });
+  const report = await f.inspect();
+  expect(report.autobuild).toBeUndefined();
+  expect(
+    report.entries.find((entry) => entry.id === "autobuild-landing")?.status,
+  ).toBe("not-applicable");
 });

@@ -28,7 +28,12 @@ import {
   effectiveInvariants,
   invariantSelectors,
 } from "../schemas/invariant.js";
-import { type Project, productionConfigExample } from "../schemas/project.js";
+import {
+  type Project,
+  productionConfigExample,
+  type StressProfile,
+} from "../schemas/project.js";
+import { stressCaptureTuples, stressNavigationUrl } from "../stress/select.js";
 import { IDIOM_VERSION } from "../version.js";
 import {
   type ArtifactTuple,
@@ -138,6 +143,7 @@ import type {
   ProbeProgress,
   ProductionBuild,
   RetainedResult,
+  SelectedViewport,
   TupleFailure,
   TupleResult,
 } from "./types.js";
@@ -674,6 +680,7 @@ export function toggleIdentity(flow: Flow): string {
 export function selectedCaptureCoordinates(options: {
   project: Project;
   flow: Flow;
+  stress?: readonly StressProfile[] | undefined;
 }): Coordinate[] {
   const selection = resolveCaptureScope(options);
   const intermediate = intermediateCaptureTuples({
@@ -682,7 +689,20 @@ export function selectedCaptureCoordinates(options: {
     selected: selection.selected,
     scope: undefined,
   });
-  return [...selection.selected, ...intermediate.tuples].map(coordinate);
+  const stress =
+    options.stress === undefined
+      ? undefined
+      : stressCaptureTuples({
+          project: options.project,
+          flow: options.flow,
+          selected: selection.selected,
+          profiles: options.stress,
+        });
+  return [
+    ...selection.selected,
+    ...intermediate.tuples,
+    ...(stress?.tuples ?? []),
+  ].map(coordinate);
 }
 
 /** Continue an interrupted capture: capture only the remaining tuples. */
@@ -773,6 +793,8 @@ type CaptureOptions = {
   inputIdentity?: string | undefined;
   /** Capture only what an interrupted run left; see `idiom baseline record --resume`. */
   resume?: ResumeCapture | undefined;
+  /** Worst-case profiles captured as extra tuples (`idiom check --stress`). */
+  stress?: readonly StressProfile[] | undefined;
   dependencies?: CaptureDependencies | undefined;
 };
 
@@ -840,8 +862,28 @@ async function captureOwned(
     selected: selection.selected,
     scope: options.scope,
   });
+  // Stress profiles: each selected state again under a worst case, recorded
+  // under reserved `stress-…` viewport names.
+  const stress =
+    options.stress === undefined
+      ? undefined
+      : stressCaptureTuples({
+          project: options.project,
+          flow: options.flow,
+          selected: selection.selected,
+          profiles: options.stress,
+        });
+  const stressTuples = stress?.tuples ?? [];
+  const stressRecord =
+    stress === undefined || options.stress === undefined
+      ? {}
+      : { stress: { profiles: [...options.stress], skipped: stress.skipped } };
   /** The full selection, in run order; a resumed capture runs part of it. */
-  const allTuples = [...selection.selected, ...intermediate.tuples];
+  const allTuples = [
+    ...selection.selected,
+    ...intermediate.tuples,
+    ...stressTuples,
+  ];
   const selectedTuples =
     resume === undefined
       ? allTuples
@@ -851,6 +893,7 @@ async function captureOwned(
   const recordViewports = [
     ...selectViewports(options.project, options.flow),
     ...intermediate.viewports,
+    ...(stress?.viewports ?? []),
   ];
   const tupleTimingFlag = (selected: (typeof selectedTuples)[number]) =>
     selected.viewport.intermediate === true
@@ -939,11 +982,14 @@ async function captureOwned(
         version: 1,
         flow: options.flow.id,
         source,
-        declared: [...selection.declared, ...intermediate.tuples].map(
-          coordinate,
-        ),
+        declared: [
+          ...selection.declared,
+          ...intermediate.tuples,
+          ...stressTuples,
+        ].map(coordinate),
         selected: selectedTuples.map(coordinate),
         viewports: recordViewports,
+        ...stressRecord,
         probe: probePolicy,
         captureSettingsIdentity: capturePredicateIdentity(
           options.project,
@@ -1375,11 +1421,13 @@ async function captureOwned(
         (
           options.dependencies?.browserLauncher ??
           createBrowserLauncher({ monotonicNow: clock })
-        )({ signal: owner.signal, onActivity: owner.stage }).catch(
-          (error: unknown) => {
-            throw browserLaunchFailure(error, owner.signal);
-          },
-        ),
+        )({
+          signal: owner.signal,
+          onActivity: owner.stage,
+          onNotice: options.dependencies?.onNotice,
+        }).catch((error: unknown) => {
+          throw browserLaunchFailure(error, owner.signal);
+        }),
         (value) => value.close(),
       );
       assertNotInterrupted();
@@ -1586,6 +1634,13 @@ async function captureOwned(
         import("./types.js").TimeoutDiagnostic
       >();
       const terminalProbe = new Set<number>();
+      /** A fixture-hook stress tuple navigates with the hook's parameter. */
+      const stressUrl = (tag: SelectedViewport["stress"], url: string) => {
+        const param = options.project.checks.stress?.fixture?.param;
+        return tag?.injection === "data" && param !== undefined
+          ? stressNavigationUrl(url, param, tag.profile)
+          : url;
+      };
       const captureTupleOnce = async (
         selected: (typeof selectedTuples)[number],
         index: number,
@@ -1666,7 +1721,18 @@ async function captureOwned(
             state: resolution.value.state,
             viewport: selected.viewport,
             colorScheme: selected.colorScheme,
-            navigationUrl: resolution.value.navigationUrl,
+            navigationUrl: stressUrl(
+              selected.viewport.stress,
+              resolution.value.navigationUrl,
+            ),
+            ...(selected.viewport.stress === undefined
+              ? {}
+              : {
+                  stress: {
+                    profile: selected.viewport.stress.profile,
+                    injection: selected.viewport.stress.injection,
+                  },
+                }),
             hideWebdriver,
             explicitDismiss: options.flow.explicitDismiss,
             health: tupleHealth(selected.state),
@@ -2676,6 +2742,7 @@ async function captureOwned(
             (options.dependencies?.browserLauncher ?? createBrowserLauncher())({
               signal: owner.signal,
               onActivity: owner.stage,
+              onNotice: options.dependencies?.onNotice,
             }),
             (value) => value.close(),
           );
@@ -2836,9 +2903,14 @@ async function captureOwned(
       toggleIdentity: toggleIdentity(options.flow),
       flow: options.flow.id,
       source,
-      declared: [...selection.declared, ...intermediate.tuples].map(coordinate),
+      declared: [
+        ...selection.declared,
+        ...intermediate.tuples,
+        ...stressTuples,
+      ].map(coordinate),
       selected: selectedTuples.map(coordinate),
       viewports: recordViewports,
+      ...stressRecord,
       probe:
         probePolicy.policy === "unsupported"
           ? probePolicy

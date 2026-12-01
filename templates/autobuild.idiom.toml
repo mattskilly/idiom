@@ -67,6 +67,6 @@ skill = "idiom-verify"
 # Criteria lint: in the same grooming pass, flag acceptance criteria that cap a
 # size, time, count or length with no floor or outcome (deterministic, no model):
 #   find .autobuild/tickets/triage .autobuild/tickets/ready -name '*.md' -exec idiom brief lint {} +
-# In plan-review, run idiom brief lint .ab/spec.md after ab context and raise
+# In plan-review, run idiom brief lint "${AB_CONTEXT_DIR:-.ab}/spec.md" after ab context and raise
 # each warning as a finding. Like the gate, it is not a [verify] step: a check
 # step runs after implementation, too late to change the criteria.

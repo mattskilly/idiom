@@ -143,7 +143,11 @@ test("interactive mode walks only newest undecided findings and supports skip an
   const prompt = vi
     .fn()
     .mockResolvedValueOnce({ action: "accept", reason: "Worth fixing" })
-    .mockResolvedValueOnce({ action: "reject", scope: "rule", reason: "Known" })
+    .mockResolvedValueOnce({
+      action: "reject",
+      scope: "rule",
+      reason: "Known and intended",
+    })
     .mockResolvedValueOnce({ action: "skip" })
     .mockResolvedValueOnce({ action: "quit" });
   const output: string[] = [];
@@ -366,6 +370,32 @@ test("--ack records an acknowledgement that is not a judgment, by positional or 
   expect(await logLines(directory)).toHaveLength(2);
 });
 
+test("--ack --reason writes an evidence-backed acknowledgement without changing judgments", async () => {
+  const directory = await catalogFixture();
+  await decide(directory, [
+    "finding-1",
+    "--accept",
+    "--reason",
+    "This repair is worth doing",
+  ]);
+  const judgments = await readDecisionLog(directory);
+  const result = await decide(directory, [
+    "finding-1",
+    "--ack",
+    "User requested ship anyway",
+    "--reason",
+    "  Ship with this known issue for now  ",
+  ]);
+  expect(result.code).toBe(0);
+  expect((await logLines(directory)).at(-1)).toMatchObject({
+    decision: "acknowledge",
+    reference: "User requested ship anyway",
+    note: "Ship with this known issue for now",
+    evidence: { severity: "blocker", rule: "idiom:tuple-failure:navigation" },
+  });
+  expect(await readDecisionLog(directory)).toEqual(judgments);
+});
+
 test("acknowledgement flags validate their full shape before any append", async () => {
   const directory = await catalogFixture();
   const cases: Array<[string[], string]> = [
@@ -379,11 +409,31 @@ test("acknowledgement flags validate their full shape before any append", async 
     ],
     [
       ["finding-1", "--ack", "A-1", "--reason", "x"],
-      "--ack records a note with --note, not --reason",
+      "--ack needs a reason of at least 12 characters",
     ],
     [
       ["--group", "group-1", "--ack", "A-1"],
       "--ack applies to one --finding, not a --group",
+    ],
+    [
+      ["finding-1", "--ack", "A-1", "--reason", "   "],
+      "at least 12 characters",
+    ],
+    [
+      [
+        "finding-1",
+        "--ack",
+        "A-1",
+        "--reason",
+        "The user approved shipping",
+        "--note",
+        "also",
+      ],
+      "only one of --note or --reason",
+    ],
+    [
+      ["finding-1", "--unack", "--reason", "The user approved shipping"],
+      "--unack takes no --reason",
     ],
     [["finding-1", "--note", "x"], "--note applies only to --ack"],
     [["finding-1", "--until", "2026-12-01"], "--until applies only to --ack"],
@@ -461,4 +511,57 @@ test("--list without acknowledgements prints no acknowledgement line", async () 
   expect((await decide(directory, ["--list"])).out).not.toContain(
     "Acknowledgement:",
   );
+});
+
+test("contract removal is a reasoned, typed non-finding decision and rejects mixed modes before append", async () => {
+  const project = await catalogFixture();
+  const directory = project;
+  const args = [
+    "node",
+    "idiom",
+    "--project",
+    directory,
+    "decide",
+    "--contract-removal",
+    "button Save draft",
+  ];
+  for (const extra of [
+    [],
+    ["--reason", "short"],
+    ["--reason", "This action is retired", "--accept"],
+    ["--reason", "This action is retired", "finding-1"],
+  ]) {
+    expect(
+      await run([...args, ...extra], { stdout: () => {}, stderr: () => {} }),
+    ).toBe(1);
+  }
+  for (const removal of ["heading Save draft", "button", "button   "]) {
+    expect(
+      await run(
+        [
+          ...args,
+          "--contract-removal",
+          removal,
+          "--reason",
+          "This action is retired",
+        ],
+        { stdout: () => {}, stderr: () => {} },
+      ),
+    ).toBe(1);
+  }
+  expect(
+    await run([...args, "--reason", "This action is retired"], {
+      stdout: () => {},
+      stderr: () => {},
+    }),
+  ).toBe(0);
+  const raw = JSON.parse(
+    (await readFile(join(directory, ".idiom/decisions.jsonl"), "utf8")).trim(),
+  );
+  expect(raw).toMatchObject({
+    decision: "contract-removal",
+    subject: { role: "button", name: "Save draft" },
+    reason: "This action is retired",
+  });
+  expect(await readDecisionLog(directory)).toEqual([]);
 });

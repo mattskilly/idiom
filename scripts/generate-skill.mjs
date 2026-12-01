@@ -1,30 +1,60 @@
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { idiomSkillTemplateFiles } from "./check-plugins.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-// Only the init reference's location separates the portable skill from the
-// project template. Keep the finite output map reviewable and stable.
+// The template keeps init.md and floor.md beside the router and task manuals
+// under references/; the portable layout puts every support file under
+// references/. Only those locations differ, so each rewrite is explicit and
+// must apply, keeping the finite output map reviewable and stable.
 // Each plugin root carries an identical copy: skills/idiom for the portable
 // and Codex plugin, plugins/claude/skills/idiom for the Claude plugin.
+const rewrite = (text, path, from, to) => {
+  if (!text.includes(from))
+    throw new Error(`Canonical skill ${path} lacks ${from}`);
+  return text.replaceAll(from, to);
+};
+
+const relocated = {
+  "references/start.md": [["[init](../init.md)", "[init](init.md)"]],
+  "references/common.md": [
+    ["`../init.md` relative to this file", "`init.md` beside this file"],
+  ],
+  "references/build.md": [
+    ["`../floor.md` relative to this file", "`floor.md` beside this file"],
+  ],
+};
+
 export async function renderSkill() {
-  const source = await readFile(join(root, "templates/idiom/SKILL.md"), "utf8");
+  const read = (path) => readFile(join(root, "templates/idiom", path), "utf8");
+  const source = await read("SKILL.md");
   const boundary = source.indexOf("\n---\n", 4);
   if (!source.startsWith("---\n") || boundary < 0)
     throw new Error("Canonical skill has no frontmatter");
-  const frontmatter = source.slice(0, boundary);
-  const body = source
-    .slice(boundary)
-    .replace(
-      "`init.md` beside this file",
-      "`references/init.md` relative to this file",
-    );
-  const init = await readFile(join(root, "templates/idiom/init.md"), "utf8");
+  const router = rewrite(
+    source,
+    "SKILL.md",
+    "[init.md](init.md)",
+    "[references/init.md](references/init.md)",
+  );
+  const support = {
+    "references/init.md": await read("init.md"),
+    "references/floor.md": await read("floor.md"),
+  };
+  for (const path of idiomSkillTemplateFiles) {
+    if (!path.startsWith("references/")) continue;
+    let text = await read(path);
+    for (const [from, to] of relocated[path] ?? [])
+      text = rewrite(text, path, from, to);
+    support[path] = text;
+  }
   const files = {};
   for (const base of ["skills/idiom", "plugins/claude/skills/idiom"]) {
-    files[`${base}/SKILL.md`] = frontmatter + body;
-    files[`${base}/references/init.md`] = init;
+    files[`${base}/SKILL.md`] = router;
+    for (const [path, text] of Object.entries(support))
+      files[`${base}/${path}`] = text;
   }
   return files;
 }

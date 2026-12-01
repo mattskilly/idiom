@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ExpectationMismatch } from "../capture/types.js";
 import {
   type ProbeReach,
@@ -5,6 +6,12 @@ import {
   probeReachLow,
 } from "../coverage/probe.js";
 import { IdiomError, RunFailure } from "../errors.js";
+import { type Loosened, loosenedLine } from "../integrity/config.js";
+import {
+  type InteractionContract,
+  type InteractionEntry,
+  interactionKey,
+} from "../interaction-contract/schema.js";
 
 /**
  * Unattended runs (nightly, the gate, the verify step and, later, watch)
@@ -19,7 +26,10 @@ export type ConditionCause =
   | "baseline"
   | "expectation"
   | "coverage"
-  | "probe";
+  | "probe"
+  | "config"
+  | "vendored"
+  | "contract";
 
 /** A gate verdict a condition explains: recorded and ticketed, exit 3 not 2. */
 export type ConditionVerdict = "unjudged" | "not-covered";
@@ -56,7 +66,12 @@ export type Condition = {
  * coordinates, it clears an expectation only when every coordinate that
  * broke was captured cleanly.
  */
-export type ClearedScope = { key: string; coordinates?: string[] | undefined };
+export type ClearedScope = {
+  key: string;
+  coordinates?: string[] | undefined;
+  /** Clears every open entry whose key starts with `key` (config:, vendored:). */
+  prefix?: true | undefined;
+};
 
 /** The scope a run fully exercised: the condition key it may clear. */
 export function appStartKey(): string {
@@ -117,6 +132,67 @@ export function probeCleared(options: {
   return [{ key: probeKey(options.flow) }];
 }
 
+export function configKey(loosened: Loosened): string {
+  return `config:${loosened.file}#${loosened.path}`;
+}
+export function vendoredKey(path: string): string {
+  return `vendored:${path}`;
+}
+
+/** What clears a loosened config: chosen by whether the run is inside a build. */
+export function loosenedFix(presumeAgent: boolean): string {
+  return presumeAgent
+    ? "revert it; if the ticket needs it, a person lands the config change on the default branch first so it is in the base"
+    : 'revert it, or have a person commit it or run idiom decide --ratify --reason "<why>"';
+}
+
+/**
+ * A check setting this change loosened: the gate does not judge the rules
+ * it governs until a person ratifies it, or it is reverted.
+ */
+export function fromConfigLoosened(options: {
+  mode: UnattendedMode;
+  loosened: readonly Loosened[];
+  presumeAgent: boolean;
+}): Condition[] {
+  return options.loosened.map((loosened) => ({
+    key: configKey(loosened),
+    cause: "config" as const,
+    mode: options.mode,
+    flows: [],
+    subcause: "config-loosened",
+    verdict: "unjudged" as const,
+    what: `${loosenedLine(loosened)}; gate verdict unjudged for ${loosened.rules.join(", ")}`,
+    fix: loosenedFix(options.presumeAgent),
+  }));
+}
+
+/** A vendored Idiom file that differs from the installed copy: advisory. */
+export function fromVendoredEdit(options: {
+  mode: UnattendedMode;
+  path: string;
+  detail: string;
+}): Condition {
+  return {
+    key: vendoredKey(options.path),
+    cause: "vendored",
+    mode: options.mode,
+    flows: [],
+    subcause: "vendored-edited",
+    advisory: true,
+    what: `${options.path} differs from the installed Idiom copy (${options.detail})`,
+    fix: "restore it with idiom upgrade, or have a person commit the edit",
+  };
+}
+
+/** A run that compared config and vendored files clears what it no longer sees. */
+export function integrityCleared(): ClearedScope[] {
+  return [
+    { key: "config:", prefix: true },
+    { key: "vendored:", prefix: true },
+  ];
+}
+
 /** Collapse a multi-line message onto one line. */
 export function oneLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
@@ -144,7 +220,11 @@ export function conditionTitle(condition: Condition): string {
         ? "compare"
         : condition.cause === "probe"
           ? "probe"
-          : "review";
+          : condition.cause === "config"
+            ? "judge"
+            : condition.cause === "vendored"
+              ? "trust"
+              : "review";
   const what = oneLine(condition.what);
   return `Idiom cannot ${verb} ${subject(condition)}: ${what.length > 80 ? `${what.slice(0, 77)}…` : what}`;
 }
@@ -451,4 +531,91 @@ export class ConditionsRaised extends IdiomError {
     this.conditions = conditions;
     this.cleared = cleared;
   }
+}
+
+export function contractRemovalKey(
+  flow: string,
+  state: string,
+  entry: Pick<InteractionEntry, "role" | "name">,
+): string {
+  return `contract:${flow}/${state}:${createHash("sha256").update(interactionKey(entry)).digest("hex")}`;
+}
+/** Stable identities aggregate every affected coordinate, independently of findings. */
+export function fromInteractionContract(
+  contract: InteractionContract,
+  mode: UnattendedMode,
+): { conditions: Condition[]; cleared: ClearedScope[] } {
+  const conditions = new Map<string, Condition>();
+  const cleared = new Map<string, ClearedScope>();
+  const clear = (key: string, coordinate: string) => {
+    const scope = cleared.get(key) ?? { key, coordinates: [] };
+    scope.coordinates?.push(coordinate);
+    cleared.set(key, scope);
+  };
+  const add = (condition: Condition) => {
+    const previous = conditions.get(condition.key);
+    if (previous)
+      previous.coordinates = [
+        ...new Set([
+          ...(previous.coordinates ?? []),
+          ...(condition.coordinates ?? []),
+        ]),
+      ];
+    else conditions.set(condition.key, condition);
+  };
+  for (const comparison of contract.comparisons) {
+    const coordinate = `${comparison.viewport}/${comparison.colorScheme}`;
+    const unavailableKey = `contract:${comparison.flow}/${comparison.state}:unavailable`;
+    const common = {
+      mode,
+      flows: [comparison.flow],
+      state: comparison.state,
+      coordinates: [coordinate],
+      cause: "contract" as const,
+      verdict: "unjudged" as const,
+    };
+    if (comparison.status !== "ran") {
+      add({
+        ...common,
+        key: unavailableKey,
+        subcause: "contract-unavailable",
+        what: `contract: unjudged ${comparison.flow}/${comparison.state}: ${comparison.reason}`,
+        fix: "recapture the selected base or run idiom baseline advance; for verify provide --against <capture>",
+      });
+      continue;
+    }
+    clear(unavailableKey, coordinate);
+    for (const entry of comparison.preserved)
+      clear(
+        contractRemovalKey(comparison.flow, comparison.state, entry),
+        coordinate,
+      );
+    for (const removal of comparison.removed) {
+      const key = contractRemovalKey(
+        comparison.flow,
+        comparison.state,
+        removal.entry,
+      );
+      if (removal.authorized) {
+        clear(key, coordinate);
+        continue;
+      }
+      add({
+        ...common,
+        key,
+        subcause: "contract-removed",
+        what: `contract: removed ${removal.entry.role} ${JSON.stringify(removal.entry.name)} from ${comparison.flow}/${comparison.state}`,
+        fix: `restore it, name it in the spec's acceptance criteria or out of scope, or record idiom decide --contract-removal ${JSON.stringify(`${removal.entry.role} ${removal.entry.name}`)} --reason "<why it can be removed>"`,
+      });
+    }
+    for (const rename of comparison.renamed)
+      clear(
+        contractRemovalKey(comparison.flow, comparison.state, rename.before),
+        coordinate,
+      );
+  }
+  return {
+    conditions: [...conditions.values()],
+    cleared: [...cleared.values()],
+  };
 }

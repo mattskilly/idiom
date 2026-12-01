@@ -17,6 +17,10 @@ import type {
   ObservedElementV2,
 } from "../src/checks/types.js";
 import { checksConfigSchema } from "../src/schemas/project.js";
+import {
+  expectedSeverities,
+  severitiesUnderEachKind,
+} from "./surface-kind-support.js";
 
 const styles: ExpandedObservedStyles = {
   color: "rgb(17, 24, 39)",
@@ -517,4 +521,40 @@ test("cross-surface-naming compares case-insensitively and reports unresolved su
     reason:
       "fewer than two naming surfaces resolved; toolbar (#tool) was not resolved at capture (recapture)",
   });
+});
+
+// Severity by surface kind, on real primary-region and alarm-at-rest findings.
+
+test("primary-region and alarm-at-rest take the surface-kind table only on declared kinds", () => {
+  const narrow = element({
+    selector: "#narrow-main",
+    rect: { x: 0, y: 0, width: 400, height: 100 },
+  });
+  const regionTuple = tupleOf([narrow], {
+    extra: marks("primary-region", { main: ["#narrow-main"] }),
+  });
+  const regionCandidates = run(
+    primaryRegionCheck,
+    regionTuple,
+    region,
+  ).candidates;
+  expect(regionCandidates).toHaveLength(1);
+  const regionSeverities = severitiesUnderEachKind(
+    regionTuple,
+    regionCandidates,
+  );
+  const regionRow = expectedSeverities("primary-region");
+  for (const kind of ["persuade", "operate", "read"] as const)
+    expect(regionSeverities[kind]).toEqual([regionRow[kind]]);
+  expect(regionSeverities.undeclared).toEqual([regionCandidates[0]?.severity]);
+
+  const alarmTuple = tupleOf([icon({ selector: "#plain-kind" })]);
+  const alarmCandidates = run(alarmAtRestCheck, alarmTuple).candidates;
+  expect(alarmCandidates).toHaveLength(1);
+  const alarmSeverities = severitiesUnderEachKind(alarmTuple, alarmCandidates);
+  const alarmRow = expectedSeverities("alarm-at-rest");
+  for (const kind of ["persuade", "operate", "read"] as const)
+    expect(alarmSeverities[kind]).toEqual([alarmRow[kind]]);
+  expect(alarmSeverities.undeclared).toEqual([alarmCandidates[0]?.severity]);
+  expect(alarmSeverities.operate).toEqual(["major"]);
 });

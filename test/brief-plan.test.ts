@@ -4,6 +4,7 @@ import {
   BRIEF_PLAN_CHECKS,
   BRIEF_PLAN_RULES,
   buildBriefPlan,
+  FACTS_CLOSING,
   renderBriefPlan,
 } from "../src/brief/plan.js";
 import {
@@ -268,4 +269,94 @@ test("preparation inventories real data and builds all states before options", (
   expect(text.indexOf("## Inventory before options")).toBeLessThan(
     text.indexOf('"options":'),
   );
+});
+
+test("a request that implies content lists the facts it needs", () => {
+  const plan = buildBriefPlan({
+    request: "Add a testimonials section to the homepage",
+    questions: ["How many quotes should show at once?"],
+    triage,
+    references: [],
+  });
+  expect(plan.factsNeeded).toEqual([
+    "Real names, roles and companies of the people shown, and each quote's exact words, with permission to use them.",
+    "Real numbers and claims (customers, usage, ratings, awards), each with its source.",
+    FACTS_CLOSING,
+  ]);
+  const text = renderBriefPlan(plan);
+  expect(text).toContain("## Facts this needs");
+  expect(text.indexOf("## Facts this needs")).toBeGreaterThan(
+    text.indexOf("## Inventory before options"),
+  );
+  expect(text).toContain(`- ${FACTS_CLOSING}`);
+});
+
+test("a request with no content implications lists no facts", () => {
+  const plan = buildBriefPlan({
+    request: "Make the sidebar collapse button larger",
+    questions: ["Should the button grow on touch only?"],
+    triage,
+    references: [],
+  });
+  expect(plan.factsNeeded).toBeUndefined();
+  expect(renderBriefPlan(plan)).not.toContain("Facts this needs");
+});
+
+test("a no-design-decision plan still lists the facts a request needs", () => {
+  const plan = buildBriefPlan({
+    request: "Fill in the contact page footer",
+    questions: [],
+    triage: {
+      id: "triage-bbbbbbbbbb",
+      verdict: "no design decision",
+      reason: "content fill",
+    },
+    references: [],
+  });
+  expect(plan.factsNeeded).toContain(
+    "Real contact details: address, phone, email, hours.",
+  );
+  expect(renderBriefPlan(plan)).toBe(
+    [
+      "No design decision: write the ticket as usual.",
+      "## Facts this needs",
+      plan.factsNeeded?.map((fact) => `- ${fact}`).join("\n"),
+    ].join("\n\n"),
+  );
+});
+
+test.each([
+  "Tighten spacing on the review step of checkout",
+  "Make the profile menu button larger",
+  "Fix focus ring on the email input",
+  "Sort the customers table by name",
+  "Fix footer link spacing",
+  "Fix the rating input hover state",
+  "Add a counter badge to the tab",
+  "Escape quotes in the search box",
+  "Fix stats card padding",
+  "Add a subscriptions toggle",
+  "Make the logo in the header smaller",
+  "Align the price input with its label",
+])("control-only request %o lists no facts", (request) => {
+  expect(
+    buildBriefPlan({ request, questions: [], triage, references: [] })
+      .factsNeeded,
+  ).toBeUndefined();
+});
+
+test.each([
+  ["Add customer reviews under the product", "people"],
+  ["Build the contact page", "contact"],
+  ["Add a logo wall of our customers", "customers"],
+  ["Design the pricing page", "pricing"],
+  ["Add a stats strip under the hero", "numbers"],
+  ["Show customer ratings on the product card", "numbers"],
+  ["Add partner logos to the footer", "logos"],
+  ["Add a pull quote from a customer", "people"],
+])("content request %o lists facts", (request) => {
+  expect(
+    buildBriefPlan({ request, questions: [], triage, references: [] })
+      .factsNeeded,
+  ).toContain(FACTS_CLOSING);
 });

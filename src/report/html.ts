@@ -121,9 +121,11 @@ export function comparison(options: ImageComparison, index: number): string {
   </section>`;
 }
 
+export const REPORT_COLORS = `:root { color-scheme: light dark; --bg: #f7f7f4; --panel: #fff; --text: #1f2521; --muted: #5e6862; --line: #d8ddd9; --accent: #176b4d; --accent-soft: #dff3ea; --danger: #9d2c2c; --warning: #8a5a05; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111513; --panel: #1a201d; --text: #edf2ef; --muted: #abb6b0; --line: #39433e; --accent: #75d5ad; --accent-soft: #193b2e; --danger: #ff9a9a; --warning: #f0c36c; } }`;
+
 const STYLES = `
-:root { color-scheme: light dark; --bg: #f7f7f4; --panel: #fff; --text: #1f2521; --muted: #5e6862; --line: #d8ddd9; --accent: #176b4d; --accent-soft: #dff3ea; --danger: #9d2c2c; --warning: #8a5a05; }
-@media (prefers-color-scheme: dark) { :root { --bg: #111513; --panel: #1a201d; --text: #edf2ef; --muted: #abb6b0; --line: #39433e; --accent: #75d5ad; --accent-soft: #193b2e; --danger: #ff9a9a; --warning: #f0c36c; } }
+${REPORT_COLORS}
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 main { width: min(1180px, calc(100% - 32px)); margin: 32px auto 72px; }

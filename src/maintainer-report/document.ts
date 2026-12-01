@@ -5,6 +5,7 @@ import { readDecisionLog } from "../decisions/log.js";
 import { INTERFACE_VERSION } from "../interface/version.js";
 import { readLearnedLog } from "../learn/misses.js";
 import { coveringCheck } from "../learn/silence.js";
+import { ratingTotals, readRatings } from "../rate/store.js";
 import {
   MAINTAINER_REPORT_MAX_BYTES,
   MAINTAINER_REPORT_VERSION,
@@ -103,6 +104,20 @@ async function decisionCounts(
     .sort(([left], [right]) => left.localeCompare(right))
     .slice(0, 200)
     .map(([rule, entry]) => ({ rule, ...entry }));
+}
+
+/** Person ratings as real, wrong and unsure totals per rule; no finding text. */
+async function ratingCounts(
+  projectDirectory: string,
+): Promise<MaintainerReport["ratings"]> {
+  const { ratings } = await readRatings(projectDirectory).catch(() => ({
+    ratings: [],
+  }));
+  if (ratings.length === 0) return undefined;
+  return ratingTotals(ratings, (rating) => reportRuleId(rating.rule)).slice(
+    0,
+    200,
+  );
 }
 
 async function conditionCounts(
@@ -211,9 +226,9 @@ async function scorecardWeeks(
 
 /**
  * Packs queued entries and the project's snapshots into documents of at most
- * 32 KiB. The first document carries the snapshots (decisions, conditions,
- * new misses, and the scorecard when a week has passed); each crash is its
- * own document; runs follow oldest first. Every document goes through the
+ * 32 KiB. The first document carries the snapshots (decisions, ratings,
+ * conditions, new misses, and the scorecard when a week has passed); each
+ * crash is its own document; runs follow oldest first. Every document goes through the
  * schema, so nothing outside it can be sent.
  */
 export async function buildReportDocuments(options: {
@@ -267,6 +282,8 @@ export async function buildReportDocuments(options: {
   const state: Partial<QueueState> = {};
   const decisions = await decisionCounts(projectDirectory);
   if (decisions !== undefined) snapshot.decisions = decisions;
+  const ratings = await ratingCounts(projectDirectory);
+  if (ratings !== undefined) snapshot.ratings = ratings;
   const conditions = await conditionCounts(projectDirectory);
   if (conditions !== undefined) snapshot.conditions = conditions;
   const misses = await newMisses(projectDirectory, options.state.missesThrough);
@@ -300,6 +317,8 @@ export async function buildReportDocuments(options: {
       snapshot.decisions.length > 1
     )
       snapshot.decisions = snapshot.decisions.slice(0, -1);
+    else if (snapshot.ratings !== undefined && snapshot.ratings.length > 1)
+      snapshot.ratings = snapshot.ratings.slice(0, -1);
     else break;
   }
   const documents: ReportDocument[] = [];

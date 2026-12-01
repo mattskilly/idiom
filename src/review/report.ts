@@ -27,6 +27,8 @@ import {
   acceptanceText,
   basisDescription,
 } from "../findings/presentation.js";
+import { interactionContractMarkdown } from "../interaction-contract/report.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
 import {
   type HumanFoundSummary,
   humanFoundLine,
@@ -38,6 +40,13 @@ import {
 import type { DesignDriftEvidence, Finding } from "../schemas/finding.js";
 import type { RuleOverride } from "../schemas/rules.js";
 import type { UnruledDecision } from "../schemas/ruling.js";
+import { stressLabel } from "../stress/select.js";
+import {
+  type KindSeverity,
+  kindSeverityText,
+  type StateSurfaceKind,
+  surfaceKindLabel,
+} from "../surface-kind.js";
 import type { AdvisoryReview } from "./advisory.js";
 import type { SuppressedFinding } from "./findings.js";
 import { describeSpread, type FindingGroup, isRepeated } from "./groups.js";
@@ -47,6 +56,15 @@ import { buildIssueRankingContext } from "./ranking.js";
 /** Heading suffix for a tuple captured at a synthetic intermediate width. */
 export const INTERMEDIATE_WIDTH_LABEL =
   " — intermediate width (layout checks only)";
+
+/** Heading suffix for a stress profile's tuple (`idiom check --stress`). */
+export function STRESS_LABEL(tuple: {
+  stress?: import("../stress/select.js").StressViewportTag | undefined;
+}): string {
+  return tuple.stress === undefined
+    ? ""
+    : ` — stress: ${stressLabel(tuple.stress)}; existing layout, contrast and shift checks only`;
+}
 
 /** The fallback provider that completed the model layer, when one did. */
 export type OutcomeFallback = { from: string; to: string; reason: string };
@@ -329,6 +347,7 @@ export const MATERIAL_DECISION_NOTE =
   "Actionable findings above are recorded in findings.json and can be passed to `idiom decide --finding <id>`.";
 
 export function renderReport(options: {
+  interactionContract?: InteractionContract | undefined;
   humanFound?: HumanFoundSummary | undefined;
   now?: Date | undefined;
   flow: string;
@@ -368,6 +387,10 @@ export function renderReport(options: {
     | undefined;
   /** `check` only: first-seen ranges of this run's new findings, by introductionKey. */
   introductions?: ReadonlyMap<string, RecordedIntroduction> | undefined;
+  /** Each reviewed state's surface kind and where it came from. */
+  surfaceKinds?: StateSurfaceKind[] | undefined;
+  /** Findings whose severity a declared surface kind moved. */
+  kindSeverities?: KindSeverity[] | undefined;
 }): string {
   const axisAware = options.tuples.some((tuple) => tuple.colorSchemeAxis);
   const truncatedReferencesLines =
@@ -399,6 +422,9 @@ export function renderReport(options: {
   const lines = [
     `# ${heading} review: ${options.flow}`,
     "",
+    ...(options.interactionContract
+      ? [interactionContractMarkdown(options.interactionContract), ""]
+      : []),
     ...(options.humanFound
       ? [humanFoundLine(options.humanFound, options.now ?? new Date()), ""]
       : []),
@@ -535,11 +561,16 @@ export function renderReport(options: {
   const states = [...new Set(options.tuples.map((tuple) => tuple.state))];
   for (const state of states) {
     lines.push(`## ${state}`, "");
+    const stateKind = options.surfaceKinds?.find(
+      (entry) => entry.state === state,
+    );
+    if (stateKind !== undefined)
+      lines.push(`Surface kind: ${surfaceKindLabel(stateKind)}`, "");
     for (const tuple of options.tuples.filter(
       (entry) => entry.state === state,
     )) {
       lines.push(
-        `### ${tuple.viewport}${axisAware ? ` / ${tuple.colorScheme}` : ""} (${tuple.width}×${tuple.height})${tuple.combination === undefined ? "" : ` [${text(tuple.combination)}]`}${tuple.intermediateWidth ? INTERMEDIATE_WIDTH_LABEL : ""}`,
+        `### ${tuple.viewport}${axisAware ? ` / ${tuple.colorScheme}` : ""} (${tuple.width}×${tuple.height})${tuple.combination === undefined ? "" : ` [${text(tuple.combination)}]`}${tuple.intermediateWidth ? INTERMEDIATE_WIDTH_LABEL : ""}${STRESS_LABEL(tuple)}`,
         "",
       );
       const designs = tupleDesigns(tuple);
@@ -605,6 +636,9 @@ export function renderReport(options: {
         const severityOverride = options.severityOverrides?.find(
           (item) => item.fingerprint === finding.fingerprint,
         );
+        const kindSeverity = options.kindSeverities?.find(
+          (item) => item.fingerprint === finding.fingerprint,
+        );
         lines.push(
           `#### ${finding.id}: ${finding.category} (${finding.severity})`,
           "",
@@ -627,6 +661,9 @@ export function renderReport(options: {
             : []),
           `Layer: ${finding.layer}${finding.basisDetails?.kind === "judged" && finding.basisDetails.confidence !== undefined ? ` · Confidence: ${finding.basisDetails.confidence}` : ""}`,
           "",
+          ...(kindSeverity === undefined
+            ? []
+            : [kindSeverityText(kindSeverity), ""]),
           ...(severityOverride === undefined
             ? []
             : [
@@ -776,12 +813,15 @@ export function renderReport(options: {
       const severityOverride = options.severityOverrides?.find(
         (item) => item.fingerprint === finding.fingerprint,
       );
+      const kindSeverity = options.kindSeverities?.find(
+        (item) => item.fingerprint === finding.fingerprint,
+      );
       const decisionLabel =
         options.deferredDecisionTargets?.has(finding.id) === true
           ? `Decision target: \`idiom decide --finding ${finding.id}\``
           : "Report-only: not an `idiom decide --finding` target";
       lines.push(
-        `- ${finding.id} (${finding.severity})${finding.acknowledgement === undefined ? "" : ` — ${acknowledgementMarkdown(finding.acknowledgement)}`} — ${decisionLabel} — Layer: ${finding.layer}${finding.basisDetails?.kind === "judged" && finding.basisDetails.confidence !== undefined ? ` · Confidence: ${finding.basisDetails.confidence}` : ""} — ${text(finding.flow)} / ${text(finding.state)} / ${text(finding.viewport)}${finding.colorScheme === undefined ? "" : ` / ${finding.colorScheme}`}${finding.combination === undefined ? "" : ` [${text(finding.combination)}]`} — ${text(basisDescription(finding))} — ${text(finding.explanation)}${severityOverride === undefined ? "" : ` — Severity override: ${severityOverride.original} -> ${severityOverride.effective} by rule ${text(severityOverride.override.id)} (${text(severityOverride.override.reason)})`}`,
+        `- ${finding.id} (${finding.severity})${finding.acknowledgement === undefined ? "" : ` — ${acknowledgementMarkdown(finding.acknowledgement)}`} — ${decisionLabel} — Layer: ${finding.layer}${finding.basisDetails?.kind === "judged" && finding.basisDetails.confidence !== undefined ? ` · Confidence: ${finding.basisDetails.confidence}` : ""} — ${text(finding.flow)} / ${text(finding.state)} / ${text(finding.viewport)}${finding.colorScheme === undefined ? "" : ` / ${finding.colorScheme}`}${finding.combination === undefined ? "" : ` [${text(finding.combination)}]`} — ${text(basisDescription(finding))} — ${text(finding.explanation)}${kindSeverity === undefined ? "" : ` — ${kindSeverityText(kindSeverity)}`}${severityOverride === undefined ? "" : ` — Severity override: ${severityOverride.original} -> ${severityOverride.effective} by rule ${text(severityOverride.override.id)} (${text(severityOverride.override.reason)})`}`,
       );
       if (finding.evidence.designDrift)
         lines.push(

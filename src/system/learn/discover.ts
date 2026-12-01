@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readDesignMd } from "./design-md.js";
 import type { Source } from "./types.js";
 
 export const excludedDirectories = new Set([
@@ -27,7 +28,12 @@ export async function discoverSources(root: string): Promise<Source[]> {
         if (!excludedDirectories.has(entry.name))
           await visit(join(directory, entry.name), path);
       } else if (entry.isFile()) {
-        if (/^tailwind\.config\.(?:[cm]?[jt]s)$/.test(entry.name))
+        // Only a root DESIGN.md that states tokens; a template states none.
+        if (path === "DESIGN.md") {
+          const text = await readFile(join(root, path), "utf8");
+          if (readDesignMd(text, path).tokens.length > 0)
+            sources.push({ path, kind: "design-md" });
+        } else if (/^tailwind\.config\.(?:[cm]?[jt]s)$/.test(entry.name))
           sources.push({ path, kind: "tailwind" });
         else if (entry.name.endsWith(".css")) {
           const text = await readFile(join(root, path), "utf8");

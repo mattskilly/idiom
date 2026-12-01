@@ -211,6 +211,7 @@ export async function compareRunToBaseline(options: {
   });
   return {
     ...comparison,
+    receiptBaseline: selected.record,
     baseline: {
       commit: selected.record.commit,
       recordedAt: selected.record.recordedAt,

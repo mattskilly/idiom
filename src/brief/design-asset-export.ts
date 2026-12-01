@@ -180,7 +180,7 @@ export function renderDesignAssetReadme(
   blocks.push(
     "## How this is verified",
     machineChecked
-      ? `Inside an autobuild build, \`idiom check --gate\` and \`idiom verify\` read \`.ab/assets/design/<name>/criteria.json\` and report each broken assertion as a \`brief-mismatch\` finding naming this brief (${brief.slug}). These mismatches always block, even when a recorded baseline already holds them.`
+      ? `Inside an autobuild build, \`idiom check --gate\` and \`idiom verify\` read \`<name>/criteria.json\` under the build's design assets (\`$AB_CONTEXT_DIR/assets/design/\`, or \`.ab/assets/design/\` before Autobuild 1.1) and report each broken assertion as a \`brief-mismatch\` finding naming this brief (${brief.slug}). These mismatches always block, even when a recorded baseline already holds them.`
       : "Idiom has no assertions to verify for this brief. Judge the criteria above against the built UI.",
   );
   return `${blocks.join("\n\n")}\n`;

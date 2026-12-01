@@ -25,6 +25,7 @@ All unlisted rules within a known category use its category default.
 | `heading-structure` | All rules | 4 | General consistency, semantics or contextual quality. |
 | `token-drift` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
 | `console-error` | All rules | 4 | General consistency, semantics or contextual quality. |
+| `automation-sniffing` | All rules | 4 | General consistency, semantics or contextual quality. |
 | `missing-state` | All rules (including `idiom:tuple-failure:*`, `idiom:expectation-*`, `idiom:missing-color-scheme`) | 9 | Broken behaviour or obstructed content. |
 | `spacing-rhythm` | All rules | 1 | Broad hygiene pattern with low visual salience. |
 | `unexplained-control` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
@@ -108,6 +109,7 @@ All unlisted rules within a known category use its category default.
 | `control-gap` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
 | `negative-spacing` | All rules | 4 | Hierarchy, density, type, copy and brand alignment. |
 | `toolbar-layout` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
+| `invented-content` | All rules | 4 | Hierarchy, density, type, copy and brand alignment. |
 | `hierarchy` | All rules | 4 | General consistency, semantics or contextual quality. |
 | `density` | All rules | 4 | General consistency, semantics or contextual quality. |
 | `brand-alignment` | All rules | 4 | General consistency, semantics or contextual quality. |

@@ -1,5 +1,6 @@
 import type { ProbeRegion } from "../capture/probe.js";
 import { withRefWorktree } from "../capture/ref-worktree.js";
+import { captureTupleKey, selectCaptureTuples } from "../capture/resolve.js";
 import type { CaptureScope } from "../capture/scope.js";
 import {
   defaultDesignContext,
@@ -10,6 +11,7 @@ import { IdiomError } from "../errors.js";
 import { classifyByPath, designContextPaths } from "../gate/classify.js";
 import { type ReviewDependencies, runReview } from "../review/run.js";
 import type { ColorScheme } from "../schemas/project.js";
+import { stressSelectionFor } from "../stress/select.js";
 import type { ValidationResult } from "../validation.js";
 import {
   baseCachePath,
@@ -66,6 +68,8 @@ export type BaseComparison = {
   /** The stored baseline the comparison leaned on, when not captured at base. */
   baselineCommit?: string | undefined;
   behindBase?: number | undefined;
+  /** Coordinates the base declares, when a base capture read its config. */
+  declared?: string[] | undefined;
   notes: string[];
 };
 
@@ -102,6 +106,7 @@ export async function resolveBaseComparison(options: {
   flow: string;
   base: string;
   tuples: PlannedTuple[];
+  requireInteractionContract?: boolean | undefined;
   nonUi: string[];
   git?: GitRead | undefined;
   ancestry?: GitAncestry | undefined;
@@ -260,7 +265,12 @@ export async function resolveBaseComparison(options: {
     const found = reachable.find(
       (candidate) =>
         candidate.equivalent &&
-        candidate.record.tuples.some((stored) => covers(stored, tuple)),
+        candidate.record.tuples.some(
+          (stored) =>
+            covers(stored, tuple) &&
+            (!options.requireInteractionContract ||
+              stored.interactionContract?.status === "ran"),
+        ),
     );
     if (found === undefined) {
       missing.push(tuple);
@@ -313,7 +323,27 @@ export function composeBaseRecord(
   for (const layer of layers)
     for (const tuple of layer.tuples) {
       const key = tupleCoordinateKey(tuple);
-      if (!tuples.has(key)) tuples.set(key, tuple);
+      const existing = tuples.get(key);
+      if (!existing) tuples.set(key, tuple);
+      else if (
+        existing.interactionContract === undefined &&
+        tuple.interactionContract?.status === "ran"
+      )
+        tuples.set(key, {
+          ...existing,
+          // The borrowed inventory brings the subject links it was read with.
+          findings: existing.findings.map((finding) => {
+            const within = tuple.findings.find(
+              (donor) =>
+                donor.within &&
+                [donor.fingerprint, ...donor.aliases].some((id) =>
+                  [finding.fingerprint, ...finding.aliases].includes(id),
+                ),
+            )?.within;
+            return within && !finding.within ? { ...finding, within } : finding;
+          }),
+          interactionContract: tuple.interactionContract,
+        });
     }
   const { commit: _commit, tree: firstTree, ...rest } = first;
   const tree = baseTree ?? (first.commit === base ? firstTree : undefined);
@@ -367,6 +397,7 @@ export function comparisonWithCapture(
     record?: BaselineRecord | undefined;
     failedTupleKeys: string[];
     budgetShareReached?: boolean | undefined;
+    declared?: string[] | undefined;
   },
   configHash: string,
 ): BaseComparison {
@@ -375,7 +406,18 @@ export function comparisonWithCapture(
     ...resolution.covering.map((candidate) => candidate.record),
     // Tuples the base capture could not produce fall back to the nearest
     // stored record; absent there too, their findings count as new.
-    ...(resolution.fallback === undefined ? [] : [resolution.fallback.record]),
+    ...(resolution.fallback === undefined
+      ? []
+      : [
+          {
+            ...resolution.fallback.record,
+            // Fallback findings still compare, but their controls are not evidence
+            // of the selected base when a tuple could not be captured there.
+            tuples: resolution.fallback.record.tuples.map(
+              ({ interactionContract: _contract, ...tuple }) => tuple,
+            ),
+          },
+        ]),
   ];
   const fellBack =
     resolution.fallback === undefined
@@ -398,6 +440,7 @@ export function comparisonWithCapture(
           tuples: [],
         },
     path: resolution.cachePath,
+    ...(captured.declared === undefined ? {} : { declared: captured.declared }),
     notes: [
       ...resolution.notes,
       ...(captured.failedTupleKeys.length
@@ -440,6 +483,8 @@ export type BaseCaptureOptions = {
 export type BaseCaptureResult = {
   /** Undefined when the base declares none of the scope (all new). */
   record?: BaselineRecord | undefined;
+  /** Every coordinate the base's flow declares (captureTupleKey form). */
+  declared?: string[] | undefined;
   failedTupleKeys: string[];
   /** The run budget's share ran out before some base tuples started. */
   budgetShareReached?: boolean | undefined;
@@ -516,8 +561,18 @@ async function captureFlowAtBase(
   const schemes = split(entry.scope.schemes)?.filter((scheme) =>
     validated.project.colorSchemes.includes(scheme as ColorScheme),
   );
+  const declared = selectCaptureTuples({
+    project: validated.project,
+    flow,
+  }).map((tuple) =>
+    captureTupleKey({
+      state: tuple.state.id,
+      viewport: tuple.viewport.name,
+      colorScheme: tuple.colorScheme,
+    }),
+  );
   if (states?.length === 0 || viewports?.length === 0 || schemes?.length === 0)
-    return undefined;
+    return { failedTupleKeys: [], declared };
   const result = await runReview({
     flow: entry.flow,
     project: options.project,
@@ -531,6 +586,8 @@ async function captureFlowAtBase(
     prod: options.prod,
     deterministicOnly: true,
     isolatedRegistry: true,
+    // The base commit's own `checks.stress`: gated profiles are baselined.
+    ...stressReviewOption(validated.project),
     ...(options.probeBudgetMs === undefined
       ? {}
       : { probeBudgetMs: options.probeBudgetMs }),
@@ -556,8 +613,8 @@ async function captureFlowAtBase(
     runDirectory: result.runDirectory,
   });
   return (result.scope?.budgetTuples?.length ?? 0) > 0
-    ? { ...built, budgetShareReached: true }
-    : built;
+    ? { ...built, declared, budgetShareReached: true }
+    : { ...built, declared };
 }
 
 /**
@@ -757,4 +814,12 @@ export async function settleBaseComparison(options: {
       fallbackOptions,
     );
   }
+}
+
+/** Gated stress profiles for a capture that records or compares a baseline. */
+export function stressReviewOption(
+  project: import("../schemas/project.js").Project,
+): { stressProfiles?: import("../schemas/project.js").StressProfile[] } {
+  const profiles = stressSelectionFor(project);
+  return profiles === undefined ? {} : { stressProfiles: profiles };
 }

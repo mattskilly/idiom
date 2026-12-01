@@ -1,5 +1,6 @@
-import { type Browser, chromium, type Response } from "playwright";
+import type { Browser, Response } from "playwright";
 import { deterministicContextOptions } from "../capture/browser.js";
+import { launchDefaultChromium } from "../capture/launch.js";
 import { classifyDocument } from "../document.js";
 import type { Project } from "../schemas/project.js";
 import type { Inspection, LiveInspector } from "./discover.js";
@@ -11,9 +12,7 @@ export async function openFlowBrowser(
   const viewport = project.viewports[0];
   if (viewport === undefined)
     throw new Error("Flow discovery requires at least one project viewport");
-  const browser = await (
-    options.launch ?? (() => chromium.launch({ headless: true }))
-  )();
+  const browser = await (options.launch ?? (() => launchDefaultChromium()))();
   const timeout = options.timeoutMs ?? 5_000;
   const origin = new URL(project.server.readyUrl).origin;
   const controllers = new Set<AbortController>();

@@ -16,6 +16,10 @@ import { contextCommand } from "../src/commands/context.js";
 import { initProject } from "../src/commands/init.js";
 import {
   BRIEF_BYTE_CEILING,
+  BRIEF_MIN_CEILING,
+  CRAFT_NOT_CONFIGURED,
+  configuredCheckKeys,
+  craftCheckEntries,
   REVIEW_EVIDENCE_UNAVAILABLE,
   TOKENS_NOT_CONFIGURED,
   TRACKER_STATE_UNAVAILABLE,
@@ -23,6 +27,7 @@ import {
 import { appendRuling } from "../src/rulings/law.js";
 import type { Decision } from "../src/schemas/decision.js";
 import { type Finding, findingSchema } from "../src/schemas/finding.js";
+import { checksConfigSchema } from "../src/schemas/project.js";
 import { ticketId } from "../src/tickets/render.js";
 import type { GitTopology } from "../src/verify/baseline.js";
 
@@ -1126,29 +1131,34 @@ test("oversized sources stay under the byte ceiling with prohibitions intact", a
   expect(brief.includes("�")).toBe(false);
 });
 
+/** Craft entries for a raw `checks` object, configured keys taken from it. */
+function craft(raw: Record<string, unknown>): string[][] {
+  return craftCheckEntries(
+    checksConfigSchema.parse(raw),
+    [],
+    new Set(configuredCheckKeys({ checks: raw })),
+  );
+}
+
 test("the brief tells builders what idiom check will reject, with the project's own values", async () => {
-  const { craftCheckEntries } = await import("../src/context/brief.js");
-  const { checksConfigSchema } = await import("../src/schemas/project.js");
-  const entries = craftCheckEntries(
-    checksConfigSchema.parse({
-      minGap: 6,
-      components: [
-        {
-          name: "override dot",
-          selector: ".bp-override-dot",
-          width: 8,
-          height: 8,
-        },
-      ],
-      copy: {
-        locale: "en-US",
-        glossary: [
-          { term: "Patterns-built", preferred: "Built from patterns" },
-        ],
+  const entries = craft({
+    minGap: 6,
+    components: [
+      {
+        name: "override dot",
+        selector: ".bp-override-dot",
+        width: 8,
+        height: 8,
       },
-    }),
-  ).map((entry) => entry.join("\n"));
-  expect(entries.join("\n")).toContain("at least 6px between them");
+    ],
+    copy: {
+      locale: "en-US",
+      glossary: [{ term: "Patterns-built", preferred: "Built from patterns" }],
+    },
+  }).map((entry) => entry.join("\n"));
+  expect(entries).toContain(
+    "- Neighbouring controls keep at least 6px between them, a focused field's ring included (adjacent-gap).",
+  );
   expect(entries).toContain(
     '- "override dot" (.bp-override-dot) renders at 8×8px (±the smaller of 15% and 1px per dimension).',
   );
@@ -1156,45 +1166,222 @@ test("the brief tells builders what idiom check will reject, with the project's 
     '- Say "Built from patterns", not "Patterns-built".',
   );
   expect(entries).toContain("- Spell in en-US.");
-  expect(entries.at(-1)).toContain("run `idiom check <flow>`");
+});
+
+test("Craft checks carry only configured values; generic craft lives in the floor", async () => {
+  // A project that configures no checks gets no craft lines at all.
+  expect(craft({})).toEqual([]);
+  const directory = await project();
+  const brief = await contextCommand({
+    project: directory,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(section(brief, "Craft checks").trim()).toBe(CRAFT_NOT_CONFIGURED);
+  // Key presence, not value difference: a learned law equal to the default
+  // still states itself.
+  expect(craft({ controlGap: { min: 4 } }).flat()).toContain(
+    "- Parts inside one control (text runs, icons, nested buttons) keep at least 4px between them (control-gap).",
+  );
+  // The invented-content law moved to the floor.
+  expect(brief).toContain("mark unknowns data-assumed. (`invented-content`)");
+});
+
+test("a learned law equal to the default still states itself in Craft checks", async () => {
+  const { compileLaw, lawConfigEdit } = await import("../src/learn/law.js");
+  const directory = await project();
+  const projectValue = JSON.parse(
+    await readFile(join(directory, ".idiom", "project.json"), "utf8"),
+  );
+  const laws = [
+    "keep at least 4px between parts of a control",
+    "never use negative word-spacing",
+    "labels are centred within 1.5px",
+  ];
+  const records = laws.map((observation, index) => {
+    const compiled = compileLaw(observation);
+    if (compiled === undefined || !("law" in compiled))
+      throw new Error(`"${observation}" did not compile`);
+    const result = lawConfigEdit(projectValue, compiled.law, observation);
+    // learn leaves project.json unchanged and records the law only here.
+    expect(result.edit).toBeUndefined();
+    return JSON.stringify({
+      version: 1,
+      id: `learned-${index + 1}`,
+      recordedAt: "2026-08-20T12:00:00.000Z",
+      flow: "booking",
+      state: "ready",
+      observation,
+      kind: "law",
+      target: { file: ".idiom/project.json", check: result.check },
+      entry: result.entry,
+    });
+  });
+  await writeFile(
+    join(directory, ".idiom", "learned.jsonl"),
+    `${records.join("\n")}\n`,
+  );
+  const craftValues = section(
+    await contextCommand({
+      project: directory,
+      dependencies: { gitTopology: topology(undefined) },
+    }),
+    "Craft checks",
+  );
+  expect(craftValues).toContain("keep at least 4px between them (control-gap)");
+  expect(craftValues).toContain(
+    "- No negative letter- or word-spacing on interface text",
+  );
+  expect(craftValues).toContain(
+    "sit within 1.5px of their box's vertical centre (text-centering)",
+  );
+});
+
+test("the brief with its floor stays at least 3 KB under the generic-craft brief", async () => {
+  // Measured on 43dc603a (before generic craft lines folded into the floor):
+  // a fresh `idiom init` project's whole brief was 9,668 bytes.
+  const BEFORE_FULL_BRIEF_BYTES = 9_668;
+  const directory = await temporary("idiom-context-fresh-");
+  await initProject({ project: directory, yes: true });
+  const brief = await contextCommand({
+    project: directory,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(Buffer.byteLength(brief, "utf8")).toBeLessThanOrEqual(
+    BEFORE_FULL_BRIEF_BYTES - 3 * 1024,
+  );
 });
 
 test("configured mirrored pairs appear in the craft brief (#24)", async () => {
-  const { craftCheckEntries } = await import("../src/context/brief.js");
-  const { checksConfigSchema } = await import("../src/schemas/project.js");
-  const entries = craftCheckEntries(
-    checksConfigSchema.parse({
-      mirrored: [
-        {
-          name: "panel collapse",
-          a: "#drawer-collapse",
-          b: "#inspector-collapse",
-        },
-      ],
-    }),
-  ).flat();
+  const entries = craft({
+    mirrored: [
+      {
+        name: "panel collapse",
+        a: "#drawer-collapse",
+        b: "#inspector-collapse",
+      },
+    ],
+  }).flat();
   expect(entries).toContain(
     '- "panel collapse": #drawer-collapse and #inspector-collapse mirror each other — same size, same kind of element (icon or text), same type, each the same distance from the canvas-facing edge of its own panel.',
   );
   expect(
-    craftCheckEntries(checksConfigSchema.parse({}))
+    craft({})
       .flat()
       .some((line) => line.includes("mirror each other")),
   ).toBe(false);
 });
 
-test("the craft brief states scheme parity and the configured frame (#9, #32)", async () => {
-  const { craftCheckEntries } = await import("../src/context/brief.js");
-  const { checksConfigSchema } = await import("../src/schemas/project.js");
-  const defaults = craftCheckEntries(checksConfigSchema.parse({})).flat();
-  expect(defaults.join("\n")).toContain("4.5:1 contrast in every scheme");
-  expect(defaults.some((line) => line.includes("page frame"))).toBe(false);
-  expect(
-    craftCheckEntries(
-      checksConfigSchema.parse({
-        frame: { selector: "#page-frame", minLuminanceDelta: 0.08 },
+test("at the hook's ceiling the project's own decisions and values arrive whole", async () => {
+  const directory = await project();
+  await writeFile(
+    join(directory, "DESIGN.md"),
+    appendRuling(
+      appendRuling("# Law\n\nWe do not underline.\n", {
+        id: "ruling-1",
+        fingerprint: "chip-print",
+        choiceKey: "chip-selection",
+        outcome: "rule",
+        wording: "Selected chips use a filled treatment.",
+        recordedAt: "2026-08-20T12:00:00.000Z",
       }),
-    ).flat(),
+      {
+        id: "ruling-2",
+        fingerprint: "date-print",
+        choiceKey: "date-input-strategy",
+        outcome: "no-rule",
+        recordedAt: "2026-08-20T12:01:00.000Z",
+      },
+    ),
+  );
+  await writeFile(
+    join(directory, "theme.css"),
+    ":root {\n  --color-fg: #111111;\n  --color-accent: #0050d8;\n  --space-2: 8px;\n}\n",
+  );
+  await setDesign(directory, { tokensFile: "theme.css" });
+  const rules = ["contrast", "target-size", "line-length", "motion"].map(
+    (category) => ({
+      id: `keep-${category}`,
+      match: { category },
+      action: "suppress",
+      reason: `The ${category} treatment is a recorded brand decision`,
+    }),
+  );
+  await writeFile(
+    join(directory, ".idiom", "rules.json"),
+    JSON.stringify({ version: 1, overrides: rules }),
+  );
+  const configPath = join(directory, ".idiom", "project.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.checks = {
+    ...config.checks,
+    components: [{ name: "Chip", selector: ".chip", height: 24 }],
+    copy: { glossary: [{ term: "Signup", preferred: "Sign up" }] },
+    controlGap: {
+      scopes: [{ name: "Toolbar parts", selector: '[role="toolbar"]', min: 6 }],
+    },
+  };
+  await writeFile(configPath, JSON.stringify(config));
+  await reportRun(directory, "2026-08-14T12-00-00-000Z", [
+    finding({
+      id: "IDM-run-0001",
+      fingerprint: "underline-print",
+      explanation: "The link is underlined.",
+    }),
+    finding({
+      id: "IDM-run-0002",
+      fingerprint: "small-print",
+      explanation: "The save action is too small.",
+    }),
+  ]);
+  await writeDecisions(directory, [
+    decision({
+      findingId: "IDM-run-0001",
+      fingerprint: "underline-print",
+      decision: "reject",
+      scope: "rule",
+      reason: "Underlines are never used here",
+    }),
+    decision({
+      findingId: "IDM-run-0002",
+      fingerprint: "small-print",
+      decision: "accept",
+    }),
+  ]);
+
+  // About what the hook asks for after its reminder and JSON headroom.
+  const ceiling = 7_400;
+  const brief = await contextCommand({
+    project: directory,
+    maxBytes: ceiling,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  const bytes = Buffer.byteLength(brief, "utf8");
+  // Before generic craft moved to the floor, this content was cut here.
+  expect(bytes + 3 * 1024).toBeGreaterThan(ceiling);
+  expect(brief).not.toContain("omitted to stay within");
+  expect(brief).toContain("Selected chips use a filled treatment.");
+  expect(brief).toContain("- ruling-2 — No rule needed");
+  expect(section(brief, "Standing prohibitions")).toContain(
+    "The link is underlined.",
+  );
+  for (const token of ["--color-fg", "--color-accent", "--space-2"])
+    expect(section(brief, "Design tokens")).toContain(token);
+  for (const rule of rules)
+    expect(section(brief, "Project rules")).toContain(rule.reason);
+  expect(section(brief, "Accepted work not yet built")).toContain(
+    "The save action is too small.",
+  );
+  const craftValues = section(brief, "Craft checks");
+  expect(craftValues).toContain('"Chip" (.chip) renders at 24px high');
+  expect(craftValues).toContain('Say "Sign up", not "Signup".');
+  expect(craftValues).toContain("Toolbar parts: inside");
+});
+
+test("the craft brief states the configured frame (#32)", async () => {
+  expect(
+    craft({
+      frame: { selector: "#page-frame", minLuminanceDelta: 0.08 },
+    }).flat(),
   ).toContain(
     "- The page frame (#page-frame) stands apart from what surrounds it: a fill at least 0.08 luminance away, a visible border, or a shadow.",
   );
@@ -1213,15 +1400,11 @@ test.each([
 ])(
   "the brief explains explicit component tolerance $tolerance",
   async ({ tolerance, policy, ratio, px }) => {
-    const { craftCheckEntries } = await import("../src/context/brief.js");
-    const { checksConfigSchema } = await import("../src/schemas/project.js");
-    const entries = craftCheckEntries(
-      checksConfigSchema.parse({
-        components: [
-          { name: "dot", selector: ".dot", width: 8, height: 8, tolerance },
-        ],
-      }),
-    ).flat();
+    const entries = craft({
+      components: [
+        { name: "dot", selector: ".dot", width: 8, height: 8, tolerance },
+      ],
+    }).flat();
     expect(entries).toContain(
       `- "dot" (.dot) renders at 8×8px (±the ${policy} of ${ratio}% and ${px}px per dimension).`,
     );
@@ -1261,20 +1444,16 @@ test("component sizes stated in DESIGN.md appear in the craft checks, and explic
 });
 
 test("context renders explicit one-axis sizes and authored spacing intent", async () => {
-  const { craftCheckEntries } = await import("../src/context/brief.js");
-  const { checksConfigSchema } = await import("../src/schemas/project.js");
-  const output = craftCheckEntries(
-    checksConfigSchema.parse({
-      components: [
-        { selector: ".tile", height: 56, tolerance: { px: 8 } },
-        { selector: ".panel", width: 280 },
-      ],
-      spacingTargets: [
-        { between: [".a", ".b"], gap: 8 },
-        { within: ".groups", gap: 12 },
-      ],
-    }),
-  )
+  const output = craft({
+    components: [
+      { selector: ".tile", height: 56, tolerance: { px: 8 } },
+      { selector: ".panel", width: 280 },
+    ],
+    spacingTargets: [
+      { between: [".a", ".b"], gap: 8 },
+      { within: ".groups", gap: 12 },
+    ],
+  })
     .flat()
     .join("\n");
   expect(output).toContain('".tile" (.tile) renders at 56px high');
@@ -1286,121 +1465,39 @@ test("context renders explicit one-axis sizes and authored spacing intent", asyn
   expect(output).not.toContain("undefined");
 });
 
-test.each([
-  [undefined, false, false],
-  ["app", false, false],
-  ["published", false, true],
-  ["app", true, true],
-  [undefined, true, true],
-] as const)(
-  "Craft checks select guidance for kind %s with page profile %s",
-  async (kind, pageProfile, pageGuidance) => {
-    const directory = await project();
-    await writeFlow(directory, "screen", {
-      ...(flowManifest("screen") as object),
-      ...(kind === undefined ? {} : { kind }),
-      ...(kind === "published" ? { pages: ["/"] } : {}),
-    });
-    await writeFlow(directory, "unrelated", "{ broken");
-    const configPath = join(directory, ".idiom/project.json");
-    if (pageProfile) {
-      const config = JSON.parse(await readFile(configPath, "utf8"));
-      config.checks = { ...config.checks, page: {} };
-      await writeFile(configPath, JSON.stringify(config));
-    }
-    const get = async (flow?: string) =>
-      section(
-        await contextCommand({
-          project: directory,
-          flow,
-          dependencies: { gitTopology: topology(undefined) },
-        }),
-        "Craft checks",
-      );
-    const appTopics = [
-      "colour on data and status",
-      "numbers prominent through type",
-      "at most one status mark",
-      "small minority of rows",
-      "Right-align numerical columns",
-      "tabular figures",
-      "chips on one line",
-      "queues needing action",
-      "empty section's frame",
-      "empty-state",
-      "scrollbars, selection, caret and focus rings",
-      "idiom:focus-not-visible",
-      "every disclosure",
-      "one meaning",
-    ];
-    const pageTopics = [
-      "each page section a clear heading",
-      "heading-structure",
-      "shared content gutters",
-      "idiom:band-content-edge",
-      "no blank spacer bands",
-    ];
-    const assertKind = (craft: string, page: boolean) => {
-      for (const topic of page ? pageTopics : appTopics)
-        expect(craft).toContain(topic);
-      for (const topic of page ? appTopics : pageTopics)
-        expect(craft).not.toContain(topic);
-      expect(craft).toContain("Every enabled button");
-    };
-    assertKind(await get("screen"), pageGuidance);
-    assertKind(await get(), pageProfile);
-    // Oversized prose must preserve whole guidance entries and the byte ceiling.
-    await writeFile(
-      join(directory, "PRODUCT.md"),
-      "long product prose\n".repeat(1500),
-    );
-    const output = await contextCommand({
-      project: directory,
-      flow: "screen",
-      dependencies: { gitTopology: topology(undefined) },
-    });
-    expect(Buffer.byteLength(output)).toBeLessThanOrEqual(BRIEF_BYTE_CEILING);
-    assertKind(section(output, "Craft checks"), pageGuidance);
-  },
-);
-
 test("compiled laws appear in the craft brief", async () => {
-  const { craftCheckEntries } = await import("../src/context/brief.js");
-  const { checksConfigSchema } = await import("../src/schemas/project.js");
-  const entries = craftCheckEntries(
-    checksConfigSchema.parse({
-      controlGap: {
-        min: 3,
-        scopes: [
-          {
-            name: "Nothing in a toolbar sits closer than 6px.",
-            selector: '[role="toolbar"]',
-            min: 6,
-          },
-        ],
-      },
-      negativeSpacing: { scope: "all", include: ['[role="menu"]'] },
-      textCentering: {
-        scopes: [
-          {
-            name: "Labels in the toolbar are centred within 1px.",
-            selector: '[role="toolbar"]',
-            tolerance: 1,
-          },
-        ],
-      },
-      invariants: [
+  const entries = craft({
+    controlGap: {
+      min: 3,
+      scopes: [
         {
-          name: "Toolbar buttons share a height within 2px.",
-          optional: true,
-          tolerance: 2,
-          share: "height",
-          selector: ':is([role="toolbar"]) :is(button, [role="button"])',
-          within: '[role="toolbar"]',
+          name: "Nothing in a toolbar sits closer than 6px.",
+          selector: '[role="toolbar"]',
+          min: 6,
         },
       ],
-    }),
-  ).flat();
+    },
+    negativeSpacing: { scope: "all", include: ['[role="menu"]'] },
+    textCentering: {
+      scopes: [
+        {
+          name: "Labels in the toolbar are centred within 1px.",
+          selector: '[role="toolbar"]',
+          tolerance: 1,
+        },
+      ],
+    },
+    invariants: [
+      {
+        name: "Toolbar buttons share a height within 2px.",
+        optional: true,
+        tolerance: 2,
+        share: "height",
+        selector: ':is([role="toolbar"]) :is(button, [role="button"])',
+        within: '[role="toolbar"]',
+      },
+    ],
+  }).flat();
   expect(entries).toEqual(
     expect.arrayContaining([
       "- Parts inside one control (text runs, icons, nested buttons) keep at least 3px between them (control-gap).",
@@ -1411,8 +1508,8 @@ test("compiled laws appear in the craft brief", async () => {
       '- Toolbar buttons share a height within 2px: one height shared by :is([role="toolbar"]) :is(button, [role="button"]) inside each [role="toolbar"] (within 2px) (layout-invariants).',
     ]),
   );
-  // Enabled by default, both checks always state their law.
-  const defaults = craftCheckEntries(checksConfigSchema.parse({})).flat();
+  // A configured key states its law with the defaults it leaves in place.
+  const defaults = craft({ controlGap: {}, negativeSpacing: {} }).flat();
   expect(defaults).toEqual(
     expect.arrayContaining([
       "- Parts inside one control (text runs, icons, nested buttons) keep at least 4px between them (control-gap).",
@@ -1422,28 +1519,22 @@ test("compiled laws appear in the craft brief", async () => {
   );
   // The display exemption is stated with the configured values.
   expect(
-    craftCheckEntries(
-      checksConfigSchema.parse({
-        negativeSpacing: { displaySize: 28, displayTracking: -0.02 },
-      }),
-    ).flat(),
+    craft({
+      negativeSpacing: { displaySize: 28, displayTracking: -0.02 },
+    }).flat(),
   ).toContain(
     "- Display tracking is the exception: letter-spacing down to -0.02em is fine on text whose own computed font size is at least 28px. Smaller text, tighter tracking and any negative word-spacing still count (negative-spacing).",
   );
   // displayTracking 0 turns the exemption off, so the brief doesn't state it.
-  const noExemption = craftCheckEntries(
-    checksConfigSchema.parse({ negativeSpacing: { displayTracking: 0 } }),
-  ).flat();
+  const noExemption = craft({ negativeSpacing: { displayTracking: 0 } }).flat();
   expect(noExemption.some((l) => l.includes("Display tracking"))).toBe(false);
   expect(noExemption).toContain(
     "- No negative letter- or word-spacing on interface text: controls, labels, navigation, menus, toolbars and tooltips (negative-spacing).",
   );
-  const disabled = craftCheckEntries(
-    checksConfigSchema.parse({
-      controlGap: { enabled: false },
-      negativeSpacing: { enabled: false, include: ['[role="menu"]'] },
-    }),
-  ).flat();
+  const disabled = craft({
+    controlGap: { enabled: false },
+    negativeSpacing: { enabled: false, include: ['[role="menu"]'] },
+  }).flat();
   expect(disabled.some((line) => line.includes("(control-gap)"))).toBe(false);
   expect(disabled.some((line) => line.includes("(negative-spacing)"))).toBe(
     false,
@@ -1451,27 +1542,23 @@ test("compiled laws appear in the craft brief", async () => {
 });
 
 test("toolbar-layout states its law and each learned toolbar law in the craft brief", async () => {
-  const { craftCheckEntries } = await import("../src/context/brief.js");
-  const { checksConfigSchema } = await import("../src/schemas/project.js");
-  const entries = craftCheckEntries(
-    checksConfigSchema.parse({
-      toolbarLayout: {
-        scopes: [
-          {
-            name: "The toolbar is always exactly one row.",
-            selector: '[role="toolbar"]',
-            law: "one-row",
-          },
-          {
-            name: "Every toolbar control is vertically centred.",
-            selector: '[role="toolbar"]',
-            law: "centred",
-            tolerance: 1,
-          },
-        ],
-      },
-    }),
-  ).flat();
+  const entries = craft({
+    toolbarLayout: {
+      scopes: [
+        {
+          name: "The toolbar is always exactly one row.",
+          selector: '[role="toolbar"]',
+          law: "one-row",
+        },
+        {
+          name: "Every toolbar control is vertically centred.",
+          selector: '[role="toolbar"]',
+          law: "centred",
+          tolerance: 1,
+        },
+      ],
+    },
+  }).flat();
   expect(entries).toEqual(
     expect.arrayContaining([
       "- Toolbars stay on one row; their controls share a vertical centre within 1px and match each other's border, radius and height (toolbar-layout).",
@@ -1479,10 +1566,284 @@ test("toolbar-layout states its law and each learned toolbar law in the craft br
       '- Every toolbar control is vertically centred: inside [role="toolbar"], controls\' vertical centres sit within 1px of each other (toolbar-layout).',
     ]),
   );
-  const disabled = craftCheckEntries(
-    checksConfigSchema.parse({ toolbarLayout: { enabled: false } }),
-  ).flat();
+  const disabled = craft({ toolbarLayout: { enabled: false } }).flat();
   expect(disabled.some((line) => line.includes("(toolbar-layout)"))).toBe(
     false,
   );
+});
+
+test("the brief states its precedence and ends with the whole Idiom design floor", async () => {
+  const directory = await project();
+  const brief = await contextCommand({
+    project: directory,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  const { parseFloor } = await import("../src/context/floor.js");
+  const { readIdiomFloor } = await import("../src/templates.js");
+  const floor = parseFloor(await readIdiomFloor()).lines.join("\n");
+  expect(brief).toMatch(
+    /^# Design brief\n\nScope: project-wide\nPrecedence: this project's design law and recorded rulings come first, then its decisions .* then the Idiom design floor/,
+  );
+  expect(brief.indexOf("We do not underline.")).toBeLessThan(
+    brief.indexOf("## Idiom design floor"),
+  );
+  expect(brief.trimEnd().endsWith(`## Idiom design floor\n\n${floor}`)).toBe(
+    true,
+  );
+});
+
+test("a long design law still leaves the whole floor within the ceiling", async () => {
+  const directory = await project();
+  await writeFile(
+    join(directory, "DESIGN.md"),
+    `${Array.from({ length: 600 }, (_, index) => `${index}. Law line that keeps going for a while.`).join("\n")}\n`,
+  );
+  const brief = await contextCommand({
+    project: directory,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BRIEF_BYTE_CEILING);
+  expect(brief).toContain("- The console stays free of errors.");
+  expect(brief).not.toContain("Full brief:");
+
+  const lowered = await contextCommand({
+    project: directory,
+    maxBytes: 8000,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(Buffer.byteLength(lowered)).toBeLessThanOrEqual(8000);
+  expect(lowered).toContain("omitted to stay within the 8000-byte ceiling");
+  expect(lowered).toContain("- The console stays free of errors.");
+  expect(lowered.trimEnd().endsWith("Full brief: `idiom context`")).toBe(true);
+
+  // The lowest accepted ceiling holds: the header, the whole floor and every
+  // section's skeleton fit under it.
+  const lowest = await contextCommand({
+    project: directory,
+    maxBytes: BRIEF_MIN_CEILING,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(Buffer.byteLength(lowest)).toBeLessThanOrEqual(BRIEF_MIN_CEILING);
+  expect(lowest).toContain("- The console stays free of errors.");
+  expect(lowest.trimEnd().endsWith("Full brief: `idiom context`")).toBe(true);
+});
+
+test.each([5999, 12001, 7000.5])(
+  "--max-bytes %s is rejected with its range",
+  async (maxBytes) => {
+    const directory = await project();
+    await expect(
+      contextCommand({
+        project: directory,
+        maxBytes,
+        dependencies: { gitTopology: topology(undefined) },
+      }),
+    ).rejects.toThrow("--max-bytes must be an integer from 6000 to 12000");
+  },
+);
+
+test("--file picks the one flow a route file maps to; global and unmapped files stay project-wide", async () => {
+  const { changedFixture } = await import("./changed-support.js");
+  const f = await changedFixture({ "app/r0/page.tsx": "export default 1" });
+  try {
+    const run = (file: string, flow?: string) =>
+      contextCommand({
+        project: f.directory,
+        cwd: f.directory,
+        file,
+        flow,
+        dependencies: { gitTopology: topology(undefined) },
+      });
+    const mapped = await run("app/r0/page.tsx");
+    expect(mapped).toContain(
+      "Scope: flow site\nMapped from app/r0/page.tsx: states s0\n",
+    );
+    await writeFile(
+      join(f.directory, ".idiom/flows/other.json"),
+      JSON.stringify({
+        id: "other",
+        title: "Other",
+        setup: [],
+        intent: [],
+        states: [{ id: "o0", description: "O", url: "/o0", expect: {} }],
+      }),
+    );
+    expect(await run("app/r0/page.tsx")).toContain("Scope: flow site\n");
+    for (const file of ["app/layout.tsx", "lib/nowhere.ts"]) {
+      const wide = await run(file);
+      expect(wide).toContain("Scope: project-wide\n");
+      expect(wide).not.toContain("Mapped from");
+    }
+    expect(await run("app/r0/page.tsx", "other")).toContain(
+      "Scope: flow other\nPrecedence:",
+    );
+    await expect(run("../outside.tsx")).rejects.toThrow("outside the project");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// Surface kinds: each kind's floor lines appear only for states of that kind.
+
+function kindManifest(
+  id: string,
+  surfaceKind: string | undefined,
+  states: Array<{ id: string; url: string; surfaceKind?: string }>,
+): unknown {
+  return {
+    id,
+    title: id,
+    intent: [],
+    setup: [],
+    ...(surfaceKind === undefined ? {} : { surfaceKind }),
+    states: states.map((state) => ({
+      description: state.id,
+      expect: {},
+      ...state,
+    })),
+  };
+}
+
+test("a flow brief carries the floor lines of its states' kinds only", async () => {
+  const directory = await project();
+  await writeFlow(
+    directory,
+    "studio",
+    kindManifest("studio", "operate", [{ id: "editor", url: "/app" }]),
+  );
+  const brief = await contextCommand({
+    project: directory,
+    flow: "studio",
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(brief).toContain("### On operate surfaces");
+  expect(brief).toContain("Applies to: every state in this scope");
+  expect(brief).toContain("(`primary-region`)");
+  expect(brief).not.toContain("### On persuade surfaces");
+  expect(brief).not.toContain("### On read surfaces");
+  // After the base floor.
+  expect(brief.indexOf("### On operate surfaces")).toBeGreaterThan(
+    brief.indexOf("## Idiom design floor"),
+  );
+
+  await writeFlow(
+    directory,
+    "studio",
+    kindManifest("studio", "operate", [
+      { id: "editor", url: "/app" },
+      { id: "help", url: "/help", surfaceKind: "read" },
+    ]),
+  );
+  const mixed = await contextCommand({
+    project: directory,
+    flow: "studio",
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(mixed).toContain("### On operate surfaces\n\nApplies to: editor\n");
+  expect(mixed).toContain("### On read surfaces\n\nApplies to: help\n");
+  expect(mixed).not.toContain("### On persuade surfaces");
+});
+
+test("project-wide briefs label states by flow; no flows means no kind groups", async () => {
+  const directory = await project();
+  const empty = await contextCommand({
+    project: directory,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(empty).not.toContain("surfaces\n\nApplies to:");
+  await writeFlow(
+    directory,
+    "docs",
+    kindManifest("docs", "read", [{ id: "start", url: "/docs" }]),
+  );
+  await writeFlow(
+    directory,
+    "app",
+    kindManifest("app", undefined, [
+      { id: "home", url: "/" },
+      { id: "list", url: "/list" },
+    ]),
+  );
+  const wide = await contextCommand({
+    project: directory,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(wide).toContain(
+    "### On operate surfaces\n\nApplies to: app/home, app/list\n",
+  );
+  expect(wide).toContain("### On read surfaces\n\nApplies to: docs/start\n");
+  expect(wide.indexOf("### On operate surfaces")).toBeLessThan(
+    wide.indexOf("### On read surfaces"),
+  );
+  expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(BRIEF_BYTE_CEILING);
+});
+
+test("a lowered ceiling shows each kind group whole or names it omitted", async () => {
+  const directory = await project();
+  await writeFile(
+    join(directory, "DESIGN.md"),
+    `${Array.from({ length: 600 }, (_, index) => `${index}. Law line that keeps going for a while.`).join("\n")}\n`,
+  );
+  await writeFlow(
+    directory,
+    "mix",
+    kindManifest("mix", undefined, [
+      { id: "home", url: "/", surfaceKind: "persuade" },
+      { id: "app", url: "/app" },
+      { id: "docs", url: "/docs", surfaceKind: "read" },
+    ]),
+  );
+  for (const maxBytes of [BRIEF_MIN_CEILING, 8000]) {
+    const brief = await contextCommand({
+      project: directory,
+      flow: "mix",
+      maxBytes,
+      dependencies: { gitTopology: topology(undefined) },
+    });
+    expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(maxBytes);
+    const { floorKindLines } = await import("../src/context/floor-kinds.js");
+    const omitted =
+      brief.match(/Surface-kind lines omitted for: (.+)/)?.[1]?.split(", ") ??
+      [];
+    for (const kind of ["persuade", "operate", "read"] as const) {
+      if (omitted.includes(kind)) {
+        expect(brief).not.toContain(`### On ${kind} surfaces`);
+        continue;
+      }
+      expect(brief).toContain(`### On ${kind} surfaces`);
+      for (const line of floorKindLines[kind]) expect(brief).toContain(line);
+    }
+    expect(brief).toContain("- The console stays free of errors.");
+  }
+});
+
+test("a file-mapped brief narrows the kind groups to the mapped states", async () => {
+  const { changedFixture } = await import("./changed-support.js");
+  const f = await changedFixture({ "app/r0/page.tsx": "export default 1" });
+  try {
+    const site = JSON.parse(
+      await readFile(join(f.directory, ".idiom/flows/site.json"), "utf8"),
+    ) as { states: Array<Record<string, unknown>> };
+    site.states = site.states.map((state) =>
+      state.id === "s0"
+        ? { ...state, surfaceKind: "read" }
+        : { ...state, surfaceKind: "persuade" },
+    );
+    await writeFile(
+      join(f.directory, ".idiom/flows/site.json"),
+      JSON.stringify(site),
+    );
+    const mapped = await contextCommand({
+      project: f.directory,
+      cwd: f.directory,
+      file: "app/r0/page.tsx",
+      dependencies: { gitTopology: topology(undefined) },
+    });
+    expect(mapped).toContain("Mapped from app/r0/page.tsx: states s0\n");
+    expect(mapped).toContain("### On read surfaces");
+    expect(mapped).not.toContain("### On persuade surfaces");
+    expect(mapped).not.toContain("### On operate surfaces");
+  } finally {
+    await f.cleanup();
+  }
 });

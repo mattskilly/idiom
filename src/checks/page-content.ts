@@ -122,7 +122,8 @@ export function pageSections(
   });
 }
 
-const placeholderPatterns: RegExp[] = [
+/** Leftover template copy; shared with invented-content so the two agree. */
+export const placeholderPatterns: RegExp[] = [
   /lorem ipsum/i,
   /dolor sit amet/i,
   /consectetur adipiscing/i,
@@ -132,7 +133,7 @@ const placeholderPatterns: RegExp[] = [
   /\b(?:TODO|TBD|FIXME|XXX)\b/,
 ];
 
-const placeholderTexts = new Set([
+export const placeholderTexts = new Set([
   "placeholder",
   "headline goes here",
   "your headline",
@@ -158,8 +159,11 @@ const claimPatterns: RegExp[] = [
   /\d[\d,]*\+?\s+(?:customers|users|teams|companies|businesses|reviews|countries|people|downloads|members)\b/gi,
 ];
 
-const populationNoun =
-  /(?:customers|users|teams|companies|businesses|reviews|countries|people|downloads|members)$/;
+/** Nouns a headcount claim counts ("12,000+ teams"). */
+export const populationWords =
+  "customers|users|teams|companies|businesses|reviews|countries|people|downloads|members";
+
+const populationNoun = new RegExp(`(?:${populationWords})$`);
 
 /** Words that spell a unit, rewritten before tokens are extracted. */
 function spellUnits(text: string): string {
@@ -178,7 +182,7 @@ export function normalizeClaim(token: string): string {
 }
 
 /** A token without its population noun: "12000+teams" → "12000+". */
-function claimCore(normalized: string): string {
+export function claimCore(normalized: string): string {
   return normalized.replace(populationNoun, "");
 }
 
@@ -208,7 +212,7 @@ export function claimTokens(text: string): string[] {
     .map((span) => span.text.trim().replace(/[.,]+$/, ""));
 }
 
-const isYear = (core: string) => /^(?:19|20)\d{2}\+?$/.test(core);
+export const isYear = (core: string) => /^(?:19|20)\d{2}\+?$/.test(core);
 
 /**
  * Text more than two levels inside a button or link is an embedded
@@ -234,6 +238,22 @@ function supportedClaims(texts: string[]): Set<string> {
     }
   }
   return supported;
+}
+
+/** Visible, non-code elements that paint their own copy. */
+export function copyElements(
+  elements: ObservedElementV2[],
+): ObservedElementV2[] {
+  return elements.filter(
+    (element) =>
+      element.visible &&
+      !isVisuallyHidden(element) &&
+      !codeTags.has(element.tag) &&
+      !/(?:^|\/)(?:pre|code|kbd|samp|textarea)\[/.test(
+        element.structuralPath,
+      ) &&
+      element.directText.trim() !== "",
+  );
 }
 
 const ctaTags = new Set(["a", "button"]);
@@ -311,16 +331,7 @@ export const pageContentCheck: DeterministicCheck = {
           element.structuralPath === footer.structuralPath ||
           within(element.structuralPath, footer.structuralPath),
       );
-    const copy = observation.elements.filter(
-      (element) =>
-        element.visible &&
-        !isVisuallyHidden(element) &&
-        !codeTags.has(element.tag) &&
-        !/(?:^|\/)(?:pre|code|kbd|samp|textarea)\[/.test(
-          element.structuralPath,
-        ) &&
-        element.directText.trim() !== "",
-    );
+    const copy = copyElements(observation.elements);
 
     const configuredPlaceholders = page.placeholderPatterns.map(
       (pattern) => new RegExp(pattern, "i"),

@@ -1,4 +1,5 @@
-import { type Browser, chromium } from "playwright";
+import type { Browser } from "playwright";
+import { launchDefaultChromium } from "../capture/launch.js";
 import { IdiomError } from "../errors.js";
 import { subjectTokens } from "./interpret.js";
 
@@ -31,9 +32,7 @@ export async function resolveSubject(options: {
     throw new IdiomError(
       `cannot resolve ${JSON.stringify(options.subject)} to an element; pass --selector`,
     );
-  const browser = await (
-    options.launch ?? (() => chromium.launch({ headless: true }))
-  )();
+  const browser = await (options.launch ?? (() => launchDefaultChromium()))();
   let candidates: Candidate[];
   try {
     const context = await browser.newContext({ javaScriptEnabled: false });

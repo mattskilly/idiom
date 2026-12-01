@@ -30,6 +30,7 @@ import { commit, git } from "./baseline-support.js";
 import { passingProject } from "./doctor-support.js";
 import { mcpClient, toolData } from "./mcp-support.js";
 import { storedRun, studioProject } from "./stored-run-support.js";
+import { fixtureCommand } from "./support/fixture-server.js";
 
 const directories: string[] = [];
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -765,3 +766,120 @@ test("idiom_sweep all selector and budgets share command validation and determin
       }
     }
 }, 60_000);
+
+test("idiom_verify keeps contract failure evidence and active build authorization beside its generated finding spec", async () => {
+  const { runCapture } = await import("../src/capture/run.js");
+  const { validateProject } = await import("../src/validation.js");
+  const { artifactV2, png, freePort } = await import("./verify-support.js");
+  const project = await siteProject();
+  const configPath = join(project, ".idiom/project.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  const port = await freePort();
+  config.viewports = [{ name: "desktop", width: 800, height: 600 }];
+  config.server = {
+    build: "node -e 0",
+    start: fixtureCommand(
+      join(import.meta.dirname, "fixtures/capture/server.mjs"),
+    ),
+    port,
+    readyUrl: `http://127.0.0.1:${port}/`,
+    env: { PORT: String(port) },
+  };
+  config.checks = { probe: { enabled: false } };
+  await writeFile(configPath, JSON.stringify(config));
+  let before = true;
+  const entry = {
+    role: "button" as const,
+    name: "Save draft",
+    selector: "#draft",
+    position: "body/0",
+    rect: { x: 10, y: 10, width: 10, height: 10 },
+  };
+  const capture = {
+    snapshotSource: async () => ({ commit: "abc123", dirty: false }),
+    inheritedEnvironment: { PATH: process.env.PATH },
+    browserLauncher: async () => ({
+      version: "Mock Chromium",
+      close: async () => {},
+      capture: async () => {
+        const observations = artifactV2("Surface");
+        observations.interactionContract = {
+          version: 1,
+          status: "ran",
+          entries: before ? [entry] : [],
+        };
+        return {
+          ok: true as const,
+          status: 200,
+          dom: "<main>Surface</main>",
+          screenshot: png(),
+          console: [],
+          axe: { violations: [] },
+          observations,
+          mismatches: [],
+          startedAt: "2026-08-15T12:00:00.000Z",
+          endedAt: "2026-08-15T12:00:01.000Z",
+        };
+      },
+    }),
+  };
+  const validated = await validateProject({ project, flow: "site" });
+  const flow = validated.flows[0]?.flow;
+  if (!flow) throw new Error("missing flow");
+  const source = await runCapture({
+    projectDirectory: project,
+    project: validated.project,
+    flow,
+    out: join(project, ".idiom/reports/source-run"),
+    dependencies: capture,
+  });
+  const original = finding("finding-1", {
+    verification: {
+      kind: "deterministic-check",
+      check: "target-size",
+      params: { selector: "#draft" },
+    },
+  });
+  await writeFile(
+    join(source.runDirectory, "findings.json"),
+    JSON.stringify([original]),
+  );
+  before = false;
+  const client = await connect(project, { capture });
+  const verify = () =>
+    call(client, "idiom_verify", {
+      flow: "site",
+      findings: [{ id: original.id, runId: "source-run" }],
+    });
+  const removed = toolData<{
+    success: boolean;
+    verdict: string;
+    interactionContract: { unjudgedStates: unknown[] };
+  }>(await verify());
+  expect(removed).toMatchObject({
+    success: false,
+    verdict: "unjudged",
+    interactionContract: { unjudgedStates: [{ flow: "site", state: "home" }] },
+  });
+  await mkdir(join(project, ".ab"), { recursive: true });
+  await writeFile(
+    join(project, ".ab/spec.md"),
+    "## Acceptance criteria\nRemove Save draft.\n",
+  );
+  const approved = toolData<{
+    interactionContract: {
+      unjudgedStates: unknown[];
+      comparisons: Array<{
+        removed: Array<{
+          authorized: boolean;
+          authorization: { kind: string };
+        }>;
+      }>;
+    };
+  }>(await verify());
+  expect(approved).toMatchObject({ success: true });
+  expect(approved.interactionContract.unjudgedStates).toEqual([]);
+  expect(approved.interactionContract.comparisons[0]?.removed[0]).toMatchObject(
+    { authorized: true, authorization: { kind: "spec" } },
+  );
+});

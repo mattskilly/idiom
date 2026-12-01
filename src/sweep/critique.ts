@@ -80,7 +80,7 @@ export async function sweepCritique(options: {
 }): Promise<SweepCritique> {
   // Intermediate widths are layout-only: never sent for model review.
   const reviewable = options.tuples.filter(
-    (tuple) => tuple.intermediateWidth !== true,
+    (tuple) => tuple.intermediateWidth !== true && tuple.stress === undefined,
   );
   const states = [...new Set(reviewable.map((tuple) => tuple.state))];
   const result: SweepCritique = {

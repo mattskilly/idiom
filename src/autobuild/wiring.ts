@@ -27,23 +27,105 @@ export type AutobuildWiringPlan =
     };
 
 export const gateCommand = "idiom check --gate --fail-on major --deferred warn";
-const canonicalCommandPattern =
-  /^idiom verify ([A-Za-z0-9][A-Za-z0-9._-]*) --spec \.ab\/spec\.md --out \.ab\/idiom$/;
+const verifierFlow = "([A-Za-z0-9][A-Za-z0-9._-]*)";
+/** The hydrated spec, from the build's context directory on every Autobuild. */
+export const contextSpec = "${AB_CONTEXT_DIR:-.ab}/spec.md";
+const contextCommandPattern = new RegExp(
+  `^idiom verify ${verifierFlow} --spec \\$\\{AB_CONTEXT_DIR:-\\.ab\\}/spec\\.md --out \\.ab/idiom$`,
+);
+const legacyCommandPattern = new RegExp(
+  `^idiom verify ${verifierFlow} --spec \\.ab/spec\\.md --out \\.ab/idiom$`,
+);
 
 function isRecord(value: TomlValue | undefined): value is TomlTable {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function isCompatibleIdiomCommand(value: unknown): boolean {
-  return (
-    typeof value === "string" &&
-    canonicalCommandPattern.test(
-      value
-        .replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "")
-        .split(/[\t\n\f\r ]+/)
-        .join(" "),
+/** The finding verifier's command for one flow. */
+export function verifierCommand(flow: string): string {
+  return `idiom verify ${flow} --spec ${contextSpec} --out .ab/idiom`;
+}
+
+const normalizeWhitespace = (value: string) =>
+  value
+    .replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "")
+    .split(/[\t\n\f\r ]+/)
+    .join(" ");
+
+/**
+ * Which compatible form a verifier command has: reading the spec from the
+ * context directory (every Autobuild), or from `.ab/spec.md` (1.0 only).
+ */
+export function verifierCommandForm(
+  value: unknown,
+): "context-dir" | "legacy" | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = normalizeWhitespace(value);
+  if (contextCommandPattern.test(normalized)) return "context-dir";
+  if (legacyCommandPattern.test(normalized)) return "legacy";
+  return undefined;
+}
+
+/**
+ * The step names `[verify].steps` selects, flattening Autobuild 1.1+ stages
+ * (a nonempty array of names runs as one parallel stage). Undefined for any
+ * other shape.
+ */
+export function verifyStepNames(steps: unknown): string[] | undefined {
+  if (!Array.isArray(steps)) return undefined;
+  const names: string[] = [];
+  for (const step of steps) {
+    if (typeof step === "string") names.push(step);
+    else if (
+      Array.isArray(step) &&
+      step.length > 0 &&
+      step.every((name) => typeof name === "string")
     )
-  );
+      names.push(...step);
+    else return undefined;
+  }
+  return names;
+}
+
+export function isCompatibleIdiomCommand(value: unknown): boolean {
+  return verifierCommandForm(value) !== undefined;
+}
+
+/** The flow a compatible verifier command checks. */
+export function verifierCommandFlow(value: unknown): string | undefined {
+  if (verifierCommandForm(value) === undefined) return undefined;
+  const normalized = normalizeWhitespace(value as string);
+  return (contextCommandPattern.exec(normalized) ??
+    legacyCommandPattern.exec(normalized))?.[1];
+}
+
+/**
+ * Rewrite a legacy `[commands].idiom-verify` to read the spec from the
+ * context directory. Flow, paths, comments and step selection are untouched;
+ * any other source is returned unchanged.
+ */
+export function migrateVerifierCommand(source: string): string {
+  let commands: TomlValue | undefined;
+  try {
+    commands = parse(source).commands;
+  } catch {
+    return source;
+  }
+  if (!isRecord(commands)) return source;
+  const command = commands["idiom-verify"];
+  if (verifierCommandForm(command) !== "legacy") return source;
+  const flow = verifierCommandFlow(command);
+  if (!flow) return source;
+  try {
+    return replaceScalar(
+      source,
+      "commands",
+      "idiom-verify",
+      JSON.stringify(verifierCommand(flow)),
+    );
+  } catch {
+    return source;
+  }
 }
 
 function newlineOf(source: string): "\r\n" | "\n" {
@@ -461,14 +543,12 @@ export function planAutobuildWiring(
         `[commands].${commandKey} is owned by a different or incompatible command`,
       );
     const steps = verify?.steps;
-    if (
-      steps !== undefined &&
-      (!Array.isArray(steps) || steps.some((step) => typeof step !== "string"))
-    )
-      throw new Error("verify.steps is not a string array");
-    const count = Array.isArray(steps)
-      ? steps.filter((step) => step === stepName).length
-      : 0;
+    const names = verifyStepNames(steps);
+    if (steps !== undefined && names === undefined)
+      throw new Error(
+        "verify.steps is not a list of step names or stages of step names",
+      );
+    const count = (names ?? []).filter((step) => step === stepName).length;
     if (count > 1)
       throw new Error(`verify.steps selects "${stepName}" more than once`);
     const existing = verify?.[stepName];
@@ -491,6 +571,7 @@ export function planAutobuildWiring(
                   "paths",
                   "always",
                   "afterReconcile",
+                  "failFast",
                 ].includes(key),
             ) ||
             (existing.kind === "agent" && existing.command !== undefined) ||
@@ -599,8 +680,8 @@ export function planAutobuildWiring(
     if (
       !isRecord(ac) ||
       !isRecord(av) ||
-      !Array.isArray(av.steps) ||
-      av.steps.filter((step) => step === stepName).length !== 1 ||
+      (verifyStepNames(av.steps) ?? []).filter((step) => step === stepName)
+        .length !== 1 ||
       !isRecord(av[stepName]) ||
       av[stepName].kind !== expected.kind ||
       (gate

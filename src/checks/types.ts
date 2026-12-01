@@ -1,6 +1,7 @@
 import type { ServerLogLine } from "../capture/server-log.js";
 import type { ConsoleRecord, ExpectationMismatch } from "../capture/types.js";
 import type { LoadedDesign } from "../design/types.js";
+import type { InteractionInventory } from "../interaction-contract/schema.js";
 import type { DesignDriftConfig } from "../schemas/design.js";
 import type { DesignDriftEvidence } from "../schemas/finding.js";
 import type { EffectiveInvariant } from "../schemas/invariant.js";
@@ -29,6 +30,7 @@ export const deterministicCheckIds = [
   "heading-structure",
   "token-drift",
   "console-error",
+  "automation-sniffing",
   "missing-state",
   "spacing-rhythm",
   "unexplained-control",
@@ -119,6 +121,7 @@ export const deterministicCheckIds = [
   "control-gap",
   "negative-spacing",
   "toolbar-layout",
+  "invented-content",
 ] as const;
 
 export type DeterministicCheckId = (typeof deterministicCheckIds)[number];
@@ -283,6 +286,7 @@ export type TokenObservation =
     };
 
 export type ObservationArtifactV1 = {
+  interactionContract?: InteractionInventory | undefined;
   version: 1;
   viewport: { width: number; height: number };
   document: {
@@ -1714,6 +1718,8 @@ export type StyleSource = {
   tokens?: string[] | undefined;
   /** Referenced custom properties with no value on the element. */
   unresolved?: string[] | undefined;
+  /** The winning declaration is `auto` (a centring margin); absent in older captures. */
+  auto?: true | undefined;
 };
 
 export type ObservedElementV2 = ObservedElement & {
@@ -1845,6 +1851,20 @@ export type LayoutShiftObservation = {
   entries: Array<{ value: number; startTime: number; sources: string[] }>;
 };
 
+/** A page script that reads or names an automation marker. */
+export type AutomationReadObservation = {
+  marker: "webdriver" | "headless-user-agent" | "idiom-global";
+  /** The script's URL, or the document URL for an inline script; secrets redacted. */
+  url: string;
+  line?: number | undefined;
+  column?: number | undefined;
+  inline?: true | undefined;
+  /** idiom-global: the name found, e.g. `__idiomSurface`. */
+  name?: string | undefined;
+  /** Reads (webdriver) or occurrences found (source scan) in this script. */
+  count: number;
+};
+
 export type GeometryScan<T> =
   | { status: "ran"; records: T[] }
   | { status: "partial" | "unavailable"; reason: string; records: T[] };
@@ -1933,6 +1953,9 @@ export type ShellVisibilityObservation = {
   }>;
 };
 
+/** An element marked `data-assumed`: content a person still has to supply. */
+export type AssumedContentObservation = { selector: string; text: string };
+
 export type ObservationArtifactV2 = Omit<
   ObservationArtifactV1,
   "version" | "elements"
@@ -2000,6 +2023,12 @@ export type ObservationArtifactV2 = Omit<
   controlGaps?: GeometryScan<ControlGapObservation> | undefined;
   /** Absent in captures that predate the negative-spacing scan (or when disabled). */
   negativeSpacings?: GeometryScan<NegativeSpacingObservation> | undefined;
+  /**
+   * Visible elements marked `data-assumed`, in document order. Absent in
+   * captures that predate assumed-content marks; an empty array means
+   * scanned, none.
+   */
+  assumedContent?: AssumedContentObservation[] | undefined;
   /** Absent in captures that predate the toolbar-layout scan (or when disabled). */
   toolbarLayouts?: GeometryScan<ToolbarLayoutObservation> | undefined;
   /** Absent in captures that predate the heading-rhythm scan (or when disabled). */
@@ -2014,6 +2043,8 @@ export type ObservationArtifactV2 = Omit<
   textOcclusions?: TextOcclusionObservation[] | undefined;
   /** Absent when the scrollbar measurement did not run (older, Electron, disabled). */
   nativeScrollbars?: GeometryScan<NativeScrollbarObservation> | undefined;
+  /** Absent when the automation-read recorder did not run (older, Electron, disabled). */
+  automationReads?: GeometryScan<AutomationReadObservation> | undefined;
   /** Absent in captures that predate the default-link scan (or when disabled). */
   browserDefaultLinks?:
     | { count: number; records: BrowserDefaultLinkObservation[] }
@@ -2160,6 +2191,8 @@ export type CheckTuple = {
   colorSchemeAxis?: boolean | undefined;
   /** Captured at a synthetic intermediate width: layout checks only. */
   intermediateWidth?: true | undefined;
+  /** A stress profile's tuple (`idiom check --stress`): what it derives from. */
+  stress?: import("../stress/select.js").StressViewportTag | undefined;
   width: number;
   height: number;
   metadataPath: string;
@@ -2264,6 +2297,7 @@ export type ChecksConfig = {
   repeatedRowOrnament?: { enabled: boolean } | undefined;
   glyphOverIcon?: { enabled: boolean } | undefined;
   nativeScrollbar?: { enabled: boolean } | undefined;
+  automationSniffing?: { enabled: boolean } | undefined;
   browserDefaultStyle?: { enabled: boolean } | undefined;
   unusedToken?: { enabled: boolean } | undefined;
   hiddenAtRest?: { enabled: boolean } | undefined;
@@ -2294,6 +2328,7 @@ export type ChecksConfig = {
   negativeSpacing?:
     | { enabled: boolean; scope: "interface" | "all" }
     | undefined;
+  inventedContent?: { enabled: boolean } | undefined;
   toolbarLayout?:
     | {
         enabled: boolean;

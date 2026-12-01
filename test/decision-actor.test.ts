@@ -144,3 +144,28 @@ test("bounded nearest context, broken markers and explicit projects", async () =
     agent: "autobuild:nearest",
   });
 });
+
+test("Autobuild 1.1+ session context directories name the build too", async () => {
+  const root = await mkdtemp(join(tmpdir(), "idiom-actor-session-"));
+  directories.push(root);
+  await writeFile(join(root, ".git"), "gitdir: elsewhere");
+  await mkdir(join(root, ".ab", "verify-idiom"), { recursive: true });
+  await mkdir(join(root, ".ab", "implement"), { recursive: true });
+  const options = { cwd: root, dependencies: { env: {} } };
+  expect(await resolveActor(options)).toEqual({ actor: "human" });
+  await writeFile(
+    join(root, ".ab", "verify-idiom", "context.json"),
+    '{"build":"session-build"}',
+  );
+  await writeFile(join(root, ".ab", "implement", "context.json"), "{broken");
+  expect(await resolveActor(options)).toEqual({
+    actor: "agent",
+    agent: "autobuild:session-build",
+  });
+  // The legacy top-level context still wins when it names a build.
+  await writeFile(join(root, ".ab", "context.json"), '{"build":"legacy"}');
+  expect(await resolveActor(options)).toEqual({
+    actor: "agent",
+    agent: "autobuild:legacy",
+  });
+});

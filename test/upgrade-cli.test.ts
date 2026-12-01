@@ -596,3 +596,42 @@ describe("project file formats", () => {
     );
   });
 });
+test("upgrade --dry-run --json on a 0.25 project lists the new task references and changes nothing", async () => {
+  const { readHistory } = await import("../src/skills/distribution.js");
+  const { readFile } = await import("node:fs/promises");
+  const { templatesDirectory } = await import("../src/templates.js");
+  const release = (await readHistory()).releases.find(
+    (entry) => entry.version === "0.25.1",
+  );
+  const legacy: Record<string, string> = {};
+  for (const name of ["SKILL.md", "init.md"])
+    legacy[name] = await readFile(
+      join(
+        templatesDirectory(),
+        "skill-history/blobs",
+        `${release?.files[`idiom/${name}`]}.md`,
+      ),
+      "utf8",
+    );
+  const root = await temporary();
+  await runUpgrade(root, distribution("0.25.1", legacy));
+  const before = await tree(root);
+  const createResolver = vi.fn();
+  const stdout = vi.fn();
+  const upgrade = (...flags: string[]) =>
+    run(["node", "idiom", "--project", root, "upgrade", "--json", ...flags], {
+      stdout,
+      upgrade: { createResolver },
+    });
+  expect(await upgrade("--dry-run")).toBe(0);
+  const report = JSON.parse(stdout.mock.calls[0]?.[0] as string);
+  expect(report.dryRun).toBe(true);
+  const reference = ".agents/skills/idiom/references/check.md";
+  expect(
+    report.files.find((file: { path: string }) => file.path === reference),
+  ).toMatchObject({ action: "adopted" });
+  expect(await tree(root)).toEqual(before);
+  expect(await upgrade("--no-agent")).toBe(0);
+  expect(await read(root, reference)).toContain("## Check mode");
+  expect(createResolver).not.toHaveBeenCalled();
+});

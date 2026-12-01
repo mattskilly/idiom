@@ -22,10 +22,11 @@ blocking on an unmodified head.
 
 ## 1. Configuration
 
-Run `ab context`. Read its manifest path (normally `.ab/context.json`). Read
-the repository's actual `autobuild.toml` with a TOML parser. The current
-logical step is the `verify:<name>` phase in that manifest; use that exact
-name to look up `[verify.<name>]`. Require all of:
+The context directory is `$AB_CONTEXT_DIR` when set, otherwise `.ab`.
+Run `ab context`. Read its manifest path (normally
+`${AB_CONTEXT_DIR:-.ab}/context.json`). Read the repository's actual
+`autobuild.toml` with a TOML parser. The current logical step is the
+`verify:<name>` phase in that manifest; use that exact name to look up `[verify.<name>]`. Require all of:
 
 - that table has `kind = "agent"` and `skill = "idiom-fix"`;
 - `[commands].idiom-check`, trimmed and split only on ASCII whitespace into an
@@ -49,8 +50,8 @@ skill follows). Preserve its gate output under `.ab/idiom-decisions/`.
 
 <!-- idiom:shared decision-guidance:start -->
 2. Before the normal gate, if the manifest's feedback is `guidance`, read its
-   materialized `.ab/guidance.json` with `escalation` and `answer`. Retrieve the
-   exact question snapshot revision and report referenced by that escalation
+   materialized `${AB_CONTEXT_DIR:-.ab}/guidance.json` with `escalation` and
+   `answer`. Retrieve the exact question snapshot revision and report referenced by that escalation
    with `ab artifact get`. Match build slug, escalation id, pending keys,
    fingerprints, ids and offered options. The initially deposited snapshot
    precedes assignment of an escalation id; bind it through the escalation's

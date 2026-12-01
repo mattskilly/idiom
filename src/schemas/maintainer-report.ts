@@ -8,8 +8,10 @@ import { findingSeveritySchema } from "./severity.js";
  * the receiving Function parses with the same schema: plain `z.object` strips
  * unknown keys, so nothing outside this shape is ever sent or stored.
  * Never `.strict()` here: the Function strips rather than rejects.
+ * The CLI builds the current version; the Function also accepts version 1,
+ * which released CLIs still send.
  */
-export const MAINTAINER_REPORT_VERSION = 1;
+export const MAINTAINER_REPORT_VERSION = 2;
 /** The largest document the CLI builds and the Function accepts. */
 export const MAINTAINER_REPORT_MAX_BYTES = 32 * 1024;
 export const reportVerdicts = [
@@ -30,6 +32,7 @@ export const reportModes = [
 ] as const;
 export type ReportMode = (typeof reportModes)[number];
 export const reportConditionCauses = [
+  "contract",
   "app-start",
   "baseline",
   "expectation",
@@ -112,7 +115,7 @@ export const reportScorecardWeekSchema = z.object({
 });
 
 export const maintainerReportSchema = z.object({
-  version: z.literal(MAINTAINER_REPORT_VERSION),
+  version: z.union([z.literal(1), z.literal(MAINTAINER_REPORT_VERSION)]),
   generatedAt: z.iso.datetime(),
   /** A random id written on consent: no name, path or remote. */
   project: z.object({ id: z.uuid() }),
@@ -137,6 +140,20 @@ export const maintainerReportSchema = z.object({
     .max(200)
     .optional()
     .describe("Decision totals per rule."),
+  ratings: z
+    .array(
+      z.object({
+        rule: ruleId,
+        real: count,
+        wrong: count,
+        unsure: count,
+      }),
+    )
+    .max(200)
+    .optional()
+    .describe(
+      "Person ratings of findings as real, wrong and unsure totals per rule.",
+    ),
   conditions: z
     .array(
       z.object({

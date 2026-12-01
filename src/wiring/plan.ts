@@ -4,16 +4,21 @@ import {
   prepareAutobuild,
   prepareFixStep,
   prepareOptionalVerifier,
+  projectUiGlobs,
   SkillInstalls,
 } from "../autobuild/setup.js";
+import { autobuildFeatures } from "../autobuild/version.js";
 import {
   baselineCommand,
   createAutobuildDiff,
+  migrateVerifierCommand,
   planBaselineFinalize,
+  verifierCommandForm,
 } from "../autobuild/wiring.js";
 import { scheduleFor } from "../nightly/schedule.js";
 import { inspect, type Write } from "../skills/paths.js";
 import { AUTOBUILD_SKILLS, autobuildSkillWriter } from "./autobuild-skills.js";
+import { CLAUDE_HOOK_PATH, claudeHookCandidate } from "./claude-hook.js";
 import { detectWiring } from "./detect.js";
 import { githubWriter } from "./github.js";
 import { HOOK_COMMAND, huskyWriter, lefthookWriter } from "./hooks.js";
@@ -66,6 +71,17 @@ function managed(
   );
 }
 
+function legacyVerifier(source: string): boolean {
+  try {
+    const commands = parse(source).commands as
+      | Record<string, unknown>
+      | undefined;
+    return verifierCommandForm(commands?.["idiom-verify"]) === "legacy";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Safe instruction targets and a detected workflow start selected. Hooks,
  * nightly and the landing rule need an explicit opt-in, or an earlier managed
@@ -78,7 +94,8 @@ export function defaultSelection(
   options: WiringOptions,
 ): WiringSelection {
   validateWiringOptions(options);
-  const selected: WiringSurface[] = ["agents"];
+  // Init always links the Claude Code skill, so its hook is wired by default too.
+  const selected: WiringSurface[] = ["agents", "claude-hook"];
   if (found(detection, "CLAUDE.md")) selected.push("claude");
   if (found(detection, ".cursor")) selected.push("cursor");
   if (found(detection, ".github/workflows")) selected.push("github");
@@ -106,6 +123,9 @@ export function defaultSelection(
     /^\s*skill\s*=\s*"idiom-fix"/m.test(autobuild.content)
   )
     selected.push("autobuild-fix");
+  // A legacy finding-verifier command keeps updating, like the other rows.
+  if (autobuild?.kind === "file" && legacyVerifier(autobuild.content))
+    selected.push("autobuild-verifier");
   if (
     found(detection, "autobuild.toml") &&
     (options.offerGate ||
@@ -275,6 +295,13 @@ export async function planWiring(
       instructionWriter,
     );
   await offer(
+    "claude-hook",
+    CLAUDE_HOOK_PATH,
+    true,
+    "Claude Code PostToolUse hook: the design brief or floor on the first UI edit, without the plugin.",
+    (source) => claudeHookCandidate(root, source),
+  );
+  await offer(
     "cursor",
     ".cursor/rules/idiom.mdc",
     found(detection, ".cursor"),
@@ -398,11 +425,16 @@ export async function planWiring(
       const commands = parse(source).commands as
         | Record<string, unknown>
         | undefined;
-      if (commands?.["idiom-verify"] !== undefined)
+      if (commands?.["idiom-verify"] !== undefined) {
+        const candidate = migrateVerifierCommand(source);
         return {
-          candidate: source,
-          reason: "Existing finding-verifier flow and paths retained.",
+          candidate,
+          reason:
+            candidate === source
+              ? "Existing finding-verifier flow and paths retained."
+              : "Finding-verifier command now reads the spec from the build's context directory; flow and paths retained.",
         };
+      }
       if (migrating)
         throw new Error(
           "The legacy verifier migration is pending; apply it, then rerun idiom init --wire.",
@@ -438,7 +470,11 @@ export async function planWiring(
     "autobuild.toml",
     hasAutobuild,
     LANDING_REASON,
-    landingWriter,
+    async (source) =>
+      landingWriter(source, {
+        features: autobuildFeatures(detection.autobuild?.version),
+        uiGlobs: await projectUiGlobs(root),
+      }),
     true,
   );
   for (const target of AUTOBUILD_SKILLS)

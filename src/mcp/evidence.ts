@@ -426,20 +426,10 @@ export class EvidenceStore {
     }
     return response;
   }
-  async source(flow: string, refs: Array<{ id: string; runId: string }>) {
-    if (refs.some((ref) => ref.id.startsWith("quick:")))
-      throw new IdiomError(
-        "Quick evidence requires an initialized flow for verification; run idiom init --flows, then idiom_check.",
-      );
-    const runId = refs[0]?.runId;
-    if (
-      !runId ||
-      !safeIdentifier(runId) ||
-      refs.some((ref) => ref.runId !== runId)
-    )
-      throw new IdiomError(
-        "Verification references must name one exact source run.",
-      );
+  /** A stored run with complete successful full-flow coverage of `flow`. */
+  async sourceRun(flow: string, runId: string) {
+    if (!safeIdentifier(runId))
+      throw new IdiomError("A source run must be one exact run ID.");
     const validated = await validateProject({ project: this.root, flow });
     const configuredFlow = validated.flows[0]?.flow;
     if (!configuredFlow || configuredFlow.id !== flow)
@@ -448,19 +438,6 @@ export class EvidenceStore {
     const runDirectory = join(reports, runId);
     await assertCompleteRun(runDirectory);
     await evidencePath(reports, `${runId}/findings.json`);
-    const originals = findingSchema
-      .array()
-      .parse(
-        JSON.parse(await readFile(join(runDirectory, "findings.json"), "utf8")),
-      );
-    const findings = refs.map((ref) => {
-      const finding = originals.find((finding) => finding.id === ref.id);
-      if (!finding || finding.flow !== flow)
-        throw new IdiomError(
-          `Unknown finding ${ref.id} for flow ${flow} in source run ${runId}; use returned verification references.`,
-        );
-      return finding;
-    });
     const loaded = await loadRunTuples(validated, configuredFlow, runDirectory);
     const expected = expectedCaptureTupleKeys({
       project: validated.project,
@@ -487,6 +464,36 @@ export class EvidenceStore {
       throw new IdiomError(
         "Verification requires complete successful full-flow source coverage. Obtain a full idiom_check (without states/viewports) or idiom_fix_plan first.",
       );
+    return { runId, runDirectory };
+  }
+  async source(flow: string, refs: Array<{ id: string; runId: string }>) {
+    if (refs.some((ref) => ref.id.startsWith("quick:")))
+      throw new IdiomError(
+        "Quick evidence requires an initialized flow for verification; run idiom init --flows, then idiom_check.",
+      );
+    const runId = refs[0]?.runId;
+    if (
+      !runId ||
+      !safeIdentifier(runId) ||
+      refs.some((ref) => ref.runId !== runId)
+    )
+      throw new IdiomError(
+        "Verification references must name one exact source run.",
+      );
+    const { runDirectory } = await this.sourceRun(flow, runId);
+    const originals = findingSchema
+      .array()
+      .parse(
+        JSON.parse(await readFile(join(runDirectory, "findings.json"), "utf8")),
+      );
+    const findings = refs.map((ref) => {
+      const finding = originals.find((finding) => finding.id === ref.id);
+      if (!finding || finding.flow !== flow)
+        throw new IdiomError(
+          `Unknown finding ${ref.id} for flow ${flow} in source run ${runId}; use returned verification references.`,
+        );
+      return finding;
+    });
     for (const finding of findings)
       for (const path of finding.evidence.screenshots)
         await evidencePath(runDirectory, path);

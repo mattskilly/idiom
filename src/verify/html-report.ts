@@ -3,6 +3,8 @@ import {
   acceptanceText,
   basisDescription,
 } from "../findings/presentation.js";
+import { interactionContractHtml } from "../interaction-contract/report.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
 import { type ReportCoverage, renderCoverageHtml } from "../report/coverage.js";
 import {
   badge,
@@ -12,6 +14,8 @@ import {
   type ImageComparison,
   renderHtmlDocument,
 } from "../report/html.js";
+import { steerHtml } from "../steer/report.js";
+import type { SteerVerification } from "../steer/types.js";
 import type { AttachmentManifest } from "./attachments.js";
 import {
   type DesignAssetVerification,
@@ -21,6 +25,7 @@ import type { FindingVerdict, VerificationEvaluation } from "./evaluate.js";
 import { TEXT_BOUNDARY } from "./profile.js";
 
 export type VerificationHtmlOptions = {
+  interactionContract?: InteractionContract | undefined;
   flow: string;
   baselineRunId: string;
   currentRunA: string;
@@ -33,6 +38,7 @@ export type VerificationHtmlOptions = {
   reportCoverage?: ReportCoverage | undefined;
   filmstripImages?: ReadonlyMap<string, string> | undefined;
   designAssets?: DesignAssetVerification | undefined;
+  steer?: SteerVerification | undefined;
 };
 
 function pairSuppressionHtml(verdict: FindingVerdict): string {
@@ -74,9 +80,11 @@ export function renderVerificationHtmlReport(
   options: VerificationHtmlOptions,
 ): string {
   const assets =
-    options.designAssets === undefined
+    interactionContractHtml(options.interactionContract) +
+    (options.designAssets === undefined
       ? ""
-      : designAssetHtml(options.designAssets);
+      : designAssetHtml(options.designAssets)) +
+    (options.steer === undefined ? "" : steerHtml(options.steer));
   if (options.noFindings === true) {
     const passed = options.designAssets?.passed;
     return renderHtmlDocument({
@@ -87,11 +95,13 @@ export function renderVerificationHtmlReport(
   }
   const evaluation = options.evaluation;
   const failedDiagnostic = evaluation === undefined;
-  const outcome = failedDiagnostic
-    ? "failed — verification was not safely decidable"
-    : evaluation.passed
-      ? "passed"
-      : "failed";
+  const outcome = options.interactionContract?.unjudgedStates.length
+    ? "unjudged — interaction contract unavailable or changed"
+    : failedDiagnostic
+      ? "failed — verification was not safely decidable"
+      : evaluation.passed
+        ? "passed"
+        : "failed";
   const verdicts =
     evaluation === undefined
       ? `<section><h2>Diagnostic</h2><p>${escapeHtml(options.diagnostic ?? "unknown comparison failure")}</p><p>No finding was marked fixed.</p></section>`

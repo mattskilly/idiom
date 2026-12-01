@@ -4,9 +4,13 @@ import { expect, test } from "vitest";
 import {
   gateCommand,
   isCompatibleIdiomCommand,
+  migrateVerifierCommand,
   planAutobuildWiring,
   planFixStep,
   renameVerifierReferences,
+  verifierCommand,
+  verifierCommandForm,
+  verifyStepNames,
 } from "../src/autobuild/wiring.js";
 import {
   autobuildTemplatePath,
@@ -192,9 +196,13 @@ test("the shared verifier routes explicit decisions and guidance before the one 
   expect(skill).toContain(
     "repository's actual `autobuild.toml` with a TOML parser",
   );
-  expect(
-    skill.indexOf("read its\n   materialized `.ab/guidance.json`"),
-  ).toBeLessThan(skill.indexOf("Run the validated gate exactly once"));
+  const guidance = skill.indexOf(
+    "materialized `${AB_CONTEXT_DIR:-.ab}/guidance.json`",
+  );
+  expect(guidance).toBeGreaterThanOrEqual(0);
+  expect(guidance).toBeLessThan(
+    skill.indexOf("Run the validated gate exactly once"),
+  );
   for (const text of [
     "decisionQuestion",
     "ab artifact get",
@@ -207,4 +215,83 @@ test("the shared verifier routes explicit decisions and guidance before the one 
     "paired-evidence",
   ])
     expect(skill).toContain(text);
+});
+
+test("both verifier command forms are compatible; the context form is canonical", () => {
+  const current = verifierCommand("booking");
+  expect(current).toBe(
+    "idiom verify booking --spec ${AB_CONTEXT_DIR:-.ab}/spec.md --out .ab/idiom",
+  );
+  expect(verifierCommandForm(current)).toBe("context-dir");
+  expect(
+    verifierCommandForm(
+      "idiom verify booking --spec .ab/spec.md --out .ab/idiom",
+    ),
+  ).toBe("legacy");
+  expect(isCompatibleIdiomCommand(` ${current}\t`)).toBe(true);
+  expect(
+    verifierCommandForm(
+      "idiom verify booking --spec ${AB_CONTEXT_DIR}/spec.md --out .ab/idiom",
+    ),
+  ).toBeUndefined();
+  expect(
+    verifierCommandForm(
+      "idiom verify booking --spec $(evil)/spec.md --out .ab/idiom",
+    ),
+  ).toBeUndefined();
+});
+
+test("a legacy verifier command migrates, keeping its flow and comments", () => {
+  const source =
+    '[commands]\nidiom-verify = "idiom verify checkout --spec .ab/spec.md --out .ab/idiom" # mine\n\n[verify]\nsteps = ["idiom"]\n';
+  const migrated = migrateVerifierCommand(source);
+  expect(migrated).toBe(
+    '[commands]\nidiom-verify = "idiom verify checkout --spec ${AB_CONTEXT_DIR:-.ab}/spec.md --out .ab/idiom" # mine\n\n[verify]\nsteps = ["idiom"]\n',
+  );
+  expect(migrateVerifierCommand(migrated)).toBe(migrated);
+  const custom = '[commands]\nidiom-verify = "my own verify"\n';
+  expect(migrateVerifierCommand(custom)).toBe(custom);
+});
+
+test("verify stages flatten; other shapes are refused", () => {
+  expect(verifyStepNames(["a", ["b", "c"], "d"])).toEqual(["a", "b", "c", "d"]);
+  expect(verifyStepNames([])).toEqual([]);
+  expect(verifyStepNames(["a", []])).toBeUndefined();
+  expect(verifyStepNames(["a", [1]])).toBeUndefined();
+  expect(verifyStepNames("a")).toBeUndefined();
+});
+
+test.each([
+  [
+    'steps = ["typecheck", ["test", "lint"]]',
+    '["typecheck", ["test", "lint"], "idiom-check"]',
+  ],
+  [
+    'steps = ["typecheck", ["test", "lint"],]',
+    '["typecheck", ["test", "lint"], "idiom-check"]',
+  ],
+  [
+    'steps = [\n  "typecheck",\n  ["test", "lint"],\n]',
+    '[\n  "typecheck",\n  ["test", "lint"],\n  "idiom-check"\n]',
+  ],
+  [
+    'steps = [\n  "typecheck",\n  [\n    "test",\n    "lint",\n  ],\n]',
+    '[\n  "typecheck",\n  [\n    "test",\n    "lint",\n  ],\n  "idiom-check"\n]',
+  ],
+])("staged steps %s get the gate as its own stage", (steps, expected) => {
+  const source = `[verify]\n${steps}\n\n[verify.test]\nkind = "check"\ncommand = "test"\n`;
+  const plan = ready(source);
+  expect(plan.candidate).toContain(`steps = ${expected}\n`);
+  expect((parse(plan.candidate).verify as { steps: unknown }).steps).toEqual([
+    "typecheck",
+    ["test", "lint"],
+    "idiom-check",
+  ]);
+});
+
+test("a gate someone placed inside a stage, with failFast, is left alone", () => {
+  const source = `[commands]\nidiom-check = "${gateCommand}"\n\n[verify]\nsteps = ["typecheck", ["test", "idiom-check"]]\n\n[verify.idiom-check]\nkind = "agent"\nskill = "idiom-verify"\nfailFast = true\n`;
+  const plan = ready(source);
+  expect(plan.candidate).toBe(source);
+  expect(plan.complete).toBe(true);
 });

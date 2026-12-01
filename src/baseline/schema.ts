@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { interactionInventorySchema } from "../interaction-contract/schema.js";
 import { findingCategories } from "../schemas/finding.js";
 import { findingSeveritySchema } from "../schemas/severity.js";
 
@@ -11,6 +12,8 @@ export const baselineFindingSchema = z
     rule: z.string(),
     severity: findingSeveritySchema,
     selector: z.string(),
+    /** Inventoried interactions whose subtree held the finding's element. */
+    within: z.array(z.string()).optional(),
   })
   .strict();
 export const baselineTupleSchema = z
@@ -20,6 +23,11 @@ export const baselineTupleSchema = z
     colorScheme: z.enum(["light", "dark"]).optional(),
     combination: z.string().min(1).optional(),
     findings: z.array(baselineFindingSchema),
+    interactionContract: interactionInventorySchema.optional(),
+    receiptEvidence: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict();
 export const baselineRecordSchema = z

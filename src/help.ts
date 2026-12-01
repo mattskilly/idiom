@@ -27,7 +27,7 @@ export const HELP_GROUPS: readonly {
 }[] = [
   {
     title: "Setup",
-    commands: ["init", "validate", "doctor", "reference", "design"],
+    commands: ["start", "init", "validate", "doctor", "reference", "design"],
   },
   {
     title: "Daily loop",
@@ -38,15 +38,17 @@ export const HELP_GROUPS: readonly {
       "watch",
       "review",
       "fix",
+      "steer",
       "verify",
       "capture",
       "report",
+      "receipt",
       "compare",
     ],
   },
   {
     title: "Judgment and decisions",
-    commands: ["decide", "ruling", "learn", "scorecard", "escalations"],
+    commands: ["decide", "rate", "ruling", "learn", "scorecard", "escalations"],
   },
   { title: "Briefs", commands: ["brief"] },
   {
@@ -55,7 +57,7 @@ export const HELP_GROUPS: readonly {
   },
   {
     title: "Agents and integration",
-    commands: ["mcp", "context", "instruction", "tickets"],
+    commands: ["mcp", "context", "instruction", "tickets", "turn-end", "hook"],
   },
   { title: "Maintenance", commands: ["upgrade", "baseline"] },
 ];
@@ -78,6 +80,7 @@ export const COMMAND_EXAMPLES: Record<
     "idiom check booking --since-baseline",
     "idiom check --gate --budget 3m  # build gate for the current change",
     "idiom check booking --fail-on major",
+    "idiom check booking --stress long-text  # worst-case long names and labels",
   ],
   review: [
     "idiom review booking",
@@ -92,7 +95,7 @@ export const COMMAND_EXAMPLES: Record<
   ],
   decide: [
     "idiom decide --list",
-    "idiom decide --finding finding-3 --accept",
+    'idiom decide --finding finding-3 --accept --reason "Ship it; the user will revisit next sprint"',
     'idiom decide --finding finding-3 --reject --scope rule --reason "intentional brand colour"',
     'idiom decide finding-12 --ack ABC-123 --note "Tracked in Jira"',
   ],

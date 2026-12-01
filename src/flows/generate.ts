@@ -7,8 +7,10 @@ import {
 import { IdiomError } from "../errors.js";
 import { flowSchema, routeStateId } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
+import type { SurfaceKind } from "../schemas/surface-kind.js";
 import { openFlowBrowser } from "./browser.js";
 import { type Discovery, discoverFlowRoutes } from "./discover.js";
+import { proposeSurfaceKind } from "./surface-kind.js";
 
 export type Generation = {
   content?: string;
@@ -17,6 +19,21 @@ export type Generation = {
   setup: string[];
   todos: string[];
   warnings: string[];
+  /**
+   * Proposed surface kinds, for confirmation. `content` stays kind-free;
+   * `surfaceKinds.content` is the same manifest with the kinds declared.
+   */
+  surfaceKinds?: SurfaceKindsProposal | undefined;
+};
+export type SurfaceKindsProposal = {
+  flow: SurfaceKind;
+  states: Array<{
+    id: string;
+    route: string;
+    kind: SurfaceKind;
+    reason: string;
+  }>;
+  content: string;
 };
 export type GenerateFlow = (options: {
   directory: string;
@@ -57,6 +74,7 @@ export function constructSiteFlow(
       routeStateId(route.route),
       (counts.get(routeStateId(route.route)) ?? 0) + 1,
     );
+  const proposals: SurfaceKindsProposal["states"] = [];
   const states = discovery.routes.flatMap((route) => {
     if (!route.path || route.rejected) {
       todos.push(
@@ -74,6 +92,11 @@ export function constructSiteFlow(
         `TODO: requires setup for ${route.route}: redirected to ${route.setup}. Add your authentication/seed command to this flow's setup array before capture.`,
       );
     if (route.reason) todos.push(`Unverified ${route.route}: ${route.reason}`);
+    proposals.push({
+      id,
+      route: route.route,
+      ...proposeSurfaceKind({ path: route.path, setup: route.setup }),
+    });
     return [
       {
         id,
@@ -110,13 +133,53 @@ export function constructSiteFlow(
   const parsed = flowSchema.parse(raw);
   selectViewports(project, parsed);
   selectColorSchemes(project, parsed);
+  const surfaceKinds = proposeFlowSurfaceKinds(raw, proposals);
   return {
     content: `${JSON.stringify(raw, null, 2)}\n`,
+    ...(surfaceKinds === undefined ? {} : { surfaceKinds }),
     routeCount: discovery.routes.length,
     stateCount: states.length,
     setup,
     todos,
     warnings: discovery.warnings,
+  };
+}
+
+/**
+ * The flow-level kind is the most common proposal (ties go to `operate`);
+ * states whose proposal differs carry their own `surfaceKind`.
+ */
+function proposeFlowSurfaceKinds(
+  raw: { states: Array<Record<string, unknown> & { id: string }> },
+  proposals: SurfaceKindsProposal["states"],
+): SurfaceKindsProposal | undefined {
+  if (proposals.length === 0) return undefined;
+  const counts = new Map<SurfaceKind, number>();
+  for (const proposal of proposals)
+    counts.set(proposal.kind, (counts.get(proposal.kind) ?? 0) + 1);
+  const most = Math.max(...counts.values());
+  const leaders = [...counts.entries()]
+    .filter(([, count]) => count === most)
+    .map(([kind]) => kind);
+  const flow: SurfaceKind =
+    leaders.length === 1 ? (leaders[0] as SurfaceKind) : "operate";
+  const byId = new Map(proposals.map((proposal) => [proposal.id, proposal]));
+  const { states, ...rest } = raw;
+  const declared = {
+    ...rest,
+    surfaceKind: flow,
+    states: states.map((state) => {
+      const kind = byId.get(state.id)?.kind;
+      return kind === undefined || kind === flow
+        ? state
+        : { ...state, surfaceKind: kind };
+    }),
+  };
+  flowSchema.parse(declared);
+  return {
+    flow,
+    states: proposals,
+    content: `${JSON.stringify(declared, null, 2)}\n`,
   };
 }
 

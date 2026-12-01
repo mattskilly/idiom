@@ -31,6 +31,14 @@ import type {
   ProbeProgress,
 } from "../capture/types.js";
 import {
+  type InferredComponent,
+  loadDesignComponents,
+} from "../checks/design-components.js";
+import {
+  loadTokenDeclarations,
+  type TokenDeclarations,
+} from "../checks/observe.js";
+import {
   type PaintedCoverageReport,
   reportedCheckCoverage,
 } from "../checks/painted.js";
@@ -39,10 +47,12 @@ import {
   runDeterministicChecks,
 } from "../checks/registry.js";
 import type { ChecksConfig } from "../checks/types.js";
+import { quickDesignVerdict } from "../commands/design-verdict.js";
 import { captureDesigns, figmaFrameLoader } from "../design/capture.js";
 import { tupleDesigns } from "../design/evidence.js";
 import { claudeWrapper, isFigmaHost } from "../design/source.js";
 import { IdiomError } from "../errors.js";
+import type { DesignVerdict } from "../interface/contracts.js";
 import {
   findOptionalProjectDirectory,
   resolveProjectArgument,
@@ -72,6 +82,8 @@ import {
   designLocationSchema,
 } from "../schemas/design.js";
 import type { Finding } from "../schemas/finding.js";
+import { readDesignMd } from "../system/learn/design-md.js";
+import { designTokensSchema } from "../system/learn/schema.js";
 import {
   createQuickConfiguration,
   parseProbeBudget,
@@ -110,7 +122,119 @@ export type QuickRunResult = PaintedCoverageReport & {
   interaction: QuickInteraction;
   /** Tuples that did not capture; empty when every capture passed. */
   captureFailures: QuickCaptureFailure[];
+  /** Every finding, beyond the report's cap too, judged at failOn major. */
+  designVerdict: DesignVerdict;
+  /** The project's DESIGN.md, when quick learned tokens or sizes from it. */
+  designSource?: QuickDesignSource | undefined;
 };
+
+export type QuickDesignSource = {
+  file: "DESIGN.md";
+  tokens: number;
+  kinds: Record<
+    "color" | "spacing" | "radius" | "control-height" | "other",
+    number
+  >;
+  components: number;
+};
+
+/** Token declarations per scheme and component sizes for each capture. */
+export type LiteralDesign = {
+  light: TokenDeclarations;
+  dark: TokenDeclarations;
+  components: InferredComponent[];
+};
+
+/**
+ * Tokens and sizes from a DESIGN.md in the shared layout, for a directory with
+ * no Idiom project. A design file states one palette, so dark captures get
+ * its non-colour tokens only. A missing, malformed or token-free file yields
+ * nothing and never fails the run.
+ */
+export async function quickDesignFile(
+  directory: string,
+  project: QuickConfiguration["project"],
+): Promise<
+  | { design: LiteralDesign; source: QuickDesignSource; diagnostics: string[] }
+  | undefined
+> {
+  let markdown: string;
+  try {
+    markdown = await readFile(join(directory, "DESIGN.md"), "utf8");
+  } catch {
+    return undefined;
+  }
+  const read = readDesignMd(markdown, "DESIGN.md");
+  const parsed = designTokensSchema.safeParse(read.tokens);
+  const tokens = parsed.success ? parsed.data : [];
+  const components = await loadDesignComponents(directory, project);
+  if (tokens.length === 0 && components.length === 0) return undefined;
+  const kinds: QuickDesignSource["kinds"] = {
+    color: 0,
+    spacing: 0,
+    radius: 0,
+    "control-height": 0,
+    other: 0,
+  };
+  for (const token of tokens) kinds[token.kind] += 1;
+  return {
+    design: {
+      light: await loadTokenDeclarations(directory, undefined, tokens),
+      dark: await loadTokenDeclarations(
+        directory,
+        undefined,
+        tokens.filter((token) => token.kind !== "color"),
+      ),
+      components,
+    },
+    source: {
+      file: "DESIGN.md",
+      tokens: tokens.length,
+      kinds,
+      components: components.length,
+    },
+    diagnostics: read.diagnostics,
+  };
+}
+
+/** The report line naming the design file quick judged against. */
+export function designSourceLines(
+  source: QuickDesignSource,
+  diagnostics: readonly string[],
+): string[] {
+  const { kinds } = source;
+  const counted = [
+    `${kinds.color} colour`,
+    `${kinds.radius} radius`,
+    `${kinds.spacing} spacing`,
+    ...(kinds["control-height"]
+      ? [`${kinds["control-height"]} control height`]
+      : []),
+    ...(kinds.other ? [`${kinds.other} type size`] : []),
+  ].join(", ");
+  return [
+    `Design tokens: ${source.tokens} learned from DESIGN.md (${counted})${source.components ? `, ${source.components} component size(s)` : ""}; colours are judged on light captures.`,
+    ...(diagnostics.length
+      ? [
+          `DESIGN.md values not read: ${diagnostics.slice(0, 5).join("; ")}${diagnostics.length > 5 ? ` (and ${diagnostics.length - 5} more)` : ""}`,
+        ]
+      : []),
+  ];
+}
+
+function withDesignSource<T extends { runDiagnostics?: string[] | undefined }>(
+  coverage: T,
+  designFile: Awaited<ReturnType<typeof quickDesignFile>>,
+): T {
+  if (designFile === undefined) return coverage;
+  return {
+    ...coverage,
+    runDiagnostics: [
+      ...(coverage.runDiagnostics ?? []),
+      ...designSourceLines(designFile.source, designFile.diagnostics),
+    ],
+  };
+}
 
 function defaultRunName(now: Date): string {
   return now.toISOString().replaceAll(":", "-").replaceAll(".", "-");
@@ -141,6 +265,8 @@ type LiteralOptions = {
   label: string;
   /** Refetch pinned Figma frames instead of reusing the cache. */
   refreshDesign?: boolean | undefined;
+  /** Tokens and component sizes from the directory's DESIGN.md. */
+  design?: LiteralDesign | undefined;
   /**
    * Probe each page once at the first viewport in light (quick review).
    * Absent keeps the capture static (page review).
@@ -179,6 +305,7 @@ async function captureLiteralOwned(
       (options.dependencies?.browserLauncher ?? createBrowserLauncher())({
         signal: owner.signal,
         onActivity: owner.stage,
+        onNotice: options.dependencies?.onNotice,
       }),
       (value) => value.close(),
     );
@@ -231,7 +358,15 @@ async function captureLiteralOwned(
         viewport: selected.viewport,
         colorScheme: selected.colorScheme,
         navigationUrl: url,
-        tokens: { status: "not-configured" },
+        tokens:
+          options.design === undefined
+            ? { status: "not-configured" }
+            : selected.colorScheme === "dark"
+              ? options.design.dark
+              : options.design.light,
+        ...(options.design?.components.length
+          ? { designComponents: options.design.components }
+          : {}),
         ...(probe && options.probe !== undefined
           ? {
               probe: true,
@@ -421,6 +556,11 @@ export async function runQuick(options: {
     options.literal === true
       ? undefined
       : await findOptionalProjectDirectory(directory);
+  // A configured project learns its DESIGN.md through system --learn instead.
+  const unconfigured =
+    configured === undefined &&
+    (options.literal !== true ||
+      (await findOptionalProjectDirectory(directory)) === undefined);
   if (configured !== undefined) {
     throw new IdiomError(
       `quick review is unavailable inside configured Idiom project ${configured}; run \`idiom validate\` and then \`idiom review <flow>\` so declared states and project guidance are not bypassed`,
@@ -452,6 +592,9 @@ export async function runQuick(options: {
     design,
     ...(probing ? { probe: { maxControls: QUICK_PROBE_MAX_CONTROLS } } : {}),
   });
+  const designFile = unconfigured
+    ? await quickDesignFile(directory, configuration.project)
+    : undefined;
   const now = options.dependencies?.now ?? (() => new Date());
   const startedAt = now();
   const finalDirectory =
@@ -472,6 +615,7 @@ export async function runQuick(options: {
       checks: checksConfigFrom(configuration.project.checks),
       startedAt,
       label: "quick review",
+      ...(designFile === undefined ? {} : { design: designFile.design }),
       ...(probing
         ? { probe: { budgetMs: probeBudgetMs, safety: "third-party" as const } }
         : {}),
@@ -563,14 +707,17 @@ export async function runQuick(options: {
         ? {}
         : { narrowWidth: reviewed.narrowWidth }),
       outcome,
-      reportCoverage: buildReviewCoverage({
-        collapsedTupleKeys: loaded.collapsedTupleKeys,
-        flow: configuration.flow,
-        project: configuration.project,
-        tuples: loaded.tuples,
-        commit: loaded.commit,
-        interaction,
-      }),
+      reportCoverage: withDesignSource(
+        buildReviewCoverage({
+          collapsedTupleKeys: loaded.collapsedTupleKeys,
+          flow: configuration.flow,
+          project: configuration.project,
+          tuples: loaded.tuples,
+          commit: loaded.commit,
+          interaction,
+        }),
+        designFile,
+      ),
     };
     const { reportPath, htmlReportPath } = await writeReviewReports(
       runDirectory,
@@ -580,6 +727,7 @@ export async function runQuick(options: {
       options.dependencies?.environment ?? process.env,
     ]);
     options.dependencies?.signal?.throwIfAborted();
+    const captureFailures = quickCaptureFailures(loaded.tuples);
     return {
       runDirectory,
       findingsPath,
@@ -589,7 +737,17 @@ export async function runQuick(options: {
       ...reportedCheckCoverage(reviewed.coverage),
       counts,
       interaction,
-      captureFailures: quickCaptureFailures(loaded.tuples),
+      captureFailures,
+      // Deferred findings are real findings beyond the report's cap.
+      designVerdict: quickDesignVerdict({
+        findings: [...findings, ...deferred].map((finding) =>
+          summarizeFinding(finding, { runDirectory }, directory),
+        ),
+        captureFailures,
+        total: counts.total,
+        base: directory,
+      }),
+      ...(designFile === undefined ? {} : { designSource: designFile.source }),
       ...(options.materializeAllDeterministic
         ? { findings, groups, issues }
         : {}),

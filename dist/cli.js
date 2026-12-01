@@ -16,12 +16,26 @@ function nodeVersionProblem(version) {
 }
 
 // src/entry.ts
-var problem = nodeVersionProblem(process.versions.node);
-if (problem !== void 0) {
-  process.stderr.write(`${problem}
-`);
-  process.exitCode = 2;
+if (process.argv[2] === "hook") {
+  try {
+    if (nodeVersionProblem(process.versions.node) === void 0 && process.argv[3] === "post-tool-use" && process.argv.length === 4) {
+      const hooks = await import(new URL("../plugins/claude/hooks/lib.mjs", import.meta.url).href);
+      await hooks.runPostToolUse({
+        cli: [process.execPath, process.argv[1] ?? ""],
+        standDownForPlugin: true
+      });
+    }
+  } catch {
+  }
+  process.exitCode = 0;
 } else {
-  const main = await import(new URL("./main.js", import.meta.url).href);
-  process.exitCode = await main.run();
+  const problem = nodeVersionProblem(process.versions.node);
+  if (problem !== void 0) {
+    process.stderr.write(`${problem}
+`);
+    process.exitCode = 2;
+  } else {
+    const main = await import(new URL("./main.js", import.meta.url).href);
+    process.exitCode = await main.run();
+  }
 }

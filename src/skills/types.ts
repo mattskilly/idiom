@@ -46,6 +46,10 @@ export type UpgradeReport = {
   fixStep?: import("../autobuild/setup.js").AutobuildSetupOutcome;
   /** The finalize step that advances the gate's baseline as builds land. */
   baselineAdvance?: import("../autobuild/setup.js").AutobuildSetupOutcome;
+  /** An Idiom-written `[[landing]]` design-review rule moved to `[[merge]]`. */
+  mergeRule?: import("../autobuild/setup.js").AutobuildSetupOutcome;
+  /** Idiom's Claude Code PostToolUse hook in .claude/settings.json. */
+  claudeHook?: import("../autobuild/setup.js").AutobuildSetupOutcome;
   /** --yes wired the gate: its first baseline, recorded at clean HEAD or named as the next step. */
   firstBaseline?: import("../autobuild/first-baseline.js").FirstBaselineOutcome;
   projectDirectory: string;

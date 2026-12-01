@@ -612,3 +612,56 @@ test("CLI: scorecard --json names the window, counts and rates", async () => {
   expect(bad).not.toBe(0);
   expect(stderr.join("")).toContain("--weeks must be a whole number");
 });
+
+test("person ratings give per-rule precision with n, unsure excluded", async () => {
+  const { project, git } = await fixtureProject();
+  const rating = (
+    fingerprint: string,
+    rule: string | undefined,
+    answer: string,
+  ) =>
+    JSON.stringify({
+      version: 1,
+      finding: { id: `finding-${fingerprint}`, fingerprint },
+      ...(rule === undefined ? {} : { rule }),
+      runId: "2026-11-10T10-00-00-000Z",
+      answer,
+      at: "2026-11-10T11:00:00.000Z",
+      rater: "person",
+    });
+  await writeFile(
+    join(project, ".idiom", "ratings.jsonl"),
+    `${[
+      rating("a", "contrast", "real"),
+      rating("b", "contrast", "real"),
+      rating("c", "contrast", "real"),
+      rating("d", "contrast", "wrong"),
+      rating("e", "contrast", "unsure"),
+      rating("f", "idiom:orphan-word", "unsure"),
+      rating("g", undefined, "wrong"),
+    ].join("\n")}\n`,
+  );
+  const { card, text } = await scorecardCommand({ project, now: NOW, git });
+  expect(card.ratings.rules).toEqual([
+    { rule: "contrast", real: 3, wrong: 1, unsure: 1, n: 4, precision: 0.75 },
+    { rule: "critique", real: 0, wrong: 1, unsure: 0, n: 1, precision: 0 },
+    {
+      rule: "idiom:orphan-word",
+      real: 0,
+      wrong: 0,
+      unsure: 1,
+      n: 0,
+      precision: null,
+    },
+  ]);
+  expect(card.ratings.overall).toMatchObject({ n: 5, precision: 0.6 });
+  expect(text).toContain(
+    [
+      "Rated by a person (real ÷ (real + wrong); unsure excluded; every rating on record)",
+      "  contrast          3 real, 1 wrong — 75% (n=4); 1 unsure",
+      "  critique          0 real, 1 wrong — 0% (n=1)",
+      "  idiom:orphan-word no real/wrong ratings (1 unsure)",
+      "  All rules         3 real, 2 wrong — 60% (n=5); 2 unsure",
+    ].join("\n"),
+  );
+});

@@ -2,6 +2,7 @@ import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { defaultConfirmation } from "../confirmation.js";
 import { applyWrites, unchanged } from "../skills/paths.js";
+import { CLAUDE_HOOK_REMOVAL } from "./claude-hook.js";
 import { defaultSelection, planWiring, validateWiringOptions } from "./plan.js";
 import type {
   SelectWiring,
@@ -106,7 +107,7 @@ export function renderWiringPlan(plan: WiringPlan): string {
       `  or on macOS print a launchd agent with: ${plan.schedule.launchd}`,
     );
   lines.push(
-    "Skipped surfaces stay unchanged. Remove idiom:wiring:<name>:begin/end sections to reverse wiring (docs/commands.md#wire-agents-ci-hooks-and-autobuild).",
+    `Skipped surfaces stay unchanged. Remove idiom:wiring:<name>:begin/end sections to reverse wiring; ${CLAUDE_HOOK_REMOVAL} (or set agent.hooks to false and rerun idiom init --wire) (docs/commands.md#wire-agents-ci-hooks-and-autobuild).`,
   );
   return `${lines.join("\n")}\n`;
 }

@@ -6,8 +6,10 @@ import { readIdentifiedDecisions } from "../decisions/log.js";
 import { type DigestRecord, readDigestRecord } from "../digest/record.js";
 import { readLearnedLog } from "../learn/misses.js";
 import { type LedgerEntry, ledgerPath, readLedger } from "../nightly/ledger.js";
+import { readRatings } from "../rate/store.js";
 import { storedRunsNewestFirst } from "../review/artifacts.js";
 import type { LearnedEntry } from "../schemas/learned.js";
+import type { Rating } from "../schemas/rating.js";
 import { loadDeclaredSurfaceFlows, loadProjectContext } from "../validation.js";
 import {
   repositoryProjectPath,
@@ -22,6 +24,8 @@ export type ScorecardInputs = {
   ledger: LedgerEntry[];
   learned: LearnedEntry[];
   decisions: IdentifiedDecision[];
+  /** Person ratings from `idiom rate`, one per finding. */
+  ratings: Rating[];
   flowSurfaces: Map<string, string>;
   warnings: string[];
 };
@@ -87,7 +91,7 @@ async function flowSurfaces(
 /**
  * What the scorecard reads, all of it already on disk: stored digest records
  * (the project's and the watch tree's), the filing ledger, the learned log and
- * the decision log. Reads only; never writes.
+ * the decision log and person ratings. Reads only; never writes.
  */
 export async function loadScorecardInputs(options: {
   projectDirectory: string;
@@ -121,6 +125,9 @@ export async function loadScorecardInputs(options: {
     ledger,
     learned: await readLearnedLog(projectDirectory),
     decisions: await readIdentifiedDecisions(projectDirectory),
+    ratings: (
+      await readRatings(projectDirectory).catch(() => ({ ratings: [] }))
+    ).ratings,
     flowSurfaces: await flowSurfaces(projectDirectory),
     warnings,
   };

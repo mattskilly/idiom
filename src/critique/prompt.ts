@@ -1,4 +1,9 @@
 import {
+  type SurfaceKind,
+  surfaceKindSummary,
+  surfaceKinds,
+} from "../surface-kind.js";
+import {
   boundDeterministicFindings,
   deterministicOmissionMarker,
 } from "./deterministic-bound.js";
@@ -174,6 +179,35 @@ function section(label: string, value: unknown): string {
   return `## ${label}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`;
 }
 
+/**
+ * What each kind of surface in the request is for. Empty when the input has
+ * none, so page-review prompts are unchanged.
+ */
+function surfaceKindSection(entries: CritiqueInput["surfaceKinds"]): string[] {
+  if (entries === undefined || entries.length === 0) return [];
+  const byKind = new Map<SurfaceKind, string[]>();
+  for (const entry of entries) {
+    const states = byKind.get(entry.kind) ?? [];
+    if (!states.includes(entry.state)) states.push(entry.state);
+    byKind.set(entry.kind, states);
+  }
+  const lines = surfaceKinds
+    .filter((kind) => byKind.has(kind))
+    .map(
+      (kind) =>
+        `- ${kind}: ${surfaceKindSummary[kind]} States: ${(byKind.get(kind) ?? []).join(", ")}.`,
+    );
+  return [
+    section(
+      "Surface kind",
+      [
+        ...lines,
+        "Weigh each finding by what that kind of surface is for.",
+      ].join("\n"),
+    ),
+  ];
+}
+
 export function critiquePrompt(
   input: CritiqueInput,
   screenshots: ScreenshotRef[],
@@ -310,6 +344,7 @@ export function critiquePrompt(
     "You are Idiom's narrow product-design critique adapter. Return only the requested JSON object.",
     section("Flow", input.flow),
     section("Declared surface", input.surface ?? "not declared"),
+    ...surfaceKindSection(input.surfaceKinds),
     section("Flow intent", input.intent),
     section("PRODUCT.md", input.productMd),
     section("DESIGN.md", input.designMd),

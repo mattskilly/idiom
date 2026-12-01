@@ -33,6 +33,9 @@ export type CalibrationResult = {
 };
 
 export type FindingVerdict = {
+  removalAuthorization?:
+    | import("../interaction-contract/schema.js").ContractAuthorization
+    | undefined;
   finding: Finding;
   acceptance: AcceptanceResult;
   status: "fixed" | "reproduced" | "unverifiable";
@@ -41,6 +44,7 @@ export type FindingVerdict = {
 };
 
 export type VerificationEvaluation = {
+  rulesRun: import("../checks/types.js").DeterministicCheckId[];
   calibrations: CalibrationResult[];
   findings: FindingVerdict[];
   newBlockers: string[];
@@ -530,6 +534,17 @@ export function evaluateVerification(options: {
     .map(([, candidate]) => candidate.label)
     .sort();
   return {
+    rulesRun: [
+      ...new Set(
+        runDeterministicChecks(
+          options.currentB,
+          options.expectedTupleKeys,
+          options.checksConfig,
+        )
+          .coverage.filter((e) => e.coverage.status === "ran")
+          .map((e) => e.coverage.check),
+      ),
+    ],
     calibrations,
     findings,
     newBlockers,

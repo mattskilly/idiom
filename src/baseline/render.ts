@@ -1,5 +1,6 @@
 import type { AcknowledgementLapse } from "../decisions/acknowledgements.js";
 import { basisDescription } from "../findings/presentation.js";
+import { stressFindingTag } from "../stress/select.js";
 import type { BaselineComparisonSummary, SummaryFinding } from "./summary.js";
 
 /** The comparison headline: a stored baseline, or the build's base. */
@@ -60,7 +61,7 @@ export function acknowledgementLines(
 
 export function renderFindingDetails(findings: SummaryFinding[]): string[] {
   return findings.flatMap((finding, index) => [
-    `${index + 1}. [${finding.severity}] ${finding.category} — ${finding.where}${finding.selector === undefined ? "" : ` — ${finding.selector}`}`,
+    `${index + 1}. [${finding.severity}] ${finding.category} — ${finding.where}${finding.selector === undefined ? "" : ` — ${finding.selector}`}${finding.stress === undefined ? "" : ` ${stressFindingTag(finding.stress)}`}`,
     `   Basis: ${basisDescription(finding)}`,
     `   Problem: ${finding.problem}`,
     ...finding.fix.map((line) => `   Done when: ${line}`),

@@ -217,7 +217,7 @@ and the [MCP repair sequence](mcp.md#repair-sequence).
 
 ## Worked example: an 8px card rendered at 12px
 
-Install Idiom and its matching Chromium browser as in the [README](../README.md#browser-setup).
+Install Idiom as in the [README](../README.md); the browser installs itself on the first capture.
 Use a disposable directory. Run `idiom init --yes` there; retain the generated
 project configuration and PRODUCT.md/DESIGN.md. Configure the project with a
 `desktop` viewport (1440×900), light color scheme and no `checks.scales` for this

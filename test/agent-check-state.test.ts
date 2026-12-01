@@ -171,3 +171,13 @@ test("empty globs and invalid configuration suppress recording without affecting
   await completeCheckRecording(undefined, coverage);
   await expect(state(project)).rejects.toThrow();
 });
+
+test("a complete check publishes its turn-end blocking count as state.check.open", async () => {
+  const project = await fixture();
+  const recording = await beginCheckRecording({ project, flow: "studio" });
+  await completeCheckRecording(recording, coverage, undefined, { open: 2 });
+  expect((await state(project)).check.open).toBe(2);
+  const again = await beginCheckRecording({ project, flow: "studio" });
+  await completeCheckRecording(again, coverage);
+  expect((await state(project)).check.open).toBeUndefined();
+});

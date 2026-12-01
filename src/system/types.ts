@@ -1,32 +1,15 @@
 import type { StandingProhibition } from "../decisions/prohibitions.js";
 import type { ReportCoverage } from "../report/coverage.js";
 import type { RulingResolution } from "../schemas/ruling.js";
+import type { SystemTokens } from "./token-types.js";
 
-export type TokenResolution =
-  | { status: "available" }
-  | { status: "unavailable"; reason: string };
-
-export type SystemToken = {
-  base?: boolean | undefined;
-  kind?: import("./learn/schema.js").TokenKind | undefined;
-  source?: import("./learn/schema.js").DesignToken["source"] | undefined;
-  theme?: string | undefined;
-  resolved?: string | undefined;
-  environment?: Record<string, string> | undefined;
-  name: string;
-  value: string;
-  resolution: TokenResolution;
-};
-
-export type SystemTokens =
-  | { status: "not-configured" }
-  | {
-      status: "configured";
-      source: string;
-      tokens: SystemToken[];
-      declarations?: import("./learn/types.js").ExtractedToken[] | undefined;
-      environment: Record<string, string>;
-    };
+// Token types live apart so verify's source graph can use them without the
+// report and decision modules this file also describes.
+export type {
+  SystemToken,
+  SystemTokens,
+  TokenResolution,
+} from "./token-types.js";
 
 export type EvidenceCoordinate = {
   flow: string;

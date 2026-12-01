@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -287,3 +287,39 @@ test("quick failure replay stays local and probe:false omits it", async () => {
   if (disabled.version !== 2) throw new Error("wrong version");
   expect(disabled.probe?.failureReplay).toBeUndefined();
 }, 90000);
+
+test("quick judges token drift against a shared-layout DESIGN.md in a real browser", async () => {
+  const site = await serve((_url, respond) =>
+    respond(
+      `<!doctype html><html lang="en"><title>Harbor</title><body style="margin:0;background:#ffffff;color:#1c1c1f;font:16px sans-serif"><main style="padding:24px"><h1 style="color:#ff00aa">Harbor</h1><p>Calm, blue-led.</p><button style="background:#1a5fb4;color:#ffffff;border:0;border-radius:4px;height:40px;padding:0 16px">Book</button></main></body></html>`,
+    ),
+  );
+  const directory = await temporaryDirectory();
+  await writeFile(
+    join(directory, "DESIGN.md"),
+    await readFile(
+      join(import.meta.dirname, "fixtures", "shared-design-file", "DESIGN.md"),
+    ),
+  );
+  const result = await runQuick({
+    urls: [`${site.origin}/`],
+    literal: true,
+    viewports: ["desktop"],
+    probe: false,
+    cwd: directory,
+    out: join(directory, "run"),
+  });
+  const light = await observations(result.runDirectory, "light");
+  if (light.version !== 2) throw new Error("expected version 2");
+  expect(light.tokens.status).toBe("configured");
+  expect(
+    light.tokens.status === "configured" && light.tokens.typedValues?.length,
+  ).toBeGreaterThan(0);
+  const drift = result.designVerdict.findings.filter(
+    (finding) => finding.rule === "token-drift",
+  );
+  expect(drift.length).toBeGreaterThan(0);
+  expect(drift.some((finding) => finding.element?.includes("h1"))).toBe(true);
+  expect(drift.every((finding) => finding.fixedWhen.length > 0)).toBe(true);
+  expect(result.designSource?.file).toBe("DESIGN.md");
+}, 180_000);

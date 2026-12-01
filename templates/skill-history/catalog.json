@@ -320,6 +320,18 @@
         "idiom-verify/SKILL.md": "cda0b7f3cd2ee3b6df33eb7b92dac96136510923c2e326ba8073310e7cf60805",
         "idiom-fix/SKILL.md": "53a1db8b1554887da2f012286703bd45053037d3218355ef93a52c7e437c06ba"
       }
+    },
+    {
+      "version": "0.25.1",
+      "tag": "v0.25.1",
+      "tagObject": "6b05b539f0ed52481fd6e876680b5992c2fe0516",
+      "commit": "920a782632547511d9482e15f4d50781f2a5b3c3",
+      "files": {
+        "idiom/SKILL.md": "93e739cdbda0cbbad7f19f27833efa90ca2348f8ad3efc0708741fcc650c3da8",
+        "idiom/init.md": "f34ee3aeeb50aa172572ba38efd4197c5a1b60a6616031f1a886c4055020a2a0",
+        "idiom-verify/SKILL.md": "cda0b7f3cd2ee3b6df33eb7b92dac96136510923c2e326ba8073310e7cf60805",
+        "idiom-fix/SKILL.md": "53a1db8b1554887da2f012286703bd45053037d3218355ef93a52c7e437c06ba"
+      }
     }
   ]
 }

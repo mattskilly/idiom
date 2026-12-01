@@ -32,6 +32,8 @@ export type SummaryFinding = {
   occurrenceOnly?: boolean | undefined;
   /** Tracked elsewhere: shown, never counted toward --fail-on or as new. */
   acknowledged?: { reference: string; until?: string | undefined } | undefined;
+  /** The stress profile whose capture caused this finding. */
+  stress?: Finding["stress"] | undefined;
 };
 /** Relative to the working directory when inside it, absolute otherwise. */
 export function displayPath(base: string, absolute: string): string {
@@ -59,6 +61,7 @@ export function summarizeFinding(
     category: finding.category,
     ...(finding.rule === undefined ? {} : { rule: finding.rule }),
     ...(finding.groupKey === undefined ? {} : { groupKey: finding.groupKey }),
+    ...(finding.stress === undefined ? {} : { stress: { ...finding.stress } }),
     where: `${finding.state}/${finding.viewport}${finding.colorScheme === undefined ? "" : `/${finding.colorScheme}`}`,
     ...(selector === undefined ? {} : { selector }),
     problem: finding.explanation,
@@ -135,6 +138,7 @@ export async function summarizeBaselineComparison(
       (finding) => isGateOpen(finding) && finding.acknowledgement === undefined,
     ),
   });
+  result.receiptBaseline = comparison.receiptBaseline;
   const materialKeys = new Set(material.map(occurrenceKey));
   const deferredKeys = new Set(result.deferredFindings.map(occurrenceKey));
   const summarize = (finding: Finding): SummaryFinding => ({
@@ -155,13 +159,14 @@ export async function summarizeBaselineComparison(
     preExisting: comparison.preExisting.length,
     preExistingFindings: comparison.preExisting.map(summarize),
     fixed: comparison.fixed.map(
-      ({ fingerprint, severity, category, rule, where, selector }) => ({
+      ({ fingerprint, severity, category, rule, where, selector, within }) => ({
         fingerprint,
         severity,
         category,
         rule,
         where,
         selector,
+        ...(within?.length ? { within } : {}),
       }),
     ),
     baseline: comparison.baseline,

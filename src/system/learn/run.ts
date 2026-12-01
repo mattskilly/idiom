@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
-import { chromium } from "playwright";
+import { launchDefaultChromium } from "../../capture/launch.js";
 import type { FigmaDependencies } from "../../design/figma/client.js";
 import type { FigmaRef } from "../../design/figma/url.js";
 import { IdiomError } from "../../errors.js";
@@ -99,7 +99,7 @@ async function prepareLearning(
   };
   if (model.drift && extraction.tokens.length) {
     const browser = await (
-      dependencies.launchBrowser ?? (() => chromium.launch({ headless: true }))
+      dependencies.launchBrowser ?? (() => launchDefaultChromium())
     )();
     try {
       const page = await browser.newPage();

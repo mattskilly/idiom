@@ -26,7 +26,9 @@ import type {
   ModelFindingCandidate,
 } from "../src/critique/types.js";
 import { appendDecision } from "../src/decisions/log.js";
+import { latestReceiptRecord } from "../src/receipt/record.js";
 import { type Finding, findingSchema } from "../src/schemas/finding.js";
+import { idiomSkillFileNames } from "../src/templates.js";
 import { IDIOM_VERSION_DISPLAY } from "../src/version.js";
 
 import { productionFixture } from "./production-support.js";
@@ -300,7 +302,9 @@ test("the documented init command scaffolds a target repository", async () => {
     },
   );
   expect(code).toBe(0);
-  expect(stdout.join("")).toContain("11 created");
+  expect(stdout.join("")).toContain(
+    `${9 + idiomSkillFileNames.length} created`,
+  );
   await expect(access(join(target, "PRODUCT.md"))).resolves.toBeUndefined();
   await expect(
     access(join(target, ".idiom", "project.json")),
@@ -915,7 +919,7 @@ test("capture refuses an existing relative --out in the invoking directory", asy
   });
 });
 
-test("verify parses its required options and reports the distinct no-findings outcome", async () => {
+test("verify parses its required options and reports an unjudged no-findings run without a before capture", async () => {
   const fixture = await captureFixture(false);
   const spec = join(fixture.directory, "spec.md");
   const out = join(fixture.directory, ".idiom", "reports", "verify-empty");
@@ -947,12 +951,25 @@ test("verify parses its required options and reports the distinct no-findings ou
       },
     },
   );
-  expect(code).toBe(0);
-  expect(stdout.join("")).toContain(
-    "Verified fixture: no-findings (0 finding(s))",
-  );
+  expect(code).toBe(3);
+  expect(stdout.join("")).toContain("Verified fixture: failed (0 finding(s))");
   expect(stdout.join("")).toContain(join(out, "before-after.md"));
-  expect(stderr).toEqual([]);
+  expect(stderr.join("\n")).toContain("contract: unjudged");
+  expect(
+    (await latestReceiptRecord(join(fixture.directory, ".idiom/reports")))
+      ?.record.outcome,
+  ).toBe("not-judged");
+  stdout.length = 0;
+  expect(
+    await run(
+      ["node", "idiom", "receipt", "--project", fixture.directory, "--json"],
+      { stdout: (m) => stdout.push(m), stderr: (m) => stderr.push(m) },
+    ),
+  ).toBe(0);
+  const receipt = JSON.parse(stdout.join(""));
+  expect(receipt).toMatchObject({ kind: "verify", outcome: "not-judged" });
+  await expect(access(receipt.markdownPath)).resolves.toBeUndefined();
+  await expect(access(receipt.htmlPath)).resolves.toBeUndefined();
 });
 
 test("capture publishes aggregate failures before exiting 1", async () => {
@@ -2034,4 +2051,71 @@ test("check --probe-budget parses non-negative milliseconds and needs a fresh ca
     );
   }
   expect(await readdir(join(f.directory, ".idiom", "reports"))).toEqual([]);
+});
+
+test("receipt with no record explains which producer to run", async () => {
+  const fixture = await captureFixture(false),
+    err: string[] = [];
+  expect(
+    await run(["node", "idiom", "receipt", "--project", fixture.directory], {
+      stdout: () => {},
+      stderr: (m) => err.push(m),
+    }),
+  ).toBe(1);
+  expect(err.join("\n")).toContain(
+    "no verify or gate run to make a receipt from",
+  );
+});
+
+test("a receipt I/O failure preserves unjudged verification and emits one warning", async () => {
+  const fixture = await captureFixture(false);
+  await mkdir(join(fixture.directory, ".idiom/reports"), { recursive: true });
+  await writeFile(
+    join(fixture.directory, ".idiom/reports/.receipts"),
+    "not a directory",
+  );
+  const spec = join(fixture.directory, "empty-spec.md");
+  await writeFile(spec, "No embedded findings.");
+  const err: string[] = [];
+  expect(
+    await run(
+      [
+        "node",
+        "idiom",
+        "verify",
+        "fixture",
+        "--project",
+        fixture.directory,
+        "--spec",
+        spec,
+      ],
+      { stdout: () => {}, stderr: (m) => err.push(m) },
+    ),
+  ).toBe(3);
+  expect(
+    err.filter((line) =>
+      line.includes("Warning: receipt could not be recorded:"),
+    ),
+  ).toHaveLength(1);
+  expect(err.join("\n")).toContain("contract: unjudged");
+});
+
+test("check validates stress profiles and incompatible capture flags before setup", async () => {
+  for (const [args, message] of [
+    [["--stress", "unknown"], "put the flow before --stress"],
+    [["--stress", "--gate"], "checks"],
+    [["--stress", "--changed"], "checks"],
+    [["--stress", "--from", "stored"], "fresh capture"],
+    [["--stress", "--ref", "HEAD"], "fresh capture"],
+    [["--stress", "--latest"], "fresh capture"],
+  ] as const) {
+    const errors: string[] = [];
+    expect(
+      await run(["node", "idiom", "check", "fixture", ...args], {
+        stdout: () => {},
+        stderr: (line) => errors.push(line),
+      }),
+    ).toBe(1);
+    expect(errors.join("\n")).toContain(message);
+  }
 });

@@ -147,7 +147,7 @@ test("the CLI exits 0 on a passing app and 2 on a failing one; --json parses", a
   const json = JSON.parse(stdout.join("")) as DoctorReport;
   expect(json.ok).toBe(true);
   expect(json.surfaces?.initialized).toBe(true);
-  expect(json.surfaces?.entries).toHaveLength(12);
+  expect(json.surfaces?.entries).toHaveLength(14);
   for (const id of [
     "autobuild-plan",
     "autobuild-implement",

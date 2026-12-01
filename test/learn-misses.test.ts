@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { afterEach, expect, test } from "vitest";
+import { BROWSER_INSTALL_START_LINE } from "../src/capture/browser-install.js";
 import { observePage } from "../src/checks/observe.js";
 import { run } from "../src/cli.js";
 import {
@@ -42,9 +43,18 @@ import { renderReport } from "../src/review/report.js";
 import type { LearnedEntry } from "../src/schemas/learned.js";
 import { projectSchema } from "../src/schemas/project.js";
 import { storedRun, studioProject } from "./stored-run-support.js";
+import {
+  armLaunchError,
+  armMissingOnce,
+  disarm,
+  expectInstallFailure,
+  missing,
+  optOuts,
+} from "./support/missing-browser.js";
 
 const directories: string[] = [];
 afterEach(async () => {
+  disarm();
   await Promise.all(
     directories
       .splice(0)
@@ -818,4 +828,68 @@ test("--list shows coverage (open, rule, fixture) and whether each state is matc
     "open/proposed",
   ]);
   expect(json.summary).toMatchObject({ logged: 4, open: 2, coveredByMark: 2 });
+});
+
+async function browserInstallFixture() {
+  const { project, commit } = await studioProject(directories);
+  await storedRun(project, runId, commit, [
+    {
+      state: "editor",
+      html: "before.html",
+      content: '<span class="dot">Dot</span>',
+    },
+  ]);
+  await log(project, [entry({ capture: { runId, viewport: "desktop" } })]);
+  return { project, id: "learned-1", out: join(await temp(), "fixture") };
+}
+test("learn fixture installs a missing browser and retries once", async () => {
+  const options = await browserInstallFixture();
+  const armed = armMissingOnce();
+  const result = await learnFixtureCommand(options);
+  expect(await readFile(result.paths[0] as string, "utf8")).toContain(
+    'class="dot"',
+  );
+  expect(armed.launch).toHaveBeenCalledTimes(2);
+  expect(armed.install).toHaveBeenCalledTimes(1);
+  expect(armed.notices).toEqual([
+    BROWSER_INSTALL_START_LINE,
+    expect.stringMatching(/^Browser installed /),
+  ]);
+});
+test("learn fixture preserves unrelated launch errors", async () => {
+  const options = await browserInstallFixture();
+  const error = new Error("boom");
+  const armed = armLaunchError(error);
+  await expect(learnFixtureCommand(options)).rejects.toBe(error);
+  expect(armed.launch).toHaveBeenCalledTimes(1);
+  expect(armed.install).not.toHaveBeenCalled();
+});
+for (const optOut of optOuts)
+  test(`learn fixture: ${optOut.label}`, async () => {
+    const options = await browserInstallFixture();
+    const error = missing();
+    const armed = armLaunchError(error, optOut);
+    const failure = await learnFixtureCommand(options).catch(
+      (error: unknown) => error,
+    );
+    expectInstallFailure(failure);
+    expect(failure.detail).toBe(error.message);
+    expect(armed.launch).toHaveBeenCalledTimes(1);
+    expect(armed.install).not.toHaveBeenCalled();
+    expect(armed.notices).toEqual([]);
+  });
+test("learn fixture bypasses installation for an injected launch", async () => {
+  const options = await browserInstallFixture();
+  const armed = armMissingOnce();
+  const error = missing();
+  await expect(
+    learnFixtureCommand({
+      ...options,
+      launch: async () => {
+        throw error;
+      },
+    }),
+  ).rejects.toBe(error);
+  expect(armed.launch).not.toHaveBeenCalled();
+  expect(armed.install).not.toHaveBeenCalled();
 });

@@ -6,13 +6,20 @@ import {
   type Acknowledgement,
   acknowledgementSchema,
   attributionCorrectionSchema,
+  type CorrectionDecision,
+  contractRemovalDecisionSchema,
+  correctionDecisionSchema,
   type Decision,
   type DecisionLogEntry,
   decisionLogEntrySchema,
   decisionSchema,
+  type IntentDecision,
+  intentDecisionSchema,
   isAcknowledgement,
   type OrdinaryDecision,
+  type Ratification,
   type RulingDecision,
+  ratificationSchema,
   rulingDecisionSchema,
 } from "../schemas/decision.js";
 import type { Finding } from "../schemas/finding.js";
@@ -38,6 +45,10 @@ export function decisionLogPath(projectDirectory: string): string {
 export const knownDecisionTypes: readonly string[] = [
   "ruling",
   "reattribute",
+  "ratify",
+  "contract-removal",
+  "intent",
+  "correction",
   ...decisionSchema.shape.decision.options,
   ...acknowledgementSchema.shape.decision.options,
 ];
@@ -106,9 +117,17 @@ export function entryIssues(
       ? acknowledgementSchema
       : kind === "reattribute"
         ? attributionCorrectionSchema
-        : kind === "ruling"
-          ? rulingDecisionSchema
-          : decisionSchema;
+        : kind === "contract-removal"
+          ? contractRemovalDecisionSchema
+          : kind === "ratify"
+            ? ratificationSchema
+            : kind === "intent"
+              ? intentDecisionSchema
+              : kind === "correction"
+                ? correctionDecisionSchema
+                : kind === "ruling"
+                  ? rulingDecisionSchema
+                  : decisionSchema;
   const branch = schema.safeParse(value);
   return branch.success ? issues : branch.error.issues;
 }
@@ -308,6 +327,62 @@ export async function appendDecisionBatch(
     );
   }
   return path;
+}
+
+/** Ratifications of loosened check settings, in log order. */
+export async function readRatifications(
+  projectDirectory: string,
+): Promise<Ratification[]> {
+  return (await readRawDecisionLog(projectDirectory)).flatMap(({ record }) =>
+    record.decision === "ratify" ? [record] : [],
+  );
+}
+
+export async function appendRatifications(
+  projectDirectory: string,
+  records: Ratification[],
+): Promise<string> {
+  return appendDecisionBatch(
+    projectDirectory,
+    records.map((record) => ratificationSchema.parse(record)),
+  );
+}
+
+/** Design-intent answers recorded by `idiom start`, in log order. */
+export async function readIntentDecisions(
+  projectDirectory: string,
+): Promise<IntentDecision[]> {
+  return (await readRawDecisionLog(projectDirectory)).flatMap(({ record }) =>
+    record.decision === "intent" ? [record] : [],
+  );
+}
+
+export async function appendIntentDecisions(
+  projectDirectory: string,
+  records: IntentDecision[],
+): Promise<string> {
+  return appendDecisionBatch(
+    projectDirectory,
+    records.map((record) => intentDecisionSchema.parse(record)),
+  );
+}
+
+/** Answers to learned-correction proposals, in log order. */
+export async function readCorrectionDecisions(
+  projectDirectory: string,
+): Promise<CorrectionDecision[]> {
+  return (await readRawDecisionLog(projectDirectory)).flatMap(({ record }) =>
+    record.decision === "correction" ? [record] : [],
+  );
+}
+
+export async function appendCorrectionDecision(
+  projectDirectory: string,
+  record: CorrectionDecision,
+): Promise<string> {
+  return appendDecisionBatch(projectDirectory, [
+    correctionDecisionSchema.parse(record),
+  ]);
 }
 
 export async function appendAcknowledgement(options: {

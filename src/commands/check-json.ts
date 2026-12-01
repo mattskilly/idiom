@@ -12,6 +12,21 @@ import { conditionLine } from "../unattended/condition.js";
 import type { CheckSummary } from "./check.js";
 import type { ChangedCheckResult } from "./check-changed.js";
 import type { GatePlanOnlyResult, GateRunResult } from "./check-gate.js";
+import {
+  changedDesignVerdict,
+  checkDesignVerdict,
+  type DesignVerdictOptions,
+  gateDesignVerdict,
+  gateSkipDesignVerdict,
+} from "./design-verdict.js";
+
+/** `idiom check <flow> --json`: the summary plus the design verdict. */
+export function checkJson(
+  summary: CheckSummary,
+  options: DesignVerdictOptions,
+) {
+  return { ...summary, designVerdict: checkDesignVerdict(summary, options) };
+}
 
 /**
  * `verdict: "deferred"` plus every timed-out tuple and every tuple the run
@@ -76,17 +91,24 @@ function selectionJson(output: ChangedCheckResult) {
 }
 
 /** `idiom check --changed --json`. */
-export function changedCheckJson(output: ChangedCheckResult) {
+export function changedCheckJson(
+  output: ChangedCheckResult,
+  options: DesignVerdictOptions,
+) {
   return {
     ...aggregateDeferral(checkedEntries(output)),
     ...selectionJson(output),
     ...probeCoverageJson(output),
     ...(output.budget === undefined ? {} : { budget: output.budget }),
+    designVerdict: changedDesignVerdict(output, options),
   };
 }
 
 /** `idiom check --gate --json` when no changed path reaches a rendered page. */
-export function gateSkipJson(result: GateSkipResult) {
+export function gateSkipJson(
+  result: GateSkipResult,
+  options: Pick<DesignVerdictOptions, "failOn">,
+) {
   return {
     gate: {
       skipped: true as const,
@@ -95,6 +117,29 @@ export function gateSkipJson(result: GateSkipResult) {
       line: result.line,
       files: result.files,
       allFlows: result.allFlows,
+    },
+    ...integrityJson(result.integrity),
+    designVerdict: gateSkipDesignVerdict(result, options),
+  };
+}
+
+/** Loosened config and vendored edits, when there are any. */
+function integrityJson(
+  integrity: GateRunResult["integrity"] | GateSkipResult["integrity"],
+) {
+  if (
+    integrity === undefined ||
+    (integrity.loosened.length === 0 && integrity.vendored.length === 0)
+  )
+    return {};
+  return {
+    integrity: {
+      loosened: integrity.loosened,
+      vendored: integrity.vendored.map(({ path, kind, detail }) => ({
+        path,
+        kind,
+        detail,
+      })),
     },
   };
 }
@@ -114,7 +159,10 @@ export function gatePlanOnlyJson(result: GatePlanOnlyResult) {
  * `idiom check --gate --json` for a gate that ran. decisionNeeded is the
  * merged pending questions, exactly as `decide --pending` prints them.
  */
-export function gateRunJson(result: GateRunResult) {
+export function gateRunJson(
+  result: GateRunResult,
+  options: DesignVerdictOptions,
+) {
   const output = result.changed;
   const decisionNeeded = mergePending(
     checkedEntries(output).flatMap(
@@ -131,12 +179,22 @@ export function gateRunJson(result: GateRunResult) {
       comparisons: result.comparisons,
       timing: result.timing,
     },
+    interactionContract: {
+      version: 1 as const,
+      comparisons: checkedEntries(output).flatMap(
+        (entry) => entry.summary.interactionContract?.comparisons ?? [],
+      ),
+      unjudgedStates: checkedEntries(output).flatMap(
+        (entry) => entry.summary.interactionContract?.unjudgedStates ?? [],
+      ),
+    },
     ...aggregateDeferral(checkedEntries(output)),
     ...verdictJson(result),
     decisionNeeded,
     decisionQuestion: decisionQuestion(decisionNeeded),
     ...selectionJson(output),
     ...probeCoverageJson(output),
+    ...integrityJson(result.integrity),
     ...(result.conditions.length === 0
       ? {}
       : {
@@ -150,6 +208,7 @@ export function gateRunJson(result: GateRunResult) {
             ...(condition.advisory === true ? { advisory: true } : {}),
           })),
         }),
+    designVerdict: gateDesignVerdict(result, options),
   };
 }
 
@@ -160,6 +219,9 @@ function verdictJson(result: GateRunResult) {
   return {
     verdict: verdict.kind,
     verdictReason: verdict.reason,
+    ...(verdict.unjudgedStates?.length
+      ? { unjudgedStates: verdict.unjudgedStates }
+      : {}),
     ...(verdict.unjudgedFlows.length
       ? { unjudgedFlows: verdict.unjudgedFlows }
       : {}),

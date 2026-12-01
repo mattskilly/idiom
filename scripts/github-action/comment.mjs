@@ -1,12 +1,21 @@
 import { appendFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { flowsOf, gate, markdown, readJson, validateEvent } from "./common.mjs";
-
+import {
+  flowsOf,
+  fullSha,
+  gate,
+  markdown,
+  readJson,
+  validateEvent,
+} from "./common.mjs";
 import { comparisonDetails, presentation } from "./presentation.mjs";
+import { renderQuickComment } from "./quick.mjs";
 
 export const marker = "<!-- idiom-regression-guard -->";
 export function renderComment(result, artifactUrl) {
+  if (result.reviewMode === "quick")
+    return renderQuickComment(result, artifactUrl);
   let shortened = false;
   // Escape each complete Unicode codepoint before budgeting, never half an entity,
   // Markdown escape, or surrogate pair. Full source text remains in index.html.
@@ -248,6 +257,61 @@ export async function upsertComment({
   return comment;
 }
 
+export async function deploymentPullRequest({
+  fetch: request = globalThis.fetch,
+  api = "https://api.github.com",
+  repository,
+  token,
+  head,
+}) {
+  if (
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "") ||
+    !fullSha(head) ||
+    !token
+  )
+    throw new Error(
+      "deployment PR lookup requires repository, full SHA and token",
+    );
+  const matches = new Map();
+  for (let page = 1; ; page++) {
+    const response = await request(
+      `${api}/repos/${repository}/commits/${head}/pulls?per_page=100&page=${page}`,
+      {
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2026-03-10",
+        },
+      },
+    );
+    if (response.status !== 200)
+      throw new Error(`associated PR lookup failed (${response.status})`);
+    const prs = await response.json();
+    if (
+      !Array.isArray(prs) ||
+      prs.some(
+        (pr) =>
+          !Number.isSafeInteger(pr?.number) ||
+          pr.number < 1 ||
+          !["open", "closed"].includes(pr.state) ||
+          !fullSha(pr.head?.sha) ||
+          typeof pr.head?.repo?.full_name !== "string" ||
+          typeof pr.base?.repo?.full_name !== "string",
+      )
+    )
+      throw new Error("malformed associated PR response");
+    for (const pr of prs)
+      if (
+        pr.state === "open" &&
+        pr.head.sha === head &&
+        pr.base.repo.full_name === repository
+      )
+        matches.set(pr.number, pr);
+    if (prs.length < 100) break;
+  }
+  return matches.size === 1 ? [...matches.values()][0] : undefined;
+}
+
 const passes = (result) => {
   try {
     gate(result);
@@ -316,12 +380,34 @@ export async function publishResult({
   const result = await readJson(resultFile);
   if (uploadOutcome !== "success" || !artifactUrl)
     result.operationalErrors.push("Evidence artifact upload failed");
+  let associated;
+  if (
+    result.reviewMode === "quick" &&
+    result.mode === "deployment_status" &&
+    !result.skipped
+  ) {
+    try {
+      associated = await deploymentPullRequest({
+        fetch,
+        api,
+        repository,
+        token,
+        head: result.head,
+      });
+      if (!associated)
+        result.notices.push(
+          "No unique open PR has this deployment as its current head; job summary and artifact only.",
+        );
+    } catch (error) {
+      result.operationalErrors.push(`Deployment PR lookup: ${error.message}`);
+    }
+  }
   const body = renderComment(result, artifactUrl);
   if (summaryPath) await appendFile(summaryPath, body);
   // push and schedule have no PR to comment on: the job summary is the report.
-  if (event?.pull_request) {
+  if (event?.pull_request || associated) {
     try {
-      const pr = validateEvent(event);
+      const pr = associated ?? validateEvent(event);
       await upsertComment({
         fetch,
         api,
@@ -329,7 +415,9 @@ export async function publishResult({
         number: pr.number,
         token,
         body,
-        fork: result.fork === true,
+        fork: associated
+          ? associated.head.repo.full_name !== associated.base.repo.full_name
+          : result.fork === true,
       });
     } catch (error) {
       result.operationalErrors.push(`Comment publication: ${error.message}`);

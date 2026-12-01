@@ -267,7 +267,7 @@ async function flowFacts(
   return { flows, siteRoutes };
 }
 
-async function scaffoldFileState(
+export async function scaffoldFileState(
   path: string,
   template: "PRODUCT.md" | "DESIGN.md",
 ): Promise<ScaffoldFileState> {

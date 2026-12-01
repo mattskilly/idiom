@@ -1,4 +1,8 @@
 import { formatDuration } from "../capture/timings.js";
+import { type Loosened, loosenedLine } from "../integrity/config.js";
+import { interactionContractLines } from "../interaction-contract/report.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
+import { loosenedFix } from "../unattended/condition.js";
 import type {
   GateComparisonPlan,
   GateCoverageGap,
@@ -116,6 +120,11 @@ export function renderGatePlan(plan: GatePlan): string[] {
     ...(plan.styleScope.theme.length
       ? [`widened schemes: theme styles in ${plan.styleScope.theme.join(", ")}`]
       : []),
+    ...(plan.stress === undefined
+      ? []
+      : [
+          `stress: ${plan.stress.profiles.length} profiles on every kept state (default scheme): ${plan.stress.profiles.join(", ")}`,
+        ]),
     ...plan.skippedWork.map(describeSkip),
     ...(plan.minimumExceedsBudget
       ? ["estimate exceeds budget at minimum coverage; running anyway"]
@@ -176,21 +185,46 @@ function advanceFix(flows: UnjudgedFlow[]): string {
 export function gateVerdict(options: {
   coverageGap?: GateCoverageGap | undefined;
   unjudged: UnjudgedFlow[];
+  /** Check settings this change loosened, not yet ratified. */
+  loosened?: readonly Loosened[] | undefined;
+  /** Inside an Autobuild build: names the only route that clears a loosening. */
+  presumeAgent?: boolean | undefined;
 }): GateVerdict | undefined {
   const unjudged = [
     ...new Map(options.unjudged.map((entry) => [entry.flow, entry])).values(),
   ];
   const unjudgedFlows = unjudged.map((entry) => entry.flow);
+  const loosened = [...(options.loosened ?? [])];
+  const config = loosened.length
+    ? loosened
+        .map(
+          (entry) =>
+            `${loosenedLine(entry)} (${entry.rules.join(", ")} unjudged)`,
+        )
+        .join("; ")
+    : undefined;
+  const configFix = loosenedFix(options.presumeAgent === true);
   const gap = options.coverageGap;
   if (gap !== undefined) {
     const tokens = `${gap.tokens.slice(0, 6).join(" ")}${gap.tokens.length > 6 ? " …" : ""}`;
-    const reason = `${gap.files.join(", ")} — no captured state renders the changed surface${tokens ? ` (${tokens})` : ""}; nothing was judged${unjudged.length ? `; also ${unjudgedClause(unjudged)} — ${advanceFix(unjudged)}` : ""}`;
+    const reason = `${gap.files.join(", ")} — no captured state renders the changed surface${tokens ? ` (${tokens})` : ""}; nothing was judged${unjudged.length ? `; also ${unjudgedClause(unjudged)} — ${advanceFix(unjudged)}` : ""}${config === undefined ? "" : `; also ${config} — ${configFix}`}`;
     return {
       kind: "not-covered",
       reason,
       line: `${VERDICT_PREFIX}not covered: ${reason} — fix: add a state that shows it, or capture the states without one`,
       files: [...gap.files],
       unjudgedFlows,
+      ...(loosened.length ? { loosened } : {}),
+    };
+  }
+  if (config !== undefined) {
+    const reason = `${config}${unjudged.length ? `; also ${unjudgedClause(unjudged)}; their open findings are not gated` : ""}`;
+    return {
+      kind: "unjudged",
+      reason,
+      line: `${VERDICT_PREFIX}unjudged: ${reason} — fix: ${configFix}${unjudged.length ? `; ${advanceFix(unjudged)}` : ""}`,
+      unjudgedFlows,
+      loosened,
     };
   }
   if (!unjudged.length) return undefined;
@@ -200,5 +234,29 @@ export function gateVerdict(options: {
     reason,
     line: `${VERDICT_PREFIX}unjudged: ${reason} — fix: ${advanceFix(unjudged)}, or wire the autobuild-baseline finalize step (idiom init --wire) so baselines stay current`,
     unjudgedFlows,
+  };
+}
+
+/** Merge contract limitations without replacing the gate's other causes. */
+export function withInteractionVerdict(
+  verdict: GateVerdict | undefined,
+  interactionContract: InteractionContract,
+): GateVerdict | undefined {
+  if (!interactionContract.unjudgedStates.length) return verdict;
+  const reason = interactionContractLines(interactionContract)
+    .filter((line) => line.includes("unjudged"))
+    .join("; ");
+  const previous = verdict ?? {
+    kind: "unjudged" as const,
+    unjudgedFlows: [],
+    reason: "",
+    line: "idiom check --gate: unjudged",
+  };
+  return {
+    ...previous,
+    reason: [previous.reason, reason].filter(Boolean).join("; "),
+    line: `${previous.line}; ${reason}`,
+    unjudgedStates: interactionContract.unjudgedStates,
+    interactionContract,
   };
 }

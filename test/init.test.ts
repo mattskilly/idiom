@@ -3,6 +3,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   readlink,
   rm,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { verifierCommand } from "../src/autobuild/wiring.js";
 import {
   type InitConfirmationRequest,
   initProject,
@@ -48,7 +50,7 @@ afterEach(async () => {
 test("first run creates the complete scaffold with schema-valid defaults", async () => {
   const project = await temporaryProject();
   const result = await initProject({ project, yes: true });
-  expect(result.created).toHaveLength(11);
+  expect(result.created).toHaveLength(9 + idiomSkillFileNames.length);
   expect(await readFile(join(project, ".idiom", ".gitignore"), "utf8")).toBe(
     "reports/\n/agent-hooks/\n",
   );
@@ -107,8 +109,7 @@ test("a second non-interactive run is byte-identical", async () => {
     ".idiom/finding-names.json",
     ".idiom/ruling-names.json",
     ".idiom/.gitignore",
-    ".agents/skills/idiom/SKILL.md",
-    ".agents/skills/idiom/init.md",
+    ...idiomSkillFileNames.map((name) => `.agents/skills/idiom/${name}`),
   ];
   const before = await Promise.all(
     files.map((file) => readFile(join(project, file))),
@@ -120,7 +121,7 @@ test("a second non-interactive run is byte-identical", async () => {
   expect(after).toEqual(before);
   expect(second.created).toEqual([]);
   expect(second.skipped).toEqual([]);
-  expect(second.unchanged).toHaveLength(11);
+  expect(second.unchanged).toHaveLength(9 + idiomSkillFileNames.length);
   expect(await readlink(join(project, ".claude", "skills", "idiom"))).toBe(
     "../../.agents/skills/idiom",
   );
@@ -287,6 +288,24 @@ test.each(["file", "directory", "symlink"])(
   },
 );
 
+test("init restores a missing task reference but never writes through a symlinked references directory", async () => {
+  const project = await temporaryProject();
+  const outside = await temporaryProject();
+  await initProject({ project, yes: true });
+  const references = join(project, ".agents/skills/idiom/references");
+  await rm(join(references, "fix.md"));
+  expect((await initProject({ project, yes: true })).created).toEqual([
+    ".agents/skills/idiom/references/fix.md",
+  ]);
+  await rm(references, { recursive: true });
+  await symlink(outside, references, "dir");
+
+  await initProject({ project, yes: true });
+
+  expect(await readdir(outside)).toEqual([]);
+  expect((await lstat(references)).isSymbolicLink()).toBe(true);
+});
+
 test.each(["file", "directory"])(
   "a Claude %s occupant is preserved",
   async (kind) => {
@@ -414,7 +433,7 @@ test("fully wired pathless reruns do not prompt or duplicate custom compatible w
   const project = await temporaryProject();
   await writeFile(
     join(project, "autobuild.toml"),
-    `[commands]\nidiom-check="idiom check --gate --fail-on major --deferred warn"\nidiom-verify = "idiom verify home --spec .ab/spec.md --out .ab/idiom"\n[verify]\nsteps = ["idiom", "idiom-check"]\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\nalways = true\n[verify.idiom-check]\nkind="agent"\nskill="idiom-verify"\n`,
+    `[commands]\nidiom-check="idiom check --gate --fail-on major --deferred warn"\nidiom-verify = "${verifierCommand("home")}"\n[verify]\nsteps = ["idiom", "idiom-check"]\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\nalways = true\n[verify.idiom-check]\nkind="agent"\nskill="idiom-verify"\n`,
   );
   await mkdir(join(project, ".agents", "skills", "idiom-verify"), {
     recursive: true,
@@ -447,7 +466,7 @@ test("fully wired pathless reruns do not prompt or duplicate custom compatible w
   ).toHaveLength(3);
 });
 
-const wiredConfig = `[commands]\nidiom-check="idiom check --gate --fail-on major --deferred warn"\nidiom-verify = "idiom verify home --spec .ab/spec.md --out .ab/idiom"\n[verify]\nsteps = ["idiom", "idiom-check"]\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\nalways = true\n[verify.idiom-check]\nkind="agent"\nskill="idiom-verify"\n`;
+const wiredConfig = `[commands]\nidiom-check="idiom check --gate --fail-on major --deferred warn"\nidiom-verify = "${verifierCommand("home")}"\n[verify]\nsteps = ["idiom", "idiom-check"]\n[verify.idiom]\nkind = "agent"\nskill = "idiom-verify"\nalways = true\n[verify.idiom-check]\nkind="agent"\nskill="idiom-verify"\n`;
 const verifierFile = ".agents/skills/idiom-verify/SKILL.md";
 
 /** A wired repository whose verifier is `live`, optionally tracked at `base`. */

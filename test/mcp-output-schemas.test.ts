@@ -206,6 +206,7 @@ describe("MCP tool output schemas", () => {
       "idiom_setup_prompt",
       await call(fresh, "idiom_setup_prompt"),
     );
+    freshOutputs.valid("idiom_next", await call(fresh, "idiom_next"));
 
     const { directory } = await passingProject(directories);
     const passing = await connect(await realpath(directory));

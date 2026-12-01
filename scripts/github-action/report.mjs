@@ -1,5 +1,6 @@
 import { flowsOf, html } from "./common.mjs";
 import { comparisonDetails, presentation } from "./presentation.mjs";
+import { renderQuickIndex } from "./quick.mjs";
 
 // HTML only embeds generated, relative PNG paths persisted by the staging helper.
 const safeImage = (path) =>
@@ -18,6 +19,7 @@ export function renderIndex(result, { root = "" } = {}) {
 
 /** The run's landing page: status, then one link per flow's evidence. */
 export function renderRootIndex(result) {
+  if (result.reviewMode === "quick") return renderQuickIndex(result);
   const flows = flowsOf(result);
   const status = (entry) =>
     entry.deferred

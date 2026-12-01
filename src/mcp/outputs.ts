@@ -51,11 +51,18 @@ import type { SweepSummary } from "../commands/sweep.js";
 import type { StateCoverageSummary } from "../coverage/states.js";
 import type { DoctorReport } from "../doctor/run.js";
 import {
+  contractAuthorizationSchema,
+  interactionContractSchema,
+} from "../interaction-contract/schema.js";
+import {
   changedSelectionContract,
+  type DesignVerdict,
+  designVerdictContract,
   doctorJsonContract,
   updateNoticeContract,
 } from "../interface/contracts.js";
 import { INTERFACE_VERSION } from "../interface/version.js";
+import type { NextReport } from "../next/index.js";
 import type { CheckIssue } from "../review/issues.js";
 import type { BriefTriageResult } from "../schemas/brief.js";
 import { findingCategories } from "../schemas/finding.js";
@@ -161,6 +168,7 @@ const quickPromised = {
 
 /** idiom_check's single-flow fields; every key is optional at the root. */
 const checkFlowPromised = {
+  interactionContract: interactionContractSchema.optional(),
   flow: text.optional(),
   runId: text.optional(),
   topIssues: z.array(issueContract).optional(),
@@ -233,6 +241,7 @@ const verifyPromised = {
     .array(
       z.looseObject({
         status: z.enum(["fixed", "reproduced", "unverifiable"]),
+        removalAuthorization: contractAuthorizationSchema.optional(),
         reason: text,
         finding: z.looseObject({
           id: text,
@@ -262,9 +271,26 @@ const verifyPromised = {
   sourceRun: text,
   regressionFree: flag.nullable(),
   success: flag,
+  interactionContract: interactionContractSchema.optional(),
+  conditions: z
+    .array(
+      z.looseObject({
+        key: text,
+        cause: text,
+        what: text,
+        verdict: z.enum(["unjudged", "not-covered"]).optional(),
+      }),
+    )
+    .optional(),
+  verdict: z.literal("unjudged").optional(),
 };
 
+/** idiom_verdict: the design verdict object itself, at the root. */
+const verdictPromised = designVerdictContract.shape;
+
 const descriptions = {
+  idiom_verdict:
+    "The versioned design verdict: pass, fail, unjudged or not-covered, with blocking count and per-finding rule id, element, measurement, fixed-when conditions and absolute evidence paths",
   idiom_quick:
     "Quick review: ranked issues, finding details with evidence IDs, counts, interaction probe summary and report paths",
   idiom_check:
@@ -303,9 +329,14 @@ export const mcpOutputContracts = {
   idiom_check: output(descriptions.idiom_check, checkPromised),
   idiom_issue: output(descriptions.idiom_issue, issuePromised),
   idiom_verify: output(descriptions.idiom_verify, verifyPromised),
+  idiom_verdict: output(descriptions.idiom_verdict, verdictPromised),
 };
 
 export const mcpOutputSchemas = {
+  idiom_verdict: output(descriptions.idiom_verdict, {
+    ...verdictPromised,
+    update: updateNoticeContract.optional(),
+  }),
   idiom_quick: output(descriptions.idiom_quick, {
     ...quickPromised,
     checkCoverage: list.optional(),
@@ -353,9 +384,26 @@ export const mcpOutputSchemas = {
       next: z.looseObject({ tool: text, arguments: record }).nullable(),
     },
   ),
+  idiom_steer: output(
+    "A steer plan inside the project's system: the plan Markdown (empty when there is no further step), its changes, the dimensions already at the end of the system, and the idiom_verify call to make next (null when there is no plan)",
+    {
+      verb: text,
+      flow: text,
+      target: text.optional(),
+      sourceRun: text,
+      runDirectory: text,
+      plan: text,
+      changes: list,
+      exhausted: list,
+      planPath: text.nullable(),
+      next: z.looseObject({ tool: text, arguments: record }).nullable(),
+    },
+  ),
   idiom_verify: output(descriptions.idiom_verify, {
     ...verifyPromised,
+    steer: record.optional(),
     newBlockers: list.optional(),
+    receiptWarning: text.optional(),
     coverage: record.optional(),
     designAssets: record.optional(),
   }),
@@ -421,6 +469,10 @@ export const mcpOutputSchemas = {
   idiom_setup_prompt: output(
     "The versioned setup prompt and the repository facts it was built from",
     { version: text, prompt: text, facts: record },
+  ),
+  idiom_next: output(
+    "Two or three recommended next commands with one-line reasons, and the project signals they were chosen from",
+    { recommendations: z.array(record), signals: record },
   ),
   idiom_ready: output(
     "The idiom init --validate verdict (ready, validate, doctor, surfaces, suggestions) and, when not ready, the first problem and its fix",
@@ -564,6 +616,7 @@ export const mcpOutputSchemas = {
       referencesNote: text.optional(),
       checks: list,
       standards: list,
+      factsNeeded: z.array(text).optional(),
       budget: record,
       rules: z.array(text),
       recordShape: record,
@@ -846,4 +899,8 @@ export type _BriefExportOutput = Holds<
 >;
 export type _BriefAttachOutput = Holds<
   Tie<"idiom_brief_attach", Stamped<ReturnType<typeof briefAttachJson>>>
+>;
+export type _NextOutput = Holds<Tie<"idiom_next", Stamped<NextReport>>>;
+export type _VerdictOutput = Holds<
+  Tie<"idiom_verdict", Stamped<DesignVerdict & { update?: UpdateNotice }>>
 >;

@@ -27,7 +27,35 @@ export function gatedEntries<T extends Checked>(
   const gated =
     verdict?.kind === "not-covered"
       ? []
-      : checked.filter((entry) => !ungated.has(entry.flow));
+      : checked
+          .filter((entry) => !ungated.has(entry.flow))
+          .map((entry) => {
+            const states = removalStates(verdict, entry.flow);
+            if (states.size === 0) return entry;
+            const inScope = (finding: { where: string }) =>
+              !states.has(finding.where.split("/")[0] ?? "");
+            return {
+              ...entry,
+              summary: {
+                ...entry.summary,
+                findings: entry.summary.findings.filter(inScope),
+                preExistingFindings:
+                  entry.summary.preExistingFindings?.filter(inScope),
+                fixed: entry.summary.fixed?.filter(inScope),
+                decisionNeeded: entry.summary.decisionNeeded?.flatMap(
+                  (question) => {
+                    const coordinates = question.coordinates.filter(
+                      (coordinate) => !states.has(coordinate.state),
+                    );
+                    return coordinates.length ||
+                      question.coordinates.length === 0
+                      ? [{ ...question, coordinates }]
+                      : [];
+                  },
+                ),
+              },
+            };
+          });
   const gatedDecisions = mergePending(
     gated.flatMap((entry) => entry.summary.decisionNeeded ?? []),
   );
@@ -41,14 +69,51 @@ export function gatedEntries<T extends Checked>(
   return { gated, gatedDecisions, decisionIds };
 }
 
-/** The verdict rung: exit 3 by default, a warning under `--deferred warn`. */
+/**
+ * States whose findings leave the severity gate: only those with an
+ * unauthorized removal. Missing before inventory loses contract evidence,
+ * not the comparison that judged the findings, so they still gate.
+ */
+function removalStates(
+  verdict: GateVerdict | undefined,
+  flow: string,
+): Set<string> {
+  const contract = verdict?.interactionContract;
+  if (contract === undefined)
+    return new Set(
+      (verdict?.unjudgedStates ?? [])
+        .filter((state) => state.flow === flow)
+        .map((state) => state.state),
+    );
+  return new Set(
+    contract.comparisons
+      .filter(
+        (comparison) =>
+          comparison.flow === flow &&
+          comparison.removed.some((removal) => !removal.authorized),
+      )
+      .map((comparison) => comparison.state),
+  );
+}
+
+/**
+ * The verdict rung: exit 3 by default, a warning under `--deferred warn`,
+ * except a verdict that carries a loosened config, which always exits 3.
+ */
 export function handleVerdict(
   verdict: GateVerdict | undefined,
   policy: "fail" | "warn",
   write: (message: string) => void,
 ): void {
   if (verdict === undefined) return;
-  if (policy === "warn") {
+  // --deferred warn is for busy hosts and missing baselines; a check this
+  // change loosened is never waved through.
+  // An unauthorized removal is never waved through either; a state whose
+  // before inventory is missing is a missing baseline, and may be.
+  const removed = verdict.interactionContract?.comparisons.some((comparison) =>
+    comparison.removed.some((removal) => !removal.authorized),
+  );
+  if (policy === "warn" && !verdict.loosened?.length && !removed) {
     write(
       `Warning: ${verdict.line}; continuing because --deferred warn was selected.`,
     );

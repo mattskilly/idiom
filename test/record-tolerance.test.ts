@@ -12,6 +12,8 @@ import {
   readAcknowledgements,
   readDecisionLog,
   readDecisionLogEntries,
+  readIntentDecisions,
+  readRawDecisionLog,
 } from "../src/decisions/log.js";
 import { readDecisions } from "../src/decisions/read.js";
 import { readLearnedLog } from "../src/learn/misses.js";
@@ -19,7 +21,11 @@ import { withRecordNotes } from "../src/records/unknown.js";
 import {
   acknowledgementSchema,
   attributionCorrectionSchema,
+  contractRemovalDecisionSchema,
+  correctionDecisionSchema,
   decisionSchema,
+  intentDecisionSchema,
+  ratificationSchema,
   rulingDecisionSchema,
 } from "../src/schemas/decision.js";
 import { findingSchema } from "../src/schemas/finding.js";
@@ -102,6 +108,10 @@ test("the known decision types are exactly the schema's", () => {
     [
       rulingDecisionSchema.shape.decision.value,
       attributionCorrectionSchema.shape.decision.value,
+      ratificationSchema.shape.decision.value,
+      intentDecisionSchema.shape.decision.value,
+      correctionDecisionSchema.shape.decision.value,
+      contractRemovalDecisionSchema.shape.decision.value,
       ...decisionSchema.shape.decision.options,
       ...acknowledgementSchema.shape.decision.options,
     ].sort(),
@@ -261,7 +271,7 @@ test("every decision-writing command keeps skipped lines byte for byte", async (
   const path = join(project, ".idiom", "decisions.jsonl");
   await decisionsFile(project, seeded);
   const writes = [
-    ["IDM-run-0001", "--accept"],
+    ["IDM-run-0001", "--accept", "--reason", "Accepted for this test"],
     [
       "--finding",
       "IDM-run-0002",
@@ -269,7 +279,7 @@ test("every decision-writing command keeps skipped lines byte for byte", async (
       "--scope",
       "rule",
       "--reason",
-      "x",
+      "Rejected for this test",
     ],
     ["IDM-run-0001", "--ack", "ABC-9"],
     ["IDM-run-0001", "--unack"],
@@ -356,4 +366,38 @@ test("learn and learn --covered keep skipped learned lines byte for byte", async
   await expect(
     learnCoveredCommand({ project, id: "learned-2", by: "x" }),
   ).rejects.toThrow("learned-2 was written by a newer Idiom");
+});
+
+test("intent is known and readable without entering finding views", async () => {
+  const project = await temp();
+  const intent = {
+    at,
+    commit: "abc123",
+    findingId: "intent:feel",
+    fingerprint: "a".repeat(64),
+    decision: "intent",
+    subject: {
+      question: "feel",
+      prompt: "How should it feel?",
+      number: 3,
+      answer: "Calm, precise, quiet",
+      source: "answered",
+    },
+    actor: "human",
+  };
+  await decisionsFile(project, jsonl([accept, intent]));
+  const { result, notes } = await collect(async () => ({
+    raw: await readRawDecisionLog(project),
+    intent: await readIntentDecisions(project),
+    findings: await readDecisionLogEntries(project),
+  }));
+  expect(notes).toEqual([]);
+  expect(result.raw.map(({ record }) => record.decision)).toEqual([
+    "accept",
+    "intent",
+  ]);
+  expect(result.intent).toEqual([intent]);
+  expect(result.findings).toEqual([
+    expect.objectContaining({ decision: "accept" }),
+  ]);
 });

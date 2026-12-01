@@ -60,6 +60,32 @@ export function screenshotPlacement(observations: ObservationArtifact): {
   };
 }
 
+/** Shared CSS-to-screenshot clipping, including wholly offscreen regions. */
+export function cropBounds(
+  image: { width: number; height: number },
+  rect: Rect,
+  scale: number,
+  padding: number,
+) {
+  if (
+    (rect.x + rect.width + padding) * scale <= 0 ||
+    (rect.y + rect.height + padding) * scale <= 0
+  )
+    return undefined;
+  const x = Math.max(0, Math.floor((rect.x - padding) * scale));
+  const y = Math.max(0, Math.floor((rect.y - padding) * scale));
+  const width = Math.min(
+    image.width - x,
+    Math.ceil((rect.width + padding * 2) * scale),
+  );
+  const height = Math.min(
+    image.height - y,
+    Math.ceil((rect.height + padding * 2) * scale),
+  );
+  if (width <= 0 || height <= 0) return undefined;
+  return { x, y, width, height };
+}
+
 /**
  * Cut a CSS-px rect (plus padding) out of a stored screenshot and write it to
  * `relativePath` under the run directory. Decoded screenshots are cached in
@@ -102,17 +128,9 @@ export async function cropToFile(options: {
           options.viewport,
           options.viewport.documentWidth,
         ));
-  const x = Math.max(0, Math.floor((rect.x - padding) * scale));
-  const y = Math.max(0, Math.floor((rect.y - padding) * scale));
-  const width = Math.min(
-    image.width - x,
-    Math.ceil((rect.width + padding * 2) * scale),
-  );
-  const height = Math.min(
-    image.height - y,
-    Math.ceil((rect.height + padding * 2) * scale),
-  );
-  if (width <= 0 || height <= 0) return false;
+  const bounds = cropBounds(image, rect, scale, padding);
+  if (!bounds) return false;
+  const { x, y, width, height } = bounds;
   const crop = new PNG({ width, height });
   PNG.bitblt(image, crop, x, y, width, height, 0, 0);
   const target = join(options.runDirectory, options.relativePath);

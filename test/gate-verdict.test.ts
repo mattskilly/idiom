@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import {
@@ -7,6 +7,7 @@ import {
 } from "../scripts/idiom-fix-fixture.mjs";
 import { run } from "../src/cli.js";
 import { checkGateJsonContract } from "../src/interface/surfaces.js";
+import { latestReceiptRecord } from "../src/receipt/record.js";
 import { conditionStorePath, openConditions } from "../src/unattended/store.js";
 import { changedFixture } from "./changed-support.js";
 import { fixtureCommand } from "./support/fixture-server.js";
@@ -84,6 +85,9 @@ test("no baseline and no base capture: open majors do not gate; exit 3, or a pas
     ];
     const response = await idiom(directory, [...args, "--handoff", handoff]);
     expect(response.status, response.err).toBe(3);
+    expect(
+      (await latestReceiptRecord(join(directory, ".idiom/reports")))?.record,
+    ).toMatchObject({ outcome: "not-judged", gate: { exitCode: 3 } });
     expect(response.errLines[0]).toMatch(
       /^idiom check --gate: unjudged: no baseline for orders .* — fix: idiom baseline advance orders/,
     );
@@ -129,6 +133,9 @@ test("no baseline and no base capture: open majors do not gate; exit 3, or a pas
 
     const warned = await idiom(directory, [...args, "--deferred", "warn"]);
     expect(warned.status, warned.err).toBe(0);
+    expect(
+      (await latestReceiptRecord(join(directory, ".idiom/reports")))?.record,
+    ).toMatchObject({ outcome: "not-judged", gate: { exitCode: 0 } });
     expect(warned.err).toMatch(
       /^Warning: idiom check --gate: unjudged: .*continuing because --deferred warn was selected\.$/m,
     );
@@ -332,3 +339,29 @@ test("partial coverage still judges the covered change and warns about the gap",
     await f.cleanup();
   }
 }, 180_000);
+
+test("receipt I/O failure preserves the gate failure and emits one receipt warning", async () => {
+  const root = join(fixture.directory, ".idiom/reports/.receipts"),
+    saved = `${root}-saved`;
+  await rename(root, saved);
+  try {
+    await writeFile(root, "not a directory");
+    const response = await idiom(fixture.directory, [
+      "check",
+      "--gate",
+      "--fail-on",
+      "major",
+      "--json",
+    ]);
+    expect(response.status, response.err).toBe(1);
+    expect(
+      response.errLines.filter((line) =>
+        line.includes("receipt could not be recorded"),
+      ),
+    ).toHaveLength(1);
+    expect(response.err).toContain("check failed:");
+  } finally {
+    await rm(root, { force: true });
+    await rename(saved, root);
+  }
+}, 120_000);

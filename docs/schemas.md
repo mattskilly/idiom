@@ -37,7 +37,7 @@ const Project = z.object({
     colorScheme: z.enum(["light", "dark"]).default("light"),
     colorSchemeAttribute: z.string().optional(), // e.g. "data-theme"
     reducedMotion: z.boolean().default(true),
-    hideWebdriver: z.boolean().optional(), // navigator.webdriver reads false; flows may override
+    hideWebdriver: z.boolean().optional(), // navigator.webdriver reads false (unset: follows checks.automationSniffing); flows may override
     fullPage: z.boolean().default(true),
     settleMs: z.number().default(250),
     hostPressureThreshold: z.number().finite().positive().optional(), // effective default 1.5
@@ -108,6 +108,7 @@ Notes:
 - `colorSchemes` — the ordered, unique capture axis. When absent, it normalizes to `[capture.colorScheme]`; an explicit list must retain that legacy scalar. `capture.colorSchemeAttribute`, when present, must be an HTML-safe attribute name and receives the selected scheme before application scripts execute.
 - `design.tokensFile` — ground truth for the `token-drift` check; optional because not every target has one.
 - `design.tokens` — optional typed inline declarations, normally proposed by `idiom system --learn` and saved only on confirmation. Source paths must be project-relative and cannot escape the project. Original names are presentation identities, including dotted DTCG paths; they are never blindly emitted as CSS custom-property names. `other` is display-only. File tokens and inline tokens are merged by source/key/theme identity, retaining inline settings when an identity is already configured.
+- A root `DESIGN.md` in the shared design-file layout (YAML front matter or fenced `yaml` blocks with `colors`, `typography`, `rounded`, `spacing` and `components` groups, or `##` sections listing them) is a `system --learn` source of kind `design-md`, proposed through the same confirmed draft. Token names are dot paths (`colors.primary`); `{colors.primary}` references are resolved; colours must be hex or functional notations; `rounded` and `spacing` values must be `px`, `rem` or `em` dimensions, and a bare number (a column count or ratio) is skipped; `typography.*.fontSize` is recorded as `other`; a control component's `height` becomes `control-height`. Values it cannot read are named in the summary, never guessed. `idiom quick` run from a directory with no Idiom project reads the same file as its inline tokens (colours on light captures only) and names it in the report and `designSource`.
 - `checks.scales.spacing` — defaults to `[]`; entries are nonnegative finite CSS-pixel numbers or strict `{multipleOf: positiveFiniteNumber}` base steps (v4 `--spacing`). Declared values check visible V2 elements' authored computed padding, margin magnitudes and gap axes with 0.5px tolerance; zero/default/auto/normal and unsupported percentages are excluded. Historical observations without authorship facts disclose missing coverage. This does not change geometric `spacing-rhythm` inference.
 - Confirmed imports union values into existing control heights, role radii and border lists. Theme variants retain their context in tokens; numeric scales contain the union. Rem conversions use recorded root sizes, or an explicitly disclosed 16px assumption without evidence; incompatible root conversions are omitted from numeric scales. Source dimension purpose mappings are inferred from spacing/space/gap/padding/margin, radius/radii and explicit control/button/input height names, never guessed from DTCG value shape.
 - V2 `observations.json` optionally records positive finite `rootFontSize`, literal `theme`, and configured tokens' `typedValues` (`kind`, normalized `value`, optional `name`/`theme`). Configured tokens optionally record `contexts` (at most 16): each subtree whose computed `color-scheme` or referenced app custom properties differ from the body's and change a resolved colour, with its `colorScheme`, measured `usedScheme` (`light` | `dark`), the referenced properties' `environment`, colour `normalizedValues`, and `typedValues` when the root has them. `contextProperties` lists those referenced property names, and an element in such a subtree carries `tokenContext`, its index into `contexts`; token-drift judges its colours (not radii) against that context. Both are absent when no subtree differs. Old artifacts remain valid, with historical untyped token behavior and explicit missing rem coverage. Spacing-only inline tokens are valid. Recapture to enforce newly learned token rules. The system page's drift is value coverage within one selected run, not proof of variable references or project-wide unused code.
@@ -155,6 +156,7 @@ const SharedFlow = {
   colorSchemes: z.array(z.enum(["light", "dark"])).min(1).optional(),
   hideWebdriver: z.boolean().optional(), // overrides capture.hideWebdriver
   explicitDismiss: z.array(z.string().trim().min(1)).optional(), // modals the dismissal probe does not click outside
+  surfaceKind: z.enum(["persuade", "operate", "read"]).optional(), // what the flow's surfaces are for
 }
 
 const WebFlow = z.object({
@@ -189,6 +191,7 @@ const WebFlow = z.object({
     intentionallyEmpty: z.array(z.string().trim().min(1)).optional(), // boxes empty on purpose
     intentionallyHidden: z.array(z.string().trim().min(1)).optional(), // content hidden on purpose
     intendedChanges: z.array(z.string().trim().min(1)).optional(), // moved or resized on purpose (state-jump)
+    surfaceKind: z.enum(["persuade", "operate", "read"]).optional(), // overrides the flow's
     screenshotTimeoutMs: z.number().int().positive().optional(), // ms, default 30000
   })),
 })
@@ -230,6 +233,7 @@ const ElectronFlow = z.object({
     intentionallyEmpty: z.array(z.string().trim().min(1)).optional(), // boxes empty on purpose
     intentionallyHidden: z.array(z.string().trim().min(1)).optional(), // content hidden on purpose
     intendedChanges: z.array(z.string().trim().min(1)).optional(), // moved or resized on purpose (state-jump)
+    surfaceKind: z.enum(["persuade", "operate", "read"]).optional(), // overrides the flow's
     screenshotTimeoutMs: z.number().int().positive().optional(), // ms, default 30000
   })),
 })
@@ -252,6 +256,7 @@ Notes:
 - `explicitDismiss` — selectors of modal dialogs that intentionally need an explicit action. The probe's dismissal pass does not click outside a panel that matches one, contains one or sits inside one; it still presses Escape. `role="alertdialog"` and `<dialog closedby="none">` or `closedby="closerequest"` are exempt without it. See [`popover-dismissal`](rules.md#popover-dismissal).
 - `expect` — doubles as the `missing-state` check: a state that fails its `expect` block is itself a finding.
 - `mask` — applied at diff time only; screenshots always record the truth.
+- `surfaceKind` — what the flow's surfaces are for: `persuade`, `operate` or `read`. A state's own value wins over its flow's; unset, a published flow is `persuade` and any other flow `operate`. A declared kind moves three rule severities, adds that kind's floor lines to `idiom context` and is stated to the model critique; see [surface kinds](configuration.md#surface-kinds). `idiom check --json` reports `surfaceKinds: [{ state, kind, source }]`, where `source` is `state`, `flow` or `default`. A draft state from `idiom learn` (`.idiom/proposals/states/*.json`) carries a top-level `surfaceKind: { kind, reason }`, and its `state` sets `surfaceKind` only when that differs from what it would inherit.
 - `kind: "published"` — a flow of rendered pages held to the `published-budget` check. It requires `pages`, which expand to states `page-<slug>` (`/` → `page-root`, `/p/abc` → `page-p-abc`) after any `routes` states. `pages` and `budget` are rejected on other flows, as are numeric viewports. A numeric viewport `1280` becomes the viewport name `"1280"` with a height of 800 (≥1024px wide), 1024 (≥600px) or 812; a published flow without `viewports` captures `1280`, `768` and `375`. The parsed flow carries these sizes in `viewportSizes`; a project viewport with the same name wins. States may narrow to these names like any other.
 - `budget.maxDiffRatio` — the largest fraction of the padded screenshot area that may differ (pixelmatch, threshold 0.1) from the tuple's recorded pixel baseline. Without a recorded image the pixel part is not measured.
 
@@ -537,9 +542,54 @@ const AttributionCorrection = z.object({
 {"at":"2026-11-07T12:00:00.000Z","commit":"abc123","findingId":"finding-3","fingerprint":"fp","decision":"reattribute","target":{"line":1,"sha256":"f7eeb7213c3633e0579b64a8b95d8e72e3f03fe87248a80baab705db94f81ed9"},"actor":"agent","note":"Historical build agent; PR #299."}
 ```
 
+A design-intent answer is a non-finding `intent` record written by `idiom start`. It carries `at`, `commit` (or `"unknown"` outside Git), `findingId: "intent:<question-id>"`, `fingerprint` (SHA-256 of `"idiom-intent-v1\0<id>\0<answer>"`), `decision: "intent"`, `actor` and optional `agent`. Its strict `subject` object has `question` (id), `prompt`, `number` (positive interview position), `answer` (nonempty text), and `source: "answered" | "recommended"`. The latest record per question wins; unchanged answers append nothing. Finding views skip it, and older CLIs preserve it as an unknown record with an upgrade notice. PRODUCT.md and DESIGN.md carry the enforced intent. See [start](commands.md#start).
+
+A learned-correction answer is a non-finding `correction` record written by `idiom learn --accept-correction` or `--decline-correction`. It carries `at`, `commit` (the person's correcting commit), `findingId: "correction:<proposal id>"`, `fingerprint` (SHA-256 of the substitution and its commits; the id is `correction-` plus its first 12 hex characters), `decision: "correction"`, `outcome: "accept" | "decline"`, a non-blank `reason`, `actor` and optional `agent`. Its strict `subject` has `category` (`spacing`, `color`, `type` or `copy`), `statement`, `occurrences[]` (`path`, `subject`, `before`, `after`) and `evidence` (`humanSha`, `originSha`, `agentSha`, `landed`, `verifiedSha`). One answer per proposal: repeating it appends nothing and a different answer is refused. Accepted records appear in `idiom context`; declines only stop the proposal. Finding views and reattribution skip it, and older CLIs skip it as an unknown record with an upgrade notice. See [learn from your own corrections](commands.md#learn-from-your-own-corrections).
+
+A ratification is the record `idiom decide --ratify` writes for each check setting a change loosened ([gate conditions](commands.md#gate-conditions)):
+
+```ts
+const Ratification = z.object({
+  at: z.iso.datetime(),
+  commit: z.string(),
+  findingId: z.string().min(1),                 // config:<file>#<path>
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/), // sha256 of file, path, from, to
+  decision: z.literal("ratify"),
+  subject: z.object({
+    file: z.enum([".idiom/project.json", ".idiom/rules.json"]),
+    path: z.string().min(1),
+    from: z.string(),
+    to: z.string(),
+  }).strict(),
+  reason: z.string().trim().min(12),
+  actor: z.enum(["human", "agent"]),
+  agent: z.string().min(1).optional(),
+}).strict()
+```
+
+It clears a loosening only with `actor: "human"` and the same file, path, from and to. It is not a finding decision: finding views, `decide --list`, scorecards and reports skip it, and it cannot be the target of a correction. Older CLIs skip it as an unknown record type.
+
 Both effective readers project corrections onto the original event in append order: last correction wins, a human correction clears the agent label. They return ordinary events only, retaining original order, timestamp, observed commit, reason and decision semantics. Raw history remains available for audit. A correction is never a fresh acceptance, rejection, acknowledgement or ruling.
 
 New `digest.json` records optionally carry `appliedDecisions`: exact raw source identities, decision kind, actor/agent and associated fingerprint/coordinate pairs for the deterministic occurrences actually affected. One source is counted once across coordinates. Rules-file suppression has no decision actor. Digest reads consult effective attribution for those exact sources without changing captured dispositions; older snapshots disclose attribution unavailable. Human, agent and other legacy actors have separate counts, with acknowledgements counted separately from accept/reject judgments.
+
+## 9a. Rating — one JSONL line in `.idiom/ratings.jsonl`
+
+Written by `idiom rate`, only when a person is at a terminal. Experimental.
+
+```ts
+const Rating = z.object({
+  version: z.literal(1),
+  finding: z.object({ id: z.string().min(1), fingerprint: z.string() }),
+  rule: z.string().optional(), // absent for model critique
+  runId: z.string().min(1),
+  answer: z.enum(["real", "wrong", "unsure"]),
+  at: z.iso.datetime(),
+  rater: z.literal("person"),
+})
+```
+
+One line per finding, keyed by `fingerprint` (by `id` when the fingerprint is empty). Rating a finding again rewrites the file with the new answer in place of the old; a reader that meets two lines for one finding (after a merge) keeps the last. Lines a reader cannot parse are skipped and kept.
 
 ## 10. Decision brief — `.idiom/briefs/<slug>.json`
 
@@ -662,6 +712,45 @@ type BriefRecordResult = {
   };
 };
 ```
+
+## Design verdict
+
+`designVerdict` in `check --json` (full run, `--changed`, and the skipped and ran forms of `--gate`) and `quick --json`, and the whole output of the `idiom_verdict` MCP tool. It is the one object another skill or agent reads to prove UI it produced: what failed, where, the measurement, and when it counts as fixed.
+
+```ts
+designVerdict: {
+  version: 1,
+  status: "pass" | "fail" | "unjudged" | "not-covered",
+  reason?: string,              // always present for unjudged and not-covered
+  failOn: "blocker" | "major" | "minor" | "never", // the threshold blocking was computed at
+  blocking: number,             // findings with blocking: true
+  findings: Array<{
+    id: string,
+    rule: string,               // the check id, as docs/rules.md lists it
+    severity: "blocker" | "major" | "minor" | "info",
+    blocking: boolean,
+    flow?: string,              // absent for quick
+    where: string,              // "state/viewport[/scheme]"
+    element?: string,           // the selector, when the finding has one
+    measurement: string,        // what was measured, or the problem statement
+    fixedWhen: string[],        // the conditions that hold once it is fixed
+    evidence: string[],         // absolute paths: crop or screenshot, filmstrip, action timeline
+  }>,
+  unjudgedFlows?: string[],     // gate flows with no usable comparison
+  notCoveredFiles?: string[],   // changed files no captured state renders
+}
+```
+
+Status, first match wins (the same order as exits 1, 3 and 4):
+
+1. `fail` — at least one finding blocks: at or above `failOn`, new (not pre-existing), not acknowledged, and not held as a pending reference-conflict decision. `quick` always uses `failOn: "major"`.
+2. `unjudged` — something stopped the design being judged: deferred captures (host timeout or run budget), a baseline that could not be recorded, a flow with selected states that could not be checked, a gate flow with no usable comparison, check settings this change loosened, quick captures that failed, or design decisions waiting for a human (`idiom decide --pending`). `reason` says which. Flows with no affected states after changed-file mapping and explicit scope do not make the verdict unjudged.
+3. `not-covered` — the change touches UI that no configured state renders, so nothing was seen; `notCoveredFiles` names the files.
+4. `pass` — otherwise. A gate skipped because no UI changed passes with its skip line as `reason`.
+
+`status` describes the design, not the process: `--deferred warn` still reports `unjudged` while exiting 0, and no exit code depends on this object. Findings from flows the gate leaves unjudged are listed with `blocking: false`. The string `verdict` field of `check --json` is unchanged. A payload with no `designVerdict` key means the run did not happen: read `failure`.
+
+Semver rules. `version` is the verdict's own number. Within a version, fields are only added. Removing or retyping a field, adding a `status` value, or changing what a status means bumps `version` and the interface version together, under the [deprecation policy](stability.md#deprecation-policy). Rule ids follow [rules](rules.md). Consumers ignore fields they do not know and treat an unknown `status` as `unjudged`.
 
 ## Fingerprints
 
@@ -1299,6 +1388,12 @@ Project checks add strict, defaulted `emptyFrame: { enabled: true, ignore: [] }`
 
 V2 observations add three optional strict arrays, measured in the page at capture time: `emptyFrames` (at most 50: `selector`, `rect`, `paint` of `border`, `background` or `both`, `borderSides`, and `hiddenChildren`, the element children present but unpainted at that viewport), `rowOrnaments` (at most 100: `collection`, `collectionKind` of `list`, `table`, `grid`, `feed`, `tablist`, `menu` or `rail`, painted `items`, `count` carrying the decoration, `kind` of `icon`, `chip` or `mark`, `text`, `example` selector, `name`, `width`, `height`) and `glyphOverlaps` (at most 50: `control`, `glyph` and `icon` selectors with their rects, the intersection `overlap` and `ratio`, the intersection area over the smaller box, 0 to 1). A fourth optional strict array, `underfilledFrames` (at most 50), is recorded with `emptyFrames`: framed tiles, cards and options whose only content is one media element much smaller than the frame and pinned off-centre, each with `selector`, `rect`, the `media` selector and its `mediaRect`, `emptyShare` (1 less the media's share of the frame's inner box, 0 to 1), `side` of `left`, `right`, `top` or `bottom` (where the widest empty strip sits) and an optional `group`, the parent's selector when two or more records share it. `empty-frame` reports one finding per group; when `emptyFrames` is present but `underfilledFrames` is absent, coverage stays `ran` with a reason asking for a recapture. A disabled check's array is not recorded. Absence in older observations means unavailable coverage; `[]` means the scan ran and found nothing. The appended checks and categories `empty-frame`, `repeated-row-ornament` and `glyph-over-icon` emit `idiom:empty-frame` (minor), `idiom:repeated-row-ornament` (info) and `idiom:glyph-over-icon` (minor).
 
+### Automation-sniffing evidence
+
+Project checks add strict, defaulted `automationSniffing: { enabled: true }`.
+
+V2 observations add an optional `automationReads` geometry scan (`status` of `ran`, `partial` or `unavailable`, a `reason` when not `ran`, at most 50 `records`): `marker` of `webdriver`, `headless-user-agent` or `idiom-global`; `url`, the script's URL with secret-named query values redacted, or the document URL for an inline script; optional 1-based `line` and `column`; `inline: true` for an inline script; `name`, the Idiom global found; and `count`, reads during capture (webdriver) or occurrences in the source (scan). Webdriver reads are recorded at run time through a guarded getter, with the caller's location; the other two markers come from a scan of each loaded script's source and of inline executable scripts (not JSON data blocks or import maps). The scan is collected once per state, after the probe; it is `partial` when script bodies did not finish loading in 2 s. Electron captures and captures with the check disabled do not record it, and absence means unavailable coverage. The appended check and category `automation-sniffing` emits `idiom:automation-sniffing` (major).
+
 ### Native-scrollbar, default-link and chrome-token evidence
 
 Project checks add strict, defaulted `nativeScrollbar: { enabled: true }`, `browserDefaultStyle: { enabled: true }` and `unusedToken: { enabled: true }`.
@@ -1316,6 +1411,8 @@ Project checks also add strict, defaulted `controlGap: { enabled: true, min: 4 }
 Learned laws add three optional project check keys with no defaults, so configs without them normalise and hash as before. `controlGap.scopes` is an array of strict `{ name, selector, min }` (min 0 to 12, selectors unique) and resolves through selector marks with purpose `gap-scope`; fresh `controlGaps` records add optional `scopes` (the scope selectors whose matches contain the control, omitted when none do), and a scoped finding adds `scope` to its `verification.params`. `textCentering: { scopes?: [{ name, selector, tolerance }] }` resolves through purpose `centering-scope`; a scoped `idiom:label-off-centre` adds `scope` to its params. `invariants` is an array of layout invariants (not `group`) measured in every state; their `origin.scope` is `project` (`id: "project"`). Invariants gain a strict `share` form `{ name?, optional, tolerance, share: top|right|bottom|left|width|height, selector, within? }` whose selector evidence covers `selector` and `within`; its findings use rule suffix `share`. `.idiom/learned.jsonl` adds kind and candidate kind `law`, with optional `target.check` and `target.scope`.
 
 Project checks add a strict, defaulted `toolbarLayout: { enabled: true, selectors: [], centreTolerance: 1 }` (`selectors` trimmed nonempty CSS selectors; `centreTolerance` a finite CSS px value from 0 to 8) and an optional `toolbarLayout.scopes` with no default: strict `{ name, selector, law: "one-row" | "centred", tolerance? }`, `tolerance` (0 to 8) only on a `centred` law, and no selector repeating a law. `selectors` and the scope selectors resolve through selector marks with purpose `toolbar-scope`. V2 observations add an optional `toolbarLayouts` geometry scan (at most 30 toolbars): `toolbar` selector, `rect`, `vertical`, `height`, `singleRowHeight`, `rows`, `items` (at most 40: `selector`, `row` from 0, `centre`, `top` and `height` in CSS px rounded to 0.5px, `text` up to 40 characters; empty for a vertical toolbar), `controls` (at most 40: `selector`, `border` of `none` or `"<width>px <style>"`, optional `radius` and `height`, `text`) and optional `scopes` (the `toolbar-scope` selectors whose matches include the toolbar). Older captures report the check unavailable. The appended check and category `toolbar-layout` emit `idiom:toolbar-wrap` (major, `verification.params` `{ selector, wrapped, height, singleRowHeight, rows, viewportWidth, scope? }`), `idiom:toolbar-off-centre` (minor, `{ selector, item, offset, tolerance, row, viewportWidth, scope? }`, a positive offset sitting low) and `idiom:toolbar-odd-control` (minor, `{ selector, control, property, value, siblings, viewportWidth }`); fingerprints name the toolbar, item or control and property, never a measured value.
+
+Project checks add a strict, defaulted `inventedContent: { enabled: true }`. V2 observations add an optional `assumedContent` array (at most 100 strict `{ selector, text }`, `text` whitespace-collapsed and cut at 160 characters): every rendered element carrying a `data-assumed` attribute with visible text, in document order. An empty array means the page was scanned and nothing is marked; captures without the field report `invented-content` unavailable (recapture). `data-assumed` also joins the recorded element `attributes`. The appended check and category `invented-content` emits `idiom:invented-content` (minor, `verification.params` `{ selector, patterns }`, `patterns` a list of `{ kind, matched }` with `kind` one of `stock-person`, `stock-company`, `stock-address`, `stock-phone`, `example-email`, `social-proof`, `star-rating`, `round-metrics`, `repeated-metrics`, `leftover-marker` and `matched` at most 80 characters; the fingerprint is the kinds and the first match). Report coverage and the `check --json` summary add an optional `assumedContent` list of `{ selector, text, state }` (state the display label; once per state and selector across viewports and schemes), present only when something is marked. `idiom brief plan` adds an optional `factsNeeded` string list.
 
 ### Blank-media and persistent-loading evidence
 

@@ -1,6 +1,6 @@
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { chromium } from "playwright";
+import { launchDefaultChromium } from "../capture/launch.js";
 import { IdiomError } from "../errors.js";
 import { findStateCapture } from "../learn/capture.js";
 import {
@@ -233,9 +233,7 @@ export async function learnFixtureCommand(
       : undefined) ?? (await findStateCapture(captureOptions));
   if (!capture)
     throw new IdiomError(`no captured DOM for ${entry.flow}/${entry.state}`);
-  const browser = await (
-    options.launch ?? (() => chromium.launch({ headless: true }))
-  )();
+  const browser = await (options.launch ?? (() => launchDefaultChromium()))();
   let snippets: string[];
   try {
     const context = await browser.newContext({ javaScriptEnabled: false });

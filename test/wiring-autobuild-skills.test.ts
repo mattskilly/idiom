@@ -159,7 +159,9 @@ for (const target of AUTOBUILD_SKILLS) {
 
 test("the three bodies carry the phase-specific contract", () => {
   expect(AUTOBUILD_SKILLS[0].body).toContain("`idiom context`");
-  expect(AUTOBUILD_SKILLS[0].body).toContain("`.ab/assets/design/`");
+  expect(AUTOBUILD_SKILLS[0].body).toContain(
+    "`${AB_CONTEXT_DIR:-.ab}/assets/design/`",
+  );
   expect(AUTOBUILD_SKILLS[0].body).toContain(
     "checks the implementation is expected to pass",
   );

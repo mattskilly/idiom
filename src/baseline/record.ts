@@ -12,9 +12,12 @@ import { captureTupleKey } from "../capture/resolve.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import type { CheckTuple } from "../checks/types.js";
 import { IdiomError, RunFailure } from "../errors.js";
+import { interactionSubjects } from "../interaction-contract/subjects.js";
+import { retainTupleEvidence } from "../receipt/baseline-evidence.js";
 import { loadRunTuples } from "../review/artifacts.js";
 import type { Flow } from "../schemas/flow.js";
 import { isPublishedFlow } from "../schemas/flow.js";
+import { isStressViewportName, stressIsBaselined } from "../stress/select.js";
 import type { ValidationResult } from "../validation.js";
 import { deterministicCandidateRecords } from "../verify/evaluate.js";
 import { IDIOM_VERSION } from "../version.js";
@@ -134,9 +137,41 @@ export function baselineGapDiagnostic(
   };
 }
 
+/**
+ * Stress tuples enter a baseline only when `checks.stress.gate` runs them on
+ * every capture; a one-off `--stress` run's tuples are never recorded.
+ */
+function withoutUnbaselinedStress(
+  validated: ValidationResult,
+  loaded: Awaited<ReturnType<typeof loadRunTuples>>,
+): Awaited<ReturnType<typeof loadRunTuples>> {
+  if (stressIsBaselined(validated.project)) return loaded;
+  return {
+    ...loaded,
+    // Completeness uses the run's selected coordinates when available. It
+    // must use the same baseline scope as the retained tuples below.
+    ...(loaded.record === undefined
+      ? {}
+      : {
+          record: {
+            ...loaded.record,
+            selected: loaded.record.selected.filter(
+              (tuple) => !isStressViewportName(tuple.viewport),
+            ),
+          },
+        }),
+    tuples: loaded.tuples.filter((tuple) => tuple.stress === undefined),
+    expectedTupleKeys: loaded.expectedTupleKeys.filter(
+      (key) => !isStressViewportName(key.split("\0")[1] ?? ""),
+    ),
+  };
+}
+
 async function assembleBaselineRecord(
   validated: ValidationResult,
   loaded: Awaited<ReturnType<typeof loadRunTuples>>,
+  runDirectory: string,
+  flowId: string,
   options: {
     excludeFailed?: boolean;
     /** Leave out only tuples that failed at these stages. */
@@ -166,21 +201,66 @@ async function assembleBaselineRecord(
   const tuples = new Map<string, BaselineTuple>(
     loaded.tuples.map((tuple) => {
       const coordinate = tupleCoordinate(tuple);
-      return [tupleCoordinateKey(coordinate), { ...coordinate, findings: [] }];
+      return [
+        tupleCoordinateKey(coordinate),
+        {
+          ...coordinate,
+          findings: [],
+          ...(tuple.failure === undefined &&
+          tuple.observations?.interactionContract
+            ? { interactionContract: tuple.observations.interactionContract }
+            : {}),
+        },
+      ];
     }),
+  );
+  const sources = new Map(
+    loaded.tuples.map((tuple) => [
+      tupleCoordinateKey(tupleCoordinate(tuple)),
+      tuple,
+    ]),
   );
   for (const { key, coordinate, ...finding } of candidates) {
     const tuple = tuples.get(key) ?? { ...coordinate, findings: [] };
+    const within = interactionSubjects(sources.get(key), finding.selector);
     if (
       !tuple.findings.some(
         (existing) => existing.fingerprint === finding.fingerprint,
       )
     )
-      tuple.findings.push(finding);
+      tuple.findings.push(within.length ? { ...finding, within } : finding);
     tuples.set(key, tuple);
   }
   for (const key of failed) tuples.delete(key);
   const tree = await commitTree(validated.projectDirectory, loaded.commit);
+  const configHash = checksConfigHash(validated.project.checks);
+  let warned = false;
+  for (const tuple of loaded.tuples) {
+    const baseline = tuples.get(tupleCoordinateKey(tupleCoordinate(tuple)));
+    if (!baseline) continue;
+    try {
+      const reference = await retainTupleEvidence({
+        projectDirectory:
+          validated.stateProjectDirectory ?? validated.projectDirectory,
+        flow: flowId,
+        runDirectory,
+        tuple,
+        baseline,
+        record: {
+          commit: loaded.commit,
+          ...(tree ? { tree } : {}),
+          configHash,
+        },
+      });
+      if (reference) baseline.receiptEvidence = reference;
+    } catch (error) {
+      if (!warned)
+        process.stderr.write(
+          `Warning: receipt evidence unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      warned = true;
+    }
+  }
   return {
     record: {
       commit: loaded.commit,
@@ -204,18 +284,23 @@ export async function buildBaselineRecord(options: {
   flow: Flow;
   runDirectory: string;
 }): Promise<{ record: BaselineRecord; failedTupleKeys: string[] }> {
-  const loaded = await loadRunTuples(
+  const loaded = withoutUnbaselinedStress(
     options.validated,
-    options.flow,
-    options.runDirectory,
+    await loadRunTuples(options.validated, options.flow, options.runDirectory),
   );
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(loaded.commit))
     throw new IdiomError(
       "baseline record needs a capture with a valid Git commit; capture a committed tree first",
     );
-  return assembleBaselineRecord(options.validated, loaded, {
-    excludeFailed: true,
-  });
+  return assembleBaselineRecord(
+    options.validated,
+    loaded,
+    options.runDirectory,
+    options.flow.id,
+    {
+      excludeFailed: true,
+    },
+  );
 }
 
 export async function recordBaseline(options: {
@@ -227,7 +312,10 @@ export async function recordBaseline(options: {
   expectedCommit?: string | undefined;
 }) {
   const { validated, flow, runDirectory } = options;
-  const loaded = await loadRunTuples(validated, flow, runDirectory);
+  const loaded = withoutUnbaselinedStress(
+    validated,
+    await loadRunTuples(validated, flow, runDirectory),
+  );
   for (const tuple of loaded.tuples) {
     const metadata = JSON.parse(
       await readFile(join(runDirectory, tuple.metadataPath), "utf8"),
@@ -267,9 +355,15 @@ export async function recordBaseline(options: {
   }
   // A state that ran out of capture.stateMaxMinutes has no evidence either
   // way: its tuples are left out and named, and the other states record.
-  const { record } = await assembleBaselineRecord(validated, loaded, {
-    excludeStages: [STATE_BUDGET_STAGE, RUN_BUDGET_STAGE],
-  });
+  const { record } = await assembleBaselineRecord(
+    validated,
+    loaded,
+    runDirectory,
+    flow.id,
+    {
+      excludeStages: [STATE_BUDGET_STAGE, RUN_BUDGET_STAGE],
+    },
+  );
   const stateBudgetFailures = [
     ...loaded.tuples
       .filter((tuple) => tuple.failure?.stage === STATE_BUDGET_STAGE)

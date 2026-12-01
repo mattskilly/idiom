@@ -937,14 +937,22 @@ export function renderGenerated(results, labels) {
 }
 
 /** Replaces only the text between the generated markers. */
-export function replaceGeneratedSection(document, generated) {
-  const start = document.indexOf(GENERATED_START);
-  const end = document.indexOf(GENERATED_END);
+export function replaceGeneratedSection(
+  document,
+  generated,
+  markers = {
+    start: GENERATED_START,
+    end: GENERATED_END,
+    name: "docs/field-test.md",
+  },
+) {
+  const start = document.indexOf(markers.start);
+  const end = document.indexOf(markers.end);
   if (start === -1 || end === -1 || end < start)
     throw new Error(
-      `docs/field-test.md needs ${GENERATED_START} … ${GENERATED_END} markers`,
+      `${markers.name} needs ${markers.start} … ${markers.end} markers`,
     );
-  return `${document.slice(0, start + GENERATED_START.length)}\n\n${generated}\n${document.slice(end)}`;
+  return `${document.slice(0, start + markers.start.length)}\n\n${generated}\n${document.slice(end)}`;
 }
 
 function round(value) {

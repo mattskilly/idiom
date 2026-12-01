@@ -37,6 +37,7 @@ import {
 } from "../changed/select.js";
 import { isWebFlow } from "../schemas/flow.js";
 import { type ColorScheme, resolveGateConfig } from "../schemas/project.js";
+import { stressSelectionFor } from "../stress/select.js";
 import { type ValidationResult, validateProject } from "../validation.js";
 import {
   classifyByPath,
@@ -216,7 +217,21 @@ export async function planGate(
   const validated = await validateProject(options);
   const { project, projectDirectory } = validated;
   const gate = resolveGateConfig(project);
-  const changes = await collectChanges(projectDirectory, options.base, git);
+  // An explicit --changed <base> wins; inside an Autobuild verify step
+  // (1.10+), AB_VERIFY_BASE is the base the build is verified against.
+  const environment = options.dependencies?.environment ?? process.env;
+  const verifyBase =
+    options.base === undefined
+      ? environment.AB_VERIFY_BASE?.trim() || undefined
+      : undefined;
+  const changes = await collectChanges(
+    projectDirectory,
+    options.base ?? verifyBase,
+    git,
+    verifyBase === undefined
+      ? undefined
+      : { reason: "Autobuild verify base (AB_VERIFY_BASE)", lenient: true },
+  );
   const base = shortBase(changes.resolvedBase);
   const allFlows = validated.flows.map((record) => record.flow.id);
   // Globs are project-relative; changed paths are repository-relative.
@@ -250,6 +265,12 @@ export async function planGate(
   const skip = (files: GateFile[]): GateSkipResult => ({
     skipped: true,
     base,
+    resolvedBase: changes.resolvedBase,
+    repository: changes.repository,
+    projectDirectory,
+    ...(validated.stateProjectDirectory === undefined
+      ? {}
+      : { stateProjectDirectory: validated.stateProjectDirectory }),
     reason: files.length ? "no UI changes" : "no changes",
     line: `no UI changes since ${base}; skipped`,
     files,
@@ -682,6 +703,15 @@ export async function planGate(
     options.probeBudgetMs ??
     project.checks.probe.flowBudgetMs ??
     PROBE_WALL_TARGET_MS;
+  // `checks.stress.gate`: every kept state is captured again per profile.
+  const stressProfiles = stressSelectionFor(project);
+  const stress =
+    stressProfiles === undefined
+      ? undefined
+      : {
+          profiles: stressProfiles.length,
+          scheme: project.capture.colorScheme,
+        };
   const trimmed = trimToBudget({
     states,
     model,
@@ -690,6 +720,7 @@ export async function planGate(
     budgetMs,
     probeTargetMs,
     probeBudgetMs: options.probeBudgetMs,
+    stress,
   });
   const baselines: Record<string, boolean> = {};
   const comparisons: GatePlan["comparisons"] = {};
@@ -700,6 +731,7 @@ export async function planGate(
     const members = trimmed.states.filter((state) => state.flow === flow.id);
     if (!members.length) continue;
     const resolution = await resolveBaseComparison({
+      requireInteractionContract: true,
       validated,
       flow: flow.id,
       base: changes.resolvedBase,
@@ -774,6 +806,7 @@ export async function planGate(
           concurrency,
           probeBudgetMs: trimmed.probeBudgetMs,
           probeTargetMs,
+          stress,
         }).totalMs + GATE_DEFAULTS.refPrepareMs;
       const over =
         trimmed.estimate.totalMs + baseSpentMs + estimateMs - budgetMs;
@@ -871,6 +904,9 @@ export async function planGate(
     notes,
     flows: affectedFlows,
     allFlows,
+    ...(stressProfiles === undefined
+      ? {}
+      : { stress: { profiles: [...stressProfiles] } }),
     execution: {
       validated,
       selection: finalSelection,

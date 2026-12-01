@@ -2,6 +2,7 @@ import type {
   AcceptanceCounts,
   Breakdown,
   FoundCounts,
+  RatedCounts,
   Scorecard,
 } from "./build.js";
 
@@ -29,6 +30,13 @@ function acceptanceLine(label: string, counts: AcceptanceCounts): string {
   return `  ${pad(label)} ${counts.accepted} accepted, ${counts.rejected} rejected, ${counts.acknowledged} acknowledged — ${percent(counts.rate)} accepted (n=${counts.n})${excluded}`;
 }
 
+function ratedLine(label: string, width: number, counts: RatedCounts): string {
+  const unsure = counts.unsure === 0 ? "" : `; ${counts.unsure} unsure`;
+  if (counts.n === 0 || counts.precision === null)
+    return `  ${label.padEnd(width)} no real/wrong ratings${counts.unsure === 0 ? "" : ` (${counts.unsure} unsure)`}`;
+  return `  ${label.padEnd(width)} ${counts.real} real, ${counts.wrong} wrong — ${percent(counts.precision)} (n=${counts.n})${unsure}`;
+}
+
 export function renderScorecard(card: Scorecard): string[] {
   const { window, sources } = card;
   const lines = [
@@ -47,6 +55,18 @@ export function renderScorecard(card: Scorecard): string[] {
     ...card.acceptance.weeks.map((week) => acceptanceLine(week.week, week)),
     acceptanceLine("Window", card.acceptance.overall),
   );
+  if (card.ratings.rules.length > 0) {
+    const width = Math.max(
+      LABEL_WIDTH,
+      "All rules".length,
+      ...card.ratings.rules.map((rule) => rule.rule.length),
+    );
+    lines.push(
+      "Rated by a person (real ÷ (real + wrong); unsure excluded; every rating on record)",
+      ...card.ratings.rules.map((rule) => ratedLine(rule.rule, width, rule)),
+      ratedLine("All rules", width, card.ratings.overall),
+    );
+  }
   const watchRoots = sources.runRoots.length - 1;
   const runDetail = [
     ...(sources.oldestRun === undefined

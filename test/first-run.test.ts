@@ -11,6 +11,7 @@ const {
   evaluateRun,
   formatTable,
   installCommand,
+  oneLineCommand,
   parseGettingStarted,
   parseQuickSummary,
   quickCommand,
@@ -20,28 +21,37 @@ const repositoryRoot = join(import.meta.dirname, "..");
 
 type Step = { id: string; ms: number; ok: boolean; note?: string };
 
+const CLAUDE = [
+  "/plugin marketplace add mattskilly/idiom",
+  "/plugin install idiom@idiom",
+];
+const CODEX = [
+  "codex plugin marketplace add mattskilly/idiom",
+  "codex plugin add idiom@idiom",
+];
+const SKILLS = ["npx skills add mattskilly/idiom --skill idiom"];
+const ONE = ["npx @mattskilly/idiom quick http://localhost:3000"];
+const NPM = ["npm install -g @mattskilly/idiom"];
+const CI_NOTE =
+  "**CI and offline.** Pre-install with `npx playwright@1.62.1 install chromium`.";
+
 function doc({
-  install = [
-    "npm install -g @mattskilly/idiom",
-    "npx playwright@1.62.1 install chromium",
-  ],
+  install = [CODEX, SKILLS, ONE, NPM],
+  claude = CLAUDE,
+  note = CI_NOTE,
   review = ["idiom quick http://localhost:3000"],
   reviewHeading = "## 2. Review a page",
 }: {
-  install?: string[];
+  install?: string[][];
+  claude?: string[] | null;
+  note?: string | null;
   review?: string[] | null;
   reviewHeading?: string;
 } = {}): string {
-  const parts = [
-    "# Getting started",
-    "",
-    "## 1. Install",
-    "",
-    "```sh",
-    ...install,
-    "```",
-    "",
-  ];
+  const parts = ["# Getting started", "", "## 1. Install", ""];
+  if (claude) parts.push("```text", ...claude, "```", "");
+  for (const block of install) parts.push("```sh", ...block, "```", "");
+  if (note) parts.push(note, "");
   if (review)
     parts.push(reviewHeading, "", "```sh", ...review, "```", "", "## 3. Next");
   return parts.join("\n");
@@ -59,9 +69,17 @@ describe("parseGettingStarted", () => {
     const parsed = parseGettingStarted(markdown);
     expect(parsed.problems).toBeUndefined();
     expect(parsed.ok).toBe(true);
+    expect(parsed.install.oneLine.line).toBe(
+      "npx @mattskilly/idiom quick http://localhost:3000",
+    );
     expect(parsed.install.npmLine).toBe("npm install -g @mattskilly/idiom");
-    expect(parsed.install.playwrightPin).toBe(
-      JSON.parse(packageText).dependencies.playwright,
+    expect(parsed.install.surfaces).toEqual([
+      "claude-code",
+      "codex",
+      "any-agent",
+    ]);
+    expect(parsed.install.ciBrowserLine).toBe(
+      `npx playwright@${JSON.parse(packageText).dependencies.playwright} install chromium`,
     );
     expect(parsed.review.quickLine).toMatch(/^idiom quick https?:\/\//);
   });
@@ -70,9 +88,13 @@ describe("parseGettingStarted", () => {
     expect(parseGettingStarted(doc())).toEqual({
       ok: true,
       install: {
+        oneLine: {
+          line: "npx @mattskilly/idiom quick http://localhost:3000",
+          placeholderUrl: "http://localhost:3000",
+        },
         npmLine: "npm install -g @mattskilly/idiom",
-        playwrightLine: "npx playwright@1.62.1 install chromium",
-        playwrightPin: "1.62.1",
+        ciBrowserLine: "npx playwright@1.62.1 install chromium",
+        surfaces: ["claude-code", "codex", "any-agent"],
       },
       review: {
         quickLine: "idiom quick http://localhost:3000",
@@ -83,27 +105,26 @@ describe("parseGettingStarted", () => {
 
   test("ignores blank and comment lines", () => {
     const parsed = parseGettingStarted(
-      doc({
-        install: [
-          "# the CLI",
-          "npm install -g @mattskilly/idiom",
-          "",
-          "npx playwright@1.62.1 install chromium",
-        ],
-      }),
+      doc({ install: [["# the one line", ...ONE, ""], NPM] }),
     );
     expect(parsed.ok).toBe(true);
   });
 
-  test("reports an extra install line by name", () => {
+  test("a manual browser install in the install blocks is drift", () => {
     const parsed = parseGettingStarted(
       doc({
-        install: [
-          "npm install -g @mattskilly/idiom",
-          "npx playwright@1.62.1 install chromium",
-          "idiom setup",
-        ],
+        install: [ONE, [...NPM, "npx playwright@1.62.1 install chromium"]],
       }),
+    );
+    expect(parsed.ok).toBe(false);
+    expect(parsed.problems).toContain(
+      "the install section still asks for a manual browser install",
+    );
+  });
+
+  test("reports an extra install line by name", () => {
+    const parsed = parseGettingStarted(
+      doc({ install: [ONE, [...NPM, "idiom setup"]] }),
     );
     expect(parsed.ok).toBe(false);
     expect(parsed.problems).toEqual([
@@ -111,22 +132,17 @@ describe("parseGettingStarted", () => {
     ]);
   });
 
-  test("reports an install path it does not follow", () => {
+  test("reports a missing one line, npm line or CI note", () => {
     const parsed = parseGettingStarted(
-      doc({
-        install: [
-          "bun add -g @mattskilly/idiom",
-          "npx playwright@1.62.1 install chromium",
-        ],
-      }),
+      doc({ install: [["bun add -g @mattskilly/idiom"]], note: null }),
     );
     expect(parsed.ok).toBe(false);
-    expect(parsed.problems).toContain(
+    expect(parsed.problems).toEqual([
       'unrecognised install line: "bun add -g @mattskilly/idiom"',
-    );
-    expect(parsed.problems).toContain(
-      'install block has no "npm install -g @mattskilly/idiom" line',
-    );
+      'install section has no "npx @mattskilly/idiom quick <url>" line',
+      'install section has no "npm install -g @mattskilly/idiom" line',
+      'install section has no CI note with "npx playwright@<version> install chromium"',
+    ]);
   });
 
   test("reports a missing or renamed review section", () => {
@@ -166,6 +182,39 @@ describe("commands", () => {
     expect(() =>
       installCommand({ npmLine, version: "1.0.0", tarball: "/x.tgz" }),
     ).toThrow(/not both/);
+  });
+
+  test("oneLineCommand pins the doc's one line to a version or a tarball", () => {
+    const one = {
+      line: "npx @mattskilly/idiom quick http://localhost:3000",
+      placeholderUrl: "http://localhost:3000",
+      sampleUrl: "http://127.0.0.1:5555/",
+    };
+    expect(oneLineCommand({ ...one, version: "0.26.0" })).toEqual([
+      "npx",
+      "-y",
+      "@mattskilly/idiom@0.26.0",
+      "quick",
+      "http://127.0.0.1:5555/",
+    ]);
+    expect(
+      oneLineCommand({ ...one, tarball: "/tmp/mattskilly-idiom-0.26.0.tgz" }),
+    ).toEqual([
+      "npx",
+      "-y",
+      "--package=/tmp/mattskilly-idiom-0.26.0.tgz",
+      "idiom",
+      "quick",
+      "http://127.0.0.1:5555/",
+    ]);
+    expect(() =>
+      oneLineCommand({
+        ...one,
+        line: "npx other quick http://localhost:3000",
+        version: "1",
+      }),
+    ).toThrow(/unexpected one line/);
+    expect(() => oneLineCommand({ ...one })).toThrow(/version or a tarball/);
   });
 
   test("quickCommand swaps only the documented placeholder", () => {
@@ -276,9 +325,9 @@ describe("evaluateRun", () => {
     expect(result.passed).toBe(false);
     expect(result.totalMs).toBe(320_000);
     expect(result.failure).toBe(
-      "total 320.0s exceeds 300.0s budget (slowest step: browser 250.0s)",
+      "total 320.0s exceeds 120.0s budget (slowest step: browser 250.0s)",
     );
-    expect(BUDGET_MS).toBe(300_000);
+    expect(BUDGET_MS).toBe(120_000);
   });
 
   test("fails when no finding appears", () => {

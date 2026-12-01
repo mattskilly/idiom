@@ -18,6 +18,9 @@ export function heavyForks(cores: number): number {
 // Admission is deliberate: every unknown file runs in the bounded heavy pool.
 // The dependency guard checks this reviewed list, including indirect launch seams.
 export const unitFiles = [
+  "test/stress-select.test.ts",
+  "test/stress-checks.test.ts",
+  "test/interaction-contract-unit.test.ts",
   "test/acceptance.test.ts",
   "test/authored-rule-index.test.ts",
   "test/autobuild-wiring.test.ts",
@@ -45,6 +48,9 @@ export const unitFiles = [
   "test/claude-code-sessions.test.ts",
   "test/collection-actions-unit.test.ts",
   "test/control-gap-unit.test.ts",
+  "test/invented-content-unit.test.ts",
+  "test/automation-sniffing-unit.test.ts",
+  "test/integrity-config.test.ts",
   "test/craft-rules-unit.test.ts",
   "test/critique-codex.test.ts",
   "test/critique-provider.test.ts",
@@ -61,6 +67,7 @@ export const unitFiles = [
   "test/duplicate-entry-menu-unit.test.ts",
   "test/duplicate-entry-navigation-unit.test.ts",
   "test/empty-container-coverage.test.ts",
+  "test/assumed-content.test.ts",
   "test/escalations-classify.test.ts",
   "test/escalations-match.test.ts",
   "test/exploration-content.test.ts",
@@ -72,6 +79,7 @@ export const unitFiles = [
   "test/frame-ornament-unit.test.ts",
   "test/legibility-unit.test.ts",
   "test/field-test.test.ts",
+  "test/bench-suite.test.ts",
   "test/first-run.test.ts",
   "test/figma-client.test.ts",
   "test/figma-normalize.test.ts",

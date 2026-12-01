@@ -6,6 +6,7 @@ import {
   advanceBaselines,
   type BaselineAdvanceResult,
 } from "../baseline/advance.js";
+import { stressReviewOption } from "../baseline/base.js";
 import {
   applyRebase,
   planRebase,
@@ -44,6 +45,7 @@ import { preflightRun, validateForRun } from "../preflight.js";
 import { type ReviewDependencies, runReview } from "../review/run.js";
 import type { Flow } from "../schemas/flow.js";
 import { isWebFlow } from "../schemas/flow.js";
+import { stressSelectionFor } from "../stress/select.js";
 import type { ValidationResult } from "../validation.js";
 import { IDIOM_VERSION } from "../version.js";
 
@@ -129,7 +131,11 @@ async function resumeCapture(options: {
       options.prod === true ||
       (isWebFlow(flow) && flow.server === "production"),
     toggleIdentity: toggleIdentity(flow),
-    selected: selectedCaptureCoordinates({ project: validated.project, flow }),
+    selected: selectedCaptureCoordinates({
+      project: validated.project,
+      flow,
+      stress: stressSelectionFor(validated.project),
+    }),
   });
   if (refusal !== undefined)
     throw new IdiomError(
@@ -152,6 +158,7 @@ async function resumeCapture(options: {
           port: options.port,
           out,
           resume: plan.capture,
+          stress: stressSelectionFor(validated.project),
           dependencies: options.dependencies?.capture,
         });
       } catch (error) {
@@ -241,6 +248,7 @@ export async function baselineRecordCommand(options: {
   const result = await runReview({
     ...reviewOptions,
     ...(resumed === undefined ? {} : { from: resumed.runId, prod: undefined }),
+    ...stressReviewOption(validated.project),
     flow: options.flow ?? flow.id,
     deterministicOnly: true,
   }).catch(async (error: unknown) => {

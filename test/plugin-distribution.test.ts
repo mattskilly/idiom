@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 // @ts-expect-error Release helpers run directly in Node without dependencies.
-import { checkPlugins } from "../scripts/check-plugins.mjs";
+import { checkPlugins, idiomSkillTree } from "../scripts/check-plugins.mjs";
 
 const root = join(import.meta.dirname, "..");
 // The workshop exporter is intentionally absent from public snapshots. Its seam
@@ -28,12 +28,7 @@ async function fixture() {
     ...manifests,
     "scripts/check-plugins.mjs",
     ...(snapshot ? ["scripts/public-snapshot.mjs"] : []),
-    "templates/idiom/SKILL.md",
-    "templates/idiom/init.md",
-    "skills/idiom/SKILL.md",
-    "skills/idiom/references/init.md",
-    "plugins/claude/skills/idiom/SKILL.md",
-    "plugins/claude/skills/idiom/references/init.md",
+    ...idiomSkillTree(),
     "plugins/claude/hooks/hooks.json",
     "plugins/claude/hooks/lib.mjs",
     "plugins/claude/hooks/post-tool-use.mjs",
@@ -190,8 +185,12 @@ test.each([
   "skills/idiom/SKILL.md",
   "templates/idiom/init.md",
   "skills/idiom/references/init.md",
+  "skills/idiom/references/floor.md",
+  "templates/idiom/references/check.md",
+  "skills/idiom/references/fix.md",
   "plugins/claude/skills/idiom/SKILL.md",
   "plugins/claude/skills/idiom/references/init.md",
+  "plugins/claude/skills/idiom/references/decisions.md",
   "plugins/claude/hooks/hooks.json",
   "plugins/claude/hooks/stop.mjs",
 ])("missing required %s fails", async (file) => {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { interactionInventorySchema } from "../interaction-contract/schema.js";
 import {
   invariantOriginSchema,
   invariantSchema,
@@ -1631,6 +1632,18 @@ const hiddenAtRestSchema = z
   })
   .strict();
 
+const automationReadSchema = z
+  .object({
+    marker: z.enum(["webdriver", "headless-user-agent", "idiom-global"]),
+    url: z.string(),
+    line: z.number().int().positive().optional(),
+    column: z.number().int().positive().optional(),
+    inline: z.literal(true).optional(),
+    name: z.string().max(120).optional(),
+    count: z.number().int().positive(),
+  })
+  .strict();
+
 const boundedScan = <T extends z.ZodType>(record: T, max: number) =>
   z.discriminatedUnion("status", [
     z
@@ -2024,6 +2037,7 @@ const styleSourceSchema = z
     selector: z.string(),
     tokens: z.array(z.string()).optional(),
     unresolved: z.array(z.string()).optional(),
+    auto: z.literal(true).optional(),
   })
   .strict();
 
@@ -2092,6 +2106,7 @@ const tokenSchema = z.discriminatedUnion("status", [
 ]);
 
 const observationCommon = {
+  interactionContract: interactionInventorySchema.optional(),
   viewport: z
     .object({ width: finite.positive(), height: finite.positive() })
     .strict(),
@@ -2529,6 +2544,10 @@ const observationArtifactV2Schema = z
     crampedPaddings: boundedScan(crampedPaddingSchema, 50).optional(),
     controlGaps: boundedScan(controlGapSchema, 50).optional(),
     negativeSpacings: boundedScan(negativeSpacingSchema, 50).optional(),
+    assumedContent: z
+      .array(z.object({ selector: z.string(), text: z.string() }).strict())
+      .max(100)
+      .optional(),
     toolbarLayouts: boundedScan(toolbarLayoutSchema, 30).optional(),
     headingRhythms: boundedScan(headingRhythmSchema, 50).optional(),
     typeLegibility: boundedScan(typeLegibilitySchema, 100).optional(),
@@ -2537,6 +2556,7 @@ const observationArtifactV2Schema = z
     textOcclusions: z.array(textOcclusionSchema).max(50).optional(),
     rowOrnaments: z.array(rowOrnamentSchema).max(100).optional(),
     glyphOverlaps: z.array(glyphOverlapSchema).max(50).optional(),
+    automationReads: boundedScan(automationReadSchema, 50).optional(),
     nativeScrollbars: z
       .discriminatedUnion("status", [
         z

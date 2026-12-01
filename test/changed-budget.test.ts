@@ -2,6 +2,7 @@ import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { baseCachePath, readBaseCache } from "../src/baseline/base-cache.js";
+import { baselinePath, writeBaselineRecord } from "../src/baseline/store.js";
 import type { CaptureDependencies } from "../src/capture/run.js";
 import type { BrowserTuple, TupleResult } from "../src/capture/types.js";
 import { run } from "../src/cli.js";
@@ -378,6 +379,105 @@ test("with less than the base share left, a later flow's base capture is skipped
     if (later?.status !== "checked") throw new Error("not checked");
     expect(later.summary.baselineNotApplied).toContain(
       "base capture skipped: budget reserved for the changed states",
+    );
+  } finally {
+    await f.cleanup();
+  }
+}, 120_000);
+
+test("a turn-end check never captures a base, and a flow it cannot run is listed and never recorded as checked", async () => {
+  const f = await changedFixture({}, 2);
+  try {
+    await changeAll(f, 2);
+    const { calls, capture } = harness();
+    const result = await checkChanged({
+      project: f.directory,
+      changed: true,
+      budget: { ms: 10 * 60_000 },
+      baseCapture: false,
+      dependencies: { capture },
+    });
+    // Head states only: no base capture run.
+    expect(calls).toEqual(["s0", "s1"]);
+    const entry = result.checks[0];
+    if (entry?.status !== "checked") throw new Error("not checked");
+    expect(entry.summary.baselineNotApplied).toContain(
+      "a turn-end check uses only the running app",
+    );
+
+    const hookState = async () =>
+      JSON.parse(
+        await readFile(
+          join(f.directory, ".idiom/agent-hooks/state.json"),
+          "utf8",
+        ).catch(() => "{}"),
+      );
+    const published = (await hookState()).check?.id;
+    await f.write(
+      "app/r0/page.tsx",
+      "export default function Page() { return <section />; }\n",
+    );
+    const skipped = harness();
+    const ineligible = await checkChanged({
+      project: f.directory,
+      changed: true,
+      baseCapture: false,
+      flowEligible: () => "needs its own build; not run at turn end",
+      dependencies: { capture: skipped.capture },
+    });
+    expect(skipped.calls).toEqual([]);
+    expect(ineligible.checks).toEqual([
+      {
+        flow: "site",
+        status: "not-checked",
+        reason: "needs its own build; not run at turn end",
+      },
+    ]);
+    // Never acknowledged as a complete check: the last published one stands.
+    expect((await hookState()).check?.id).toBe(published);
+  } finally {
+    await f.cleanup();
+  }
+}, 120_000);
+
+test("a turn-end check leaves a flow unjudged when its only baseline is from another checks configuration", async () => {
+  const f = await changedFixture({}, 1);
+  try {
+    const recorded = await f.commit("recorded");
+    const record = (configHash: string) => ({
+      commit: recorded,
+      recordedAt: new Date().toISOString(),
+      idiomVersion: "test",
+      configHash,
+      tuples: [
+        {
+          state: "s0",
+          viewport: "wide",
+          colorScheme: "light" as const,
+          findings: [],
+        },
+      ],
+    });
+    await writeBaselineRecord(
+      baselinePath(join(f.directory, ".idiom/baselines"), "site"),
+      "site",
+      record(`sha256:${"0".repeat(64)}`),
+    );
+    // The base moves past the record, so only a fallback comparison exists.
+    await f.commit("later");
+    await changeAll(f, 1);
+    const { capture } = harness();
+    const result = await checkChanged({
+      project: f.directory,
+      changed: true,
+      baseCapture: false,
+      dependencies: { capture },
+    });
+    const entry = result.checks[0];
+    if (entry?.status !== "checked") throw new Error("not checked");
+
+    expect(entry.summary.baselineNotApplied).toMatch(
+      /stale \(checks configuration changed since it was recorded\)/,
     );
   } finally {
     await f.cleanup();

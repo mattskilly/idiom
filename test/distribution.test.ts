@@ -19,9 +19,12 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+// @ts-expect-error Release helpers run directly in Node without dependencies.
+import { idiomSkillTree } from "../scripts/check-plugins.mjs";
 import { initProject } from "../src/commands/init.js";
 import { INTERFACE_VERSION } from "../src/interface/version.js";
 import { findingSchema } from "../src/schemas/finding.js";
+import { CLAUDE_HOOK_COMMAND } from "../src/wiring/claude-hook.js";
 import { commit, git } from "./baseline-support.js";
 import { changedFixture } from "./changed-support.js";
 import {
@@ -153,8 +156,12 @@ test("the runtime entry is a launcher with no static imports", async () => {
   expect(entry).not.toMatch(/\bfrom\s*["']/);
   expect(entry).not.toMatch(/^\s*import\s*["']/m);
   expect(entry).not.toContain("require(");
-  expect(entry.match(/\bimport\(/g)).toHaveLength(1);
+  // The program, or (for an agent hook) only the packaged hook library.
+  expect(entry.match(/\bimport\(/g)).toHaveLength(2);
   expect(entry).toContain('import(new URL("./main.js", import.meta.url).href)');
+  expect(entry).toContain(
+    'import(new URL("../plugins/claude/hooks/lib.mjs", import.meta.url).href)',
+  );
 });
 
 test("the program is one self-contained file", async () => {
@@ -252,10 +259,8 @@ test("packed discovery manifest and portable skill match their tracked sources",
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
     "plugin.json",
-    "skills/idiom/SKILL.md",
-    "skills/idiom/references/init.md",
-    "plugins/claude/skills/idiom/SKILL.md",
-    "plugins/claude/skills/idiom/references/init.md",
+    // The router and every task reference it links to, in every layout.
+    ...idiomSkillTree(),
   ]) {
     expect(packedFiles).toContain(file);
     expect(await readFile(join(runtimeRoot, file), "utf8")).toBe(
@@ -572,7 +577,7 @@ test.each(["legacy", "auto"] as const)(
         );
         expect(client.getServerVersion()?.version).toBe(plugin.version);
       }
-      expect((await client.listTools()).tools).toHaveLength(25);
+      expect((await client.listTools()).tools).toHaveLength(28);
       const response = await client.callTool({
         name: "idiom_flows",
         arguments: {},
@@ -683,7 +688,8 @@ test("packed plugin resolves the existing skill and adjacent init guide and vali
       const child = execFile(
         process.execPath,
         [join(pluginRoot, `hooks/${entry}.mjs`)],
-        { cwd: application },
+        // The write-time brief would run whatever idiom is on PATH.
+        { cwd: application, env: { ...process.env, IDIOM_HOOK_BRIEF: "off" } },
         (error, stdout, stderr) =>
           error ? reject(error) : resolve({ stdout, stderr }),
       );
@@ -708,6 +714,39 @@ test("packed plugin resolves the existing skill and adjacent init guide and vali
       })
     ).hookSpecificOutput.additionalContext,
   ).toContain("Page.tsx");
+  // The project hook init writes reaches the packaged hook library through
+  // the bin, with no plugin root: the brief arrives on the first UI edit.
+  const settings = JSON.parse(
+    await readFile(join(application, ".claude/settings.json"), "utf8"),
+  );
+  expect(settings.hooks.PostToolUse[0].hooks[0].command).toBe(
+    CLAUDE_HOOK_COMMAND,
+  );
+  const projectHook = await new Promise<string>((resolve, reject) => {
+    const environment: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAUDE_CONFIG_DIR: application,
+    };
+    delete environment.CLAUDE_PLUGIN_ROOT;
+    const child = execFile(
+      process.execPath,
+      [runtimeEntry, "hook", "post-tool-use"],
+      { cwd: application, env: environment },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+    child.stdin?.end(
+      JSON.stringify({
+        cwd: application,
+        session_id: "packed-project-hook",
+        tool_use_id: "toolu_packed",
+        tool_name: "Write",
+        tool_input: { file_path: "Page.tsx" },
+      }),
+    );
+  });
+  expect(
+    JSON.parse(projectHook).hookSpecificOutput.additionalContext,
+  ).toContain("# Design brief");
   expect((await runHook("stop", {})).decision).toBe("block");
   expect(await runHook("stop", {})).toBeUndefined();
   const packedSkills = packedFiles.filter((file) =>
@@ -719,8 +758,11 @@ test("packed plugin resolves the existing skill and adjacent init guide and vali
   ]);
   for (const base of [runtimeRoot, pluginRoot]) {
     expect(await readFile(join(base, "skills/idiom/SKILL.md"), "utf8")).toMatch(
-      /^---\nname: idiom\n[\s\S]*prefer MCP tools/,
+      /^---\nname: idiom\n[\s\S]*\(references\/common\.md\)/,
     );
+    expect(
+      await readFile(join(base, "skills/idiom/references/common.md"), "utf8"),
+    ).toContain("prefer MCP tools");
     expect(
       await readFile(join(base, "skills/idiom/references/init.md"), "utf8"),
     ).toContain("idiom init");
@@ -951,8 +993,12 @@ test("packed Node CLI ships offline history and upgrades project skills without 
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toMatchObject({
       installedVersion: originalVersion,
-      files: [{ action: "current" }, { action: "current" }],
     });
+    expect(
+      JSON.parse(result.stdout).files.map(
+        (file: { action: string }) => file.action,
+      ),
+    ).toEqual(Array(idiomSkillTree().length / 3).fill("current"));
     expect(await readFile(local, "utf8")).toBe(
       `${baseline}\nRepository customization.\n`,
     );

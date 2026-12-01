@@ -196,6 +196,8 @@ export async function resolveExplorationChoice(options: {
         project: options.projectDirectory,
         finding: finding.id,
         accept: true,
+        // The person's ruling reason; the prefix keeps it past the minimum.
+        reason: `Repair toward explored candidate ${options.candidate.label}: ${reason}`,
         dependencies: options.decide,
       });
     const tickets = await ticketsCommand({

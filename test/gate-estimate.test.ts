@@ -207,3 +207,20 @@ test("only clean runs at the base or an ancestor of it can be a region reference
     ["merge-base", "--is-ancestor", "later", "base"],
   ]);
 });
+
+test("gate stress profiles multiply capture cost only in the default scheme", () => {
+  const options = {
+    states: [state({ schemes: ["light", "dark"], probe: false })],
+    model: costModel([]),
+    server: { mode: "fresh" as const, reason: "" },
+    concurrency: 1,
+    probeTargetMs: 400_000,
+  };
+  const normal = estimateGate(options);
+  const stressed = estimateGate({
+    ...options,
+    stress: { profiles: 2, scheme: "light" },
+  });
+  expect(stressed.captureMs).toBe(normal.captureMs * 2);
+  expect(stressed.probeMs).toBe(normal.probeMs);
+});

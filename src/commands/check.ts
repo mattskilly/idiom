@@ -4,6 +4,7 @@ import {
   beginCheckRecording,
   completeCheckRecording,
 } from "../agent/check-state.js";
+import { turnEndBlocking } from "../agent/turn-end-blocking.js";
 import { resolveRunBaseline } from "../baseline/compare.js";
 import { rebaseHint } from "../baseline/rebase.js";
 import {
@@ -52,6 +53,7 @@ import {
 import { type FlowTrend, loadTrends, renderTrend } from "../digest/trend.js";
 import { IdiomError, RunFailure } from "../errors.js";
 import { acceptanceText, basisDescription } from "../findings/presentation.js";
+import { interactionContractLines } from "../interaction-contract/report.js";
 import {
   findingsMissEvidence,
   type HumanFoundSummary,
@@ -68,7 +70,20 @@ import {
 } from "../review/issues.js";
 import { type CheckGroup, projectIssueSummary } from "../review/summary.js";
 import type { PendingDecision } from "../schemas/pending-decision.js";
+import {
+  resolveTurnEndConfig,
+  type StressProfile,
+} from "../schemas/project.js";
 import { severityRank as sharedSeverityRank } from "../schemas/severity.js";
+import {
+  isStressViewportName,
+  type StressInjection,
+  stressFindingTag,
+  stressIsBaselined,
+  stressLabel,
+  stressSelectionFor,
+} from "../stress/select.js";
+import { surfaceKindCountsLine } from "../surface-kind.js";
 
 export type { CheckGroup } from "../review/summary.js";
 
@@ -109,8 +124,17 @@ export type CheckSummary = PaintedCoverageReport & {
   coverage?: import("../report/coverage.js").ReportCoverage | undefined;
   /** In-scope probe reach; absent when nothing was probed. */
   probeCoverage?: import("../coverage/probe.js").ProbeReach | undefined;
+  /** Elements marked data-assumed: content that still needs real data. */
+  assumedContent?:
+    | import("../coverage/assumed-content.js").AssumedContent[]
+    | undefined;
   tickets?: ClusterTicketsResult | undefined;
   build?: ProductionBuild | undefined;
+  /** Each reviewed state's surface kind and where it came from. */
+  surfaceKinds?: import("../surface-kind.js").StateSurfaceKind[] | undefined;
+  interactionContract?:
+    | import("../interaction-contract/schema.js").InteractionContract
+    | undefined;
   flow: string;
   runDirectory: string;
   reportPath: string;
@@ -150,7 +174,46 @@ export type CheckSummary = PaintedCoverageReport & {
    * broken coverage, never counted as reviewed. Present only when non-empty.
    */
   brokenCoverage?: BrokenCoverage[] | undefined;
+  /** `--stress` or `checks.stress.gate`: what each profile captured and caused. */
+  stress?: CheckStressSummary | undefined;
 };
+
+export type CheckStressSummary = {
+  profiles: Array<{
+    profile: StressProfile;
+    injection: StressInjection;
+    tuples: number;
+    findings: number;
+  }>;
+  skipped: Array<{ profile: StressProfile; reason: string }>;
+};
+
+/** Per-profile tuple and finding counts for a run that captured profiles. */
+export function stressSummary(
+  scope: RunRecord | undefined,
+  tuples: readonly import("../checks/types.js").CheckTuple[],
+  findings: readonly SummaryFinding[],
+): CheckStressSummary | undefined {
+  if (scope?.stress === undefined) return undefined;
+  const profiles = scope.stress.profiles.flatMap((profile) => {
+    const captured = tuples.filter(
+      (tuple) => tuple.stress?.profile === profile,
+    );
+    const first = captured[0]?.stress;
+    if (first === undefined) return [];
+    return [
+      {
+        profile,
+        injection: first.injection,
+        tuples: captured.length,
+        findings: findings.filter(
+          (finding) => finding.stress?.profile === profile,
+        ).length,
+      },
+    ];
+  });
+  return { profiles, skipped: scope.stress.skipped };
+}
 
 export type CheckDesignSystemQuestion = {
   id: string;
@@ -191,6 +254,11 @@ const order = sharedSeverityRank;
  */
 export type CheckOptions = {
   ref?: string | undefined;
+  /**
+   * `--stress`: the configured profiles (every one by default); a profile
+   * name runs that one. Unset, `checks.stress.gate` decides.
+   */
+  stress?: true | import("../schemas/project.js").StressProfile | undefined;
   changed?: true | string | undefined;
   gate?: boolean | undefined;
   executionContext?: CaptureExecutionContext | undefined;
@@ -306,6 +374,7 @@ export async function checkWithReview(
     bootstrapBaseline,
     comparison,
     comparisonUnavailable,
+    stress,
     ...reviewOptions
   } = options;
   const selectors = [
@@ -395,8 +464,26 @@ export async function checkWithReview(
       : undefined;
   // The digest record needs every coordinate's occurrence and the ranking
   // context in every mode, not only the recorded comparison.
+  // Stress profiles: the flag's, else the configured list when the gate
+  // runs them. A stored run (`--from`, `--latest`) captures nothing.
+  const stressProfiles = stressSelectionFor(validated.project, stress);
   const result = await runReview({
     ...reviewOptions,
+    ...(stressProfiles === undefined ? {} : { stressProfiles }),
+    ...(options.gate || options.gateReport
+      ? {
+          contractComparison: {
+            record:
+              comparison?.source === "fallback"
+                ? undefined
+                : comparison?.record,
+            ...(comparison?.source !== "fallback" &&
+            comparison?.declared !== undefined
+              ? { declared: comparison.declared }
+              : {}),
+          },
+        }
+      : {}),
     deterministicOnly: true,
     includeIssueRankingContext: true,
     ...(advisory === true ? { advisory: true } : {}),
@@ -564,6 +651,7 @@ export async function checkWithReview(
       acknowledgementLapses: result.acknowledgementLapses,
     };
   }
+  summary.interactionContract = result.interactionContract;
   summary.decisionNeeded = await pendingForRun({
     projectDirectory:
       validated.stateProjectDirectory ?? validated.projectDirectory,
@@ -644,10 +732,17 @@ export async function checkWithReview(
   if (brokenCoverage.length) summary.brokenCoverage = brokenCoverage;
   if (baselineNotRecorded) summary.baselineNotRecorded = baselineNotRecorded;
   summary.scope = result.scope;
+  const stressed = stressSummary(result.scope, loaded.tuples, summary.findings);
+  if (stressed !== undefined) summary.stress = stressed;
   summary.timings = result.timings;
   summary.coverage = result.reportCoverage;
   const reach = result.reportCoverage?.probeCoverage?.reach;
   if (reach !== undefined) summary.probeCoverage = reach;
+  const assumed = result.reportCoverage?.assumedContent;
+  if (assumed !== undefined && assumed.length > 0)
+    summary.assumedContent = assumed;
+  if (result.surfaceKinds !== undefined && result.surfaceKinds.length > 0)
+    summary.surfaceKinds = result.surfaceKinds;
   if (result.checkCoverage !== undefined)
     summary.checkCoverage = result.checkCoverage;
   if (emitTickets !== undefined) {
@@ -703,6 +798,14 @@ export async function checkWithReview(
     recording,
     result.reportCoverage,
     options.dependencies?.capture?.signal,
+    recording === undefined
+      ? undefined
+      : {
+          open: turnEndBlocking(
+            [{ flow: options.flow, summary }],
+            resolveTurnEndConfig(validated.project).failOn,
+          ).blocking.length,
+        },
   );
   if (options.gateReport !== undefined) summary.gate = options.gateReport;
   summary.timing = checkTiming(result.timings, clock() - started);
@@ -775,6 +878,9 @@ async function recordDigest(options: {
   now: Date;
 }): Promise<string | undefined> {
   const { result } = options;
+  const baselined = stressIsBaselined(options.validated.project);
+  const digested = (viewport: string) =>
+    baselined || !isStressViewportName(viewport);
   try {
     if (result.deterministicOccurrences === undefined)
       throw new IdiomError("internal: check did not collect its occurrences");
@@ -785,14 +891,18 @@ async function recordDigest(options: {
         runDirectory: result.runDirectory,
         projectDirectory: options.validated.projectDirectory,
         reportPath: result.reportPath,
+        // A one-off `--stress` run's tuples stay out of the digest, so the
+        // next plain run does not read their findings as fixed.
         occurrences: [
           ...result.deterministicOccurrences,
           ...(result.rejectedOccurrences ?? []),
-        ],
+        ].filter((finding) => digested(finding.viewport)),
         appliedDecisions: result.appliedDecisions,
         coverage: result.reportCoverage,
         scope: result.scope,
-        captured: [...(result.issueRankingContext?.keys() ?? [])],
+        captured: [...(result.issueRankingContext?.keys() ?? [])].filter(
+          (key) => digested(key.split("/")[1] ?? ""),
+        ),
         ...digestInputs({
           scope: result.scope,
           coverage: result.reportCoverage,
@@ -806,6 +916,26 @@ async function recordDigest(options: {
   } catch (error) {
     return `digest record not written: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+/**
+ * "Stress: long-text (DOM substitution) 2 findings; zoom-200 0; narrow
+ * skipped: …" — one line when the run captured stress profiles.
+ */
+export function stressSummaryLines(
+  stress: CheckStressSummary | undefined,
+): string[] {
+  if (stress === undefined) return [];
+  const parts = [
+    ...stress.profiles.map(
+      (entry) =>
+        `${stressLabel(entry)} ${entry.findings} finding${entry.findings === 1 ? "" : "s"}`,
+    ),
+    ...stress.skipped.map(
+      (entry) => `${entry.profile} skipped: ${entry.reason}`,
+    ),
+  ];
+  return parts.length === 0 ? [] : [`Stress: ${parts.join("; ")}`];
 }
 
 /** One line per state whose declared expectation stopped matching. */
@@ -824,7 +954,7 @@ export function brokenCoverageLines(
   );
 }
 
-export function renderCheckSummary(
+function renderCheckSummaryBody(
   summary: CheckSummary,
   options: {
     humanFound?: boolean | undefined;
@@ -878,6 +1008,7 @@ export function renderCheckSummary(
         ]
       : []),
     ...brokenCoverageLines(summary.brokenCoverage),
+    ...stressSummaryLines(summary.stress),
   ].join("\n");
   const notice =
     summary.baselineRecorded === undefined
@@ -891,7 +1022,11 @@ export function renderCheckSummary(
     ),
     summary.coverage,
   );
-  const trendLines = renderTrend(summary.trend);
+  const kindLine = surfaceKindCountsLine(summary.surfaceKinds);
+  const trendLines = [
+    ...(kindLine === undefined ? [] : [kindLine]),
+    ...renderTrend(summary.trend),
+  ];
   if (trendLines.length > 0) {
     const lines = covered.trimEnd().split("\n");
     const index = lines.at(-1)?.startsWith("Full report: ")
@@ -1115,7 +1250,7 @@ function renderCheckFindings(summary: CheckSummary): string {
   ];
   for (const [index, finding] of summary.findings.entries()) {
     lines.push(
-      `${index + 1}. [${finding.severity}] ${finding.category} — ${finding.where}${finding.selector === undefined ? "" : ` — ${finding.selector}`}`,
+      `${index + 1}. [${finding.severity}] ${finding.category} — ${finding.where}${finding.selector === undefined ? "" : ` — ${finding.selector}`}${finding.stress === undefined ? "" : ` ${stressFindingTag(finding.stress)}`}`,
       `   Basis: ${basisDescription(finding)}`,
       `   Problem: ${finding.problem}`,
       ...finding.fix.map((line) => `   Done when: ${line}`),
@@ -1153,21 +1288,37 @@ function renderCheckGroups(
     "",
   ];
   for (const [index, group] of groups.entries()) {
-    lines.push(...renderGroupItem(group, index));
+    lines.push(
+      ...renderGroupItem(group, index, [], groupStress(summary, group)),
+    );
   }
   lines.push(`Full report: ${summary.reportPath}`);
   return `${lines.join("\n")}\n`;
+}
+
+/** A group's stress suffix: the profiles its members' captures ran under. */
+function groupStress(summary: CheckSummary, group: CheckGroup): string {
+  const ids = new Set(group.members.map((member) => member.id));
+  const tags = new Set(
+    summary.findings.flatMap((finding) =>
+      ids.has(finding.id) && finding.stress !== undefined
+        ? [stressFindingTag(finding.stress)]
+        : [],
+    ),
+  );
+  return tags.size === 0 ? "" : ` ${[...tags].join(" ")}`;
 }
 
 function renderGroupItem(
   group: CheckGroup,
   index: number,
   extra: string[] = [],
+  stress = "",
 ): string[] {
   const repeated = isRepeated(group);
   const decidable = group.members.filter((member) => member.deferred !== true);
   return [
-    `${index + 1}. [${group.severity}] ${group.category} — ${group.where}${group.selector === undefined ? "" : ` — ${group.selector}`}`,
+    `${index + 1}. [${group.severity}] ${group.category} — ${group.where}${group.selector === undefined ? "" : ` — ${group.selector}`}${stress}`,
     ...extra,
     `   Basis: ${basisDescription(group)}`,
     `   Problem: ${group.problem}`,
@@ -1235,7 +1386,12 @@ function renderCheckIssues(
     if (options.all === true)
       for (const symptom of cause.symptoms) {
         const group = byId.get(symptom.group) as CheckGroup;
-        const item = renderGroupItem(group, index);
+        const item = renderGroupItem(
+          group,
+          index,
+          [],
+          groupStress(summary, group),
+        );
         item.splice(1, 0, `   Rule: ${group.rule ?? "unspecified"}`);
         item[0] = `   Symptom: [${group.severity}] ${group.category} — ${group.selector ?? group.where} (${group.id})`;
         lines.push(...item);
@@ -1253,6 +1409,7 @@ function renderCheckIssues(
             `   ${issue.category} family: ${issue.elements} occurrences (${issue.findings} findings in ${issue.places} places); example below.`,
           ]
         : [],
+      groupStress(summary, example),
     );
     item.splice(1, 0, `   Rules: ${issue.rules.join(", ") || "unspecified"}`);
     if (issue.rules.length > 1)
@@ -1268,7 +1425,12 @@ function renderCheckIssues(
     if (options.all === true)
       for (const id of issue.groups.slice(1)) {
         const group = byId.get(id) as CheckGroup;
-        const sibling = renderGroupItem(group, index);
+        const sibling = renderGroupItem(
+          group,
+          index,
+          [],
+          groupStress(summary, group),
+        );
         sibling.splice(1, 0, `   Rule: ${group.rule ?? "unspecified"}`);
         sibling[0] = `   Occurrence: [${group.severity}] ${group.category} — ${group.selector ?? group.where} (${group.id})`;
         lines.push(...sibling);
@@ -1291,4 +1453,11 @@ function renderCheckIssues(
   }
   lines.push(`Full report: ${summary.reportPath}`);
   return `${lines.join("\n")}\n`;
+}
+
+export function renderCheckSummary(
+  ...args: Parameters<typeof renderCheckSummaryBody>
+): string {
+  const text = renderCheckSummaryBody(...args);
+  return `${text}${interactionContractLines(args[0].interactionContract).join("\n")}${args[0].interactionContract ? "\n" : ""}`;
 }

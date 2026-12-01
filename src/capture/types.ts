@@ -21,6 +21,8 @@ export type SourceIdentity = {
 export type SelectedViewport = Project["viewports"][number] & {
   /** A synthetic width between declared viewports (intermediateWidths). */
   intermediate?: true | undefined;
+  /** A worst-case profile's capture (`idiom check --stress`). */
+  stress?: import("../stress/select.js").StressViewportTag | undefined;
 };
 export type SelectedColorScheme = ColorScheme;
 export type FlowState = Flow["states"][number];
@@ -263,6 +265,13 @@ export type BrowserTuple = CaptureHooks & {
   probePageBudgetMs?: number | undefined;
   /** A published flow's tuple: record images and failed image requests. */
   published?: boolean | undefined;
+  /** A stress profile's tuple: how its worst case is produced. */
+  stress?:
+    | {
+        profile: import("../schemas/project.js").StressProfile;
+        injection: import("../stress/select.js").StressInjection;
+      }
+    | undefined;
 };
 
 export interface BrowserSession {
@@ -351,4 +360,6 @@ export type CaptureHooks = {
   signal?: AbortSignal | undefined;
   onActivity?: ((step: string) => void) | undefined;
   onProbeProgress?: ((event: ProbeProgress) => void) | undefined;
+  /** One-line notices (the browser self-install); stderr when unset. */
+  onNotice?: ((line: string) => void) | undefined;
 };

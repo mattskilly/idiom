@@ -15,6 +15,7 @@ import type {
   TupleResult,
 } from "../src/capture/types.js";
 import { run } from "../src/cli.js";
+import { designVerdictContract } from "../src/interface/contracts.js";
 import {
   createQuickConfiguration,
   normalizeQuickUrls,
@@ -759,4 +760,92 @@ test("quick CLI names a failed capture with matching advice, and fails when none
   expect(none.stderr).toContain("Quick capture failed: 4 of 4 captures failed");
   expect(none.stderr).toContain("too slow to capture in its time allowance");
   expect(none.stderr).not.toMatch(/\bport\b|server settings|project\.json/);
+});
+
+test("quick --json prints the design verdict and judges against a shared-layout DESIGN.md", async () => {
+  const directory = await temporaryDirectory();
+  await writeFile(
+    join(directory, "DESIGN.md"),
+    await readFile(
+      join(import.meta.dirname, "fixtures", "shared-design-file", "DESIGN.md"),
+    ),
+  );
+  const captures: BrowserTuple[] = [];
+  const stdout: string[] = [];
+  const code = await run(
+    [
+      "node",
+      "idiom",
+      "quick",
+      "https://example.com/",
+      "https://example.com/about",
+      "https://example.com/contact",
+      "--out",
+      "out",
+      "--json",
+    ],
+    {
+      cwd: directory,
+      stdout: (message) => stdout.push(message),
+      stderr: () => {},
+      quick: { browserLauncher: browserLauncher(captures), environment: {} },
+    },
+  );
+  expect(code).toBe(0);
+  const text = stdout.join("");
+  expect(text.trimStart()).toMatch(/^\{\s*"interfaceVersion": 1,/);
+  const json = JSON.parse(text);
+  const verdict = designVerdictContract.parse(json.designVerdict);
+  // Six console errors: five in the report, one deferred past the cap.
+  expect(json.findingCount).toBe(5);
+  expect(verdict.findings).toHaveLength(6);
+  expect(verdict).toMatchObject({ status: "fail", failOn: "major" });
+  expect(verdict.blocking).toBeGreaterThan(0);
+  expect(json.designSource).toMatchObject({ file: "DESIGN.md", tokens: 12 });
+  const light = captures.find((tuple) => tuple.colorScheme === "light");
+  const dark = captures.find((tuple) => tuple.colorScheme === "dark");
+  expect(light?.tokens).toMatchObject({ status: "configured" });
+  const kinds = (tuple: BrowserTuple | undefined) =>
+    tuple?.tokens?.status === "configured"
+      ? new Set(tuple.tokens.inline?.map((token) => token.kind))
+      : new Set();
+  expect(kinds(light).has("color")).toBe(true);
+  expect(kinds(dark).has("color")).toBe(false);
+  expect(kinds(dark).has("radius")).toBe(true);
+  expect(light?.designComponents).toEqual([
+    expect.objectContaining({ words: ["button", "primary"], height: 40 }),
+  ]);
+  for (const path of [json.reportPath, json.htmlReportPath])
+    expect(await readFile(path, "utf8")).toContain("12 learned from DESIGN.md");
+});
+
+test.each([
+  ["no DESIGN.md", undefined],
+  ["Idiom's template", "template"],
+  ["malformed front matter", "---\ncolors: [\n---\n# Design\n"],
+])("quick with %s stays unconfigured and never fails", async (_, design) => {
+  const directory = await temporaryDirectory();
+  if (design !== undefined)
+    await writeFile(
+      join(directory, "DESIGN.md"),
+      design === "template"
+        ? await readFile(
+            join(import.meta.dirname, "..", "templates", "DESIGN.md"),
+          )
+        : design,
+    );
+  const captures: BrowserTuple[] = [];
+  const result = await runQuick({
+    urls: ["https://example.com/"],
+    cwd: directory,
+    out: "out",
+    dependencies: {
+      browserLauncher: browserLauncher(captures),
+      environment: {},
+    },
+  });
+  expect(result.designSource).toBeUndefined();
+  expect(
+    captures.every((tuple) => tuple.tokens?.status === "not-configured"),
+  ).toBe(true);
 });

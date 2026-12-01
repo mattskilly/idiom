@@ -64,8 +64,12 @@ export async function seedPristine(
   const manifest = await loadPristine(root);
   for (const [name, content] of Object.entries(files)) {
     const key = `${skill}/${name}`;
-    const local = await inspect(root, `${canonicalPath(skill)}/${name}`);
-    if (local.kind !== "file" || local.content !== content) continue;
+    // A protected ancestor (a symlinked references directory) installs
+    // nothing there, so it gets no baseline either.
+    const local = await inspect(root, `${canonicalPath(skill)}/${name}`).catch(
+      () => undefined,
+    );
+    if (local?.kind !== "file" || local.content !== content) continue;
     if (manifest.files[key]) continue;
     const base = await inspect(root, pristinePath(key));
     if (base.kind !== "file" && base.kind !== "absent") continue;

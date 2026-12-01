@@ -64,6 +64,9 @@ import { tupleDesigns } from "../design/evidence.js";
 import { appliedDecisions } from "../digest/decisions.js";
 import type { AppliedDecision } from "../digest/record.js";
 import { IdiomError } from "../errors.js";
+import { contractAuthorizer } from "../interaction-contract/authorization.js";
+import { compareInteractions } from "../interaction-contract/compare.js";
+import type { InteractionContract } from "../interaction-contract/schema.js";
 import { findingsMissEvidence, summarizeMisses } from "../learn/misses.js";
 import type { ReportCoverage } from "../report/coverage.js";
 import { buildReviewCoverage } from "../report/coverage.js";
@@ -81,6 +84,11 @@ import {
 import type { Finding } from "../schemas/finding.js";
 import { isWebFlow } from "../schemas/flow.js";
 import type { UnruledDecision } from "../schemas/ruling.js";
+import {
+  resolveSurfaceKind,
+  type StateSurfaceKind,
+  stateSurfaceKinds,
+} from "../surface-kind.js";
 import { type SweepSurface, sweepCritique } from "../sweep/critique.js";
 import {
   loadDeclaredSurfaceFlows,
@@ -113,6 +121,7 @@ async function attachVisualEvidence(...args: Parameters<typeof attachCrops>) {
 
 import {
   applyRulesToDrafts,
+  applySurfaceKindToDrafts,
   buildDeterministicDrafts,
   buildModelDrafts,
   dedupeFindingDrafts,
@@ -171,6 +180,9 @@ export type ReviewDependencies = {
 };
 
 export type ReviewRunResult = PaintedCoverageReport & {
+  interactionContract?: InteractionContract | undefined;
+  receiptBaseline?: import("../baseline/schema.js").BaselineRecord | undefined;
+  rulesRun: import("../checks/types.js").DeterministicCheckId[];
   scope?: RunRecord | undefined;
   timings?: RunTimings | undefined;
   reportCoverage?: ReportCoverage | undefined;
@@ -225,6 +237,8 @@ export type ReviewRunResult = PaintedCoverageReport & {
   acknowledgementLapses: AcknowledgementLapse[];
   /** One line when check's attribution.json could not be written. */
   attributionWarning?: string | undefined;
+  /** Each reviewed state's surface kind and its source, in tuple order. */
+  surfaceKinds?: StateSurfaceKind[] | undefined;
 };
 
 /** Only capture execution failures are recoverable at the product controller. */
@@ -349,6 +363,10 @@ export async function runReview(options: {
   probeBudgetMs?: number | undefined;
   /** `check --changed`'s run budget; see `runCapture`. */
   runBudget?: import("../capture/run-budget.js").CaptureRunBudget | undefined;
+  /** Stress profiles captured as extra tuples (`idiom check --stress`). */
+  stressProfiles?:
+    | readonly import("../schemas/project.js").StressProfile[]
+    | undefined;
   /** Build gate capture levers; see `runCapture`. */
   probeDisabled?: boolean | undefined;
   probeRegions?:
@@ -362,6 +380,13 @@ export async function runReview(options: {
   reuseServer?: boolean | undefined;
   inputIdentity?: string | undefined;
   /** `idiom check --gate`: rendered under **Build gate** in the report. */
+  contractComparison?:
+    | {
+        record?: import("../baseline/schema.js").BaselineRecord | undefined;
+        /** Coordinates the base declares; others compare as all-added. */
+        declared?: string[] | undefined;
+      }
+    | undefined;
   gateReport?: import("../gate/types.js").GateReportSection | undefined;
   from?: string | undefined;
   latest?: boolean | undefined;
@@ -482,6 +507,9 @@ export async function runReview(options: {
         : { runBudget: options.runBudget }),
       probeDisabled: options.probeDisabled,
       probeRegions: options.probeRegions,
+      ...(options.stressProfiles === undefined
+        ? {}
+        : { stress: options.stressProfiles }),
       reuseServer: options.reuseServer,
       ...(options.leasedServer === undefined
         ? {}
@@ -610,8 +638,10 @@ export async function runReview(options: {
       legacyColorScheme: validated.project.capture.colorScheme,
     }),
   );
+  // Declared surface kinds move severities first; rules and decisions win.
+  const resolveKind = (state: string) => resolveSurfaceKind(record.flow, state);
   const deterministicRules = applyRulesToDrafts(
-    deterministicDrafts,
+    applySurfaceKindToDrafts(deterministicDrafts, resolveKind),
     validated.rules,
   );
   const deterministic = suppressFindingDrafts(
@@ -645,7 +675,7 @@ export async function runReview(options: {
 
   // Intermediate widths are layout-only: model review never sees them.
   const reviewTuples = loaded.tuples.filter(
-    (tuple) => tuple.intermediateWidth !== true,
+    (tuple) => tuple.intermediateWidth !== true && tuple.stress === undefined,
   );
   if (options.deterministicOnly === true) {
     outcome = { kind: "deterministic-only" };
@@ -971,7 +1001,35 @@ export async function runReview(options: {
       loaded.runId,
     ),
   }).catch(() => undefined);
+  const surfaceKinds = stateSurfaceKinds(
+    record.flow,
+    loaded.tuples.map((tuple) => tuple.state),
+  );
+  const interactionContract =
+    options.contractComparison === undefined
+      ? undefined
+      : compareInteractions({
+          flow: options.flow,
+          before: options.contractComparison.record?.tuples ?? [],
+          after: loaded.tuples,
+          legacyColorScheme: validated.project.capture.colorScheme,
+          ...(options.contractComparison.declared === undefined
+            ? {}
+            : {
+                beforeDeclared: new Set(options.contractComparison.declared),
+              }),
+          authorize: await contractAuthorizer({
+            projectDirectory: validated.projectDirectory,
+            stateProjectDirectory: validated.stateProjectDirectory,
+          }),
+        });
+  if (interactionContract)
+    await writeFile(
+      join(runDirectory, "interaction-contract.json"),
+      `${JSON.stringify(interactionContract, null, 2)}\n`,
+    );
   const reportOptions = {
+    interactionContract,
     humanFound,
     now: options.dependencies?.now?.() ?? new Date(),
     flow: options.flow,
@@ -1023,6 +1081,12 @@ export async function runReview(options: {
     ...(critiqueEvidenceLimits === undefined ? {} : { critiqueEvidenceLimits }),
     ...(advisory === undefined ? {} : { advisory: advisory.review }),
     suppressed: dedupeSuppressedFindings(suppressed),
+    surfaceKinds,
+    kindSeverities: selection.orderedDrafts.flatMap((draft) =>
+      draft.kindSeverity === undefined
+        ? []
+        : [{ fingerprint: draft.finding.fingerprint, ...draft.kindSeverity }],
+    ),
     severityOverrides: selection.orderedDrafts.flatMap((draft) =>
       draft.severityOverride === undefined
         ? []
@@ -1111,6 +1175,8 @@ export async function runReview(options: {
   }
   checkCancelled();
   return {
+    interactionContract,
+    surfaceKinds,
     ...(issueRankingContext === undefined ? {} : { issueRankingContext }),
     ...(occurrences === undefined ? {} : { occurrences }),
     probes: loaded.tuples.map((tuple) => ({
@@ -1124,6 +1190,13 @@ export async function runReview(options: {
     timings,
     reportCoverage: reportOptions.reportCoverage,
     ...reportedCheckCoverage(reviewed.coverage),
+    rulesRun: [
+      ...new Set(
+        reviewed.coverage
+          .filter((e) => e.coverage.status === "ran")
+          .map((e) => e.coverage.check),
+      ),
+    ],
     ...(sweepMode
       ? {
           checkCoverage: reviewed.coverage.map(({ tuple, coverage }) => ({

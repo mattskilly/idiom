@@ -9,9 +9,9 @@
 import { z } from "zod";
 import { baselineFileSchema } from "../baseline/schema.js";
 import type { ChangedSelection } from "../changed/select.js";
-import type { CheckSummary } from "../commands/check.js";
 import type {
   changedCheckJson,
+  checkJson,
   gatePlanOnlyJson,
   gateRunJson,
   gateSkipJson,
@@ -19,16 +19,21 @@ import type {
 import type { InitValidateReport } from "../commands/init-validate.js";
 import type { DoctorReport } from "../doctor/run.js";
 import type { RunFailureJson } from "../errors.js";
+import { interactionContractSchema } from "../interaction-contract/schema.js";
 import { mcpOutputContracts } from "../mcp/outputs.js";
+import type { QuickRunResult } from "../quick/run.js";
 import { findingNameRegistrySchema } from "../review/names.js";
 import { decisionLogEntrySchema } from "../schemas/decision.js";
 import { findingCategories, findingSchema } from "../schemas/finding.js";
 import { flowSchema } from "../schemas/flow.js";
 import { pendingDecisionSchema } from "../schemas/pending-decision.js";
 import { projectSchema } from "../schemas/project.js";
+import { ratingSchema } from "../schemas/rating.js";
 import { findingSeveritySchema, rulesSchema } from "../schemas/rules.js";
+import { surfaceKindSchema } from "../schemas/surface-kind.js";
 import {
   changedSelectionContract,
+  designVerdictContract,
   doctorJsonContract,
   doctorReportContract,
   runFailureContract,
@@ -42,6 +47,7 @@ export type SurfaceStatus = "stable" | "stable-additive" | "experimental";
 
 /** CLI commands by path; a command's status covers its flags and arguments. */
 export const commandStatus: Record<string, SurfaceStatus> = {
+  start: "experimental",
   init: "stable",
   upgrade: "stable",
   mcp: "stable",
@@ -60,6 +66,7 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   "baseline rebase": "experimental",
   review: "stable",
   fix: "stable",
+  steer: "experimental",
   check: "stable",
   sweep: "experimental",
   coverage: "experimental",
@@ -74,7 +81,9 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   verify: "stable",
   compare: "experimental",
   report: "stable",
+  receipt: "stable",
   decide: "stable",
+  rate: "experimental",
   brief: "experimental",
   "brief triage": "experimental",
   "brief gate": "experimental",
@@ -94,6 +103,10 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   context: "stable",
   system: "experimental",
   doctor: "stable",
+  "turn-end": "experimental",
+  // Stable: committed .claude/settings.json files run it by name.
+  hook: "stable",
+  "hook post-tool-use": "stable",
   validate: "stable",
 };
 
@@ -126,6 +139,22 @@ export const checkSummaryContract = z.looseObject({
   verdict: z.literal("deferred").optional(),
   /** Absent when nothing was probed. */
   probeCoverage: probeReachContract.optional(),
+  /** Elements marked data-assumed; absent when none. */
+  assumedContent: z
+    .array(
+      z.object({ selector: z.string(), text: z.string(), state: z.string() }),
+    )
+    .optional(),
+  /** Each reviewed state's surface kind and where it came from. */
+  surfaceKinds: z
+    .array(
+      z.object({
+        state: z.string(),
+        kind: surfaceKindSchema,
+        source: z.enum(["state", "flow", "default"]),
+      }),
+    )
+    .optional(),
   timedOutTuples: z
     .array(
       z.object({
@@ -220,12 +249,14 @@ export const checkSummaryContract = z.looseObject({
       colorScheme: z.enum(["light", "dark"]),
     })
     .optional(),
+  interactionContract: interactionContractSchema.optional(),
 });
 
 /** `idiom check --json` for a full run. */
 export const checkJsonContract = z.looseObject({
   interfaceVersion: z.literal(INTERFACE_VERSION),
   ...checkSummaryContract.shape,
+  designVerdict: designVerdictContract,
 });
 
 const colorSchemeContract = z.enum(["light", "dark"]);
@@ -280,6 +311,7 @@ export const checkChangedJsonContract = z.looseObject({
   ...deferralContract,
   ...changedChecksContract,
   budget: changedBudgetContract.optional(),
+  designVerdict: designVerdictContract,
 });
 
 /**
@@ -297,6 +329,26 @@ const gateHandoffContract = z.looseObject({
   summaryPath: z.string(),
 });
 
+/** A loosened check configuration and edited vendored files (gate conditions). */
+const gateIntegrityContract = z.looseObject({
+  loosened: z.array(
+    z.looseObject({
+      file: z.enum([".idiom/project.json", ".idiom/rules.json"]),
+      path: z.string(),
+      from: z.string(),
+      to: z.string(),
+      rules: z.array(z.string()),
+    }),
+  ),
+  vendored: z.array(
+    z.looseObject({
+      path: z.string(),
+      kind: z.enum(["skill", "hook"]),
+      detail: z.string(),
+    }),
+  ),
+});
+
 export const checkGateJsonContract = z.union([
   z.looseObject({
     interfaceVersion: z.literal(INTERFACE_VERSION),
@@ -309,6 +361,8 @@ export const checkGateJsonContract = z.union([
       allFlows: z.array(z.string()),
     }),
     handoff: gateHandoffContract.optional(),
+    integrity: gateIntegrityContract.optional(),
+    designVerdict: designVerdictContract,
   }),
   z.looseObject({
     interfaceVersion: z.literal(INTERFACE_VERSION),
@@ -382,10 +436,35 @@ export const checkGateJsonContract = z.union([
     verdict: z.enum(["deferred", "unjudged", "not-covered"]).optional(),
     verdictReason: z.string().optional(),
     unjudgedFlows: z.array(z.string()).optional(),
+    unjudgedStates: z
+      .array(z.object({ flow: z.string(), state: z.string() }))
+      .optional(),
+    interactionContract: interactionContractSchema.optional(),
     notCoveredFiles: z.array(z.string()).optional(),
+    integrity: gateIntegrityContract.optional(),
     ...changedChecksContract,
+    designVerdict: designVerdictContract,
   }),
 ]);
+
+/** `idiom quick --json`: report paths, the finding count and the design verdict. */
+export const quickJsonContract = z.looseObject({
+  interfaceVersion: z.literal(INTERFACE_VERSION),
+  runDirectory: z.string(),
+  reportPath: z.string(),
+  htmlReportPath: z.string(),
+  findingsPath: z.string(),
+  findingCount: z.number(),
+  designVerdict: designVerdictContract,
+  /** The project's shared design file, when quick learned tokens from it. */
+  designSource: z
+    .looseObject({
+      file: z.string(),
+      tokens: z.number(),
+      components: z.number(),
+    })
+    .optional(),
+});
 
 /** `idiom init --validate --json`. */
 export const initValidateJsonContract = z.looseObject({
@@ -402,8 +481,23 @@ export const initValidateJsonContract = z.looseObject({
 type Satisfies<T extends U, U> = T;
 type Stamped<T> = T & { interfaceVersion: typeof INTERFACE_VERSION };
 export type _CheckContract = Satisfies<
-  Stamped<CheckSummary>,
+  Stamped<ReturnType<typeof checkJson>>,
   z.infer<typeof checkJsonContract>
+>;
+export type _QuickContract = Satisfies<
+  Stamped<
+    Pick<
+      QuickRunResult,
+      | "runDirectory"
+      | "reportPath"
+      | "htmlReportPath"
+      | "findingsPath"
+      | "findingCount"
+      | "designVerdict"
+      | "designSource"
+    >
+  >,
+  z.infer<typeof quickJsonContract>
 >;
 export type _DoctorContract = Satisfies<
   Stamped<DoctorReport>,
@@ -449,13 +543,34 @@ export type JsonOutput = {
   contract?: z.ZodType;
 };
 
+/**
+ * The `command` of a payload the bare program prints (no subcommand): a bare
+ * `idiom` with --json, or with no terminal.
+ */
+export const ROOT_JSON_COMMAND = "idiom";
+
 export const jsonOutputs: JsonOutput[] = [
+  {
+    id: "start --json",
+    command: "start",
+    description:
+      "learned facts and design-intent questions, or the write report",
+    status: "experimental",
+  },
   {
     id: "check",
     command: "check",
     description: "a full run's summary and findings",
     status: "stable-additive",
     contract: checkJsonContract,
+  },
+  {
+    id: "quick",
+    command: "quick",
+    description:
+      "report paths, findingCount, designVerdict and designSource when a DESIGN.md supplied tokens",
+    status: "stable-additive",
+    contract: quickJsonContract,
   },
   {
     id: "check --gate",
@@ -576,11 +691,46 @@ export const jsonOutputs: JsonOutput[] = [
     status: "experimental",
   },
   {
+    id: "learn corrections",
+    command: "learn",
+    description:
+      "proposals learned from a person's edits of verified agent UI changes: listed, the daily batch, empty, throttled or disabled (--corrections [--batch])",
+    status: "experimental",
+  },
+  {
+    id: "learn correction answer",
+    command: "learn",
+    description:
+      "an accepted or declined learned correction and its decision record (--accept-correction/--decline-correction)",
+    status: "experimental",
+  },
+  {
     id: "learn replay",
     command: "learn",
     description:
       "caught, missed and unmeasured counts of an import's misses (--replay)",
     status: "experimental",
+  },
+  {
+    id: "receipt",
+    command: "receipt",
+    description: "paths to the latest verify or gate acceptance receipt",
+    status: "stable-additive",
+    contract: z.object({
+      interfaceVersion: z.literal(INTERFACE_VERSION),
+      kind: z.enum(["verify", "gate"]),
+      outcome: z.enum([
+        "passed",
+        "failed",
+        "no-findings",
+        "not-judged",
+        "deferred",
+        "decision-needed",
+      ]),
+      createdAt: z.string(),
+      markdownPath: z.string(),
+      htmlPath: z.string(),
+    }),
   },
   {
     id: "report",
@@ -595,10 +745,24 @@ export const jsonOutputs: JsonOutput[] = [
     status: "experimental",
   },
   {
+    id: "steer --json",
+    command: "steer",
+    description:
+      "{ verb, flow, target?, run, runDirectory, planPath?, markdown?, changes, exhausted, message, next? }: a plan inside the system, or why there is no further step",
+    status: "experimental",
+  },
+  {
     id: "scorecard --json",
     command: "scorecard",
     description:
-      "weekly found-first counts and director acceptance, with window and rates",
+      "weekly found-first counts and director acceptance, with window and rates, plus person-rated precision per rule (ratings)",
+    status: "experimental",
+  },
+  {
+    id: "turn-end --json",
+    command: "turn-end",
+    description:
+      "{ status, block, line, reason?, skipped?, findings?, reportPaths?, round?, rounds?, open?, mode }: the Stop hook's turn-end check",
     status: "experimental",
   },
   {
@@ -723,6 +887,13 @@ export const jsonOutputs: JsonOutput[] = [
     description: "one stored brief",
     status: "experimental",
   },
+  {
+    id: "next",
+    command: ROOT_JSON_COMMAND,
+    description:
+      "{ recommendations: [{ command, reason }], signals } from a bare idiom with --json or no terminal",
+    status: "experimental",
+  },
 ];
 
 /** MCP tool names and inputs. Outputs are classified in mcpOutputs below. */
@@ -752,6 +923,9 @@ export const mcpToolStatus: Record<string, SurfaceStatus> = {
   idiom_brief_attach: "experimental",
   idiom_setup_prompt: "experimental",
   idiom_ready: "experimental",
+  idiom_next: "experimental",
+  idiom_verdict: "stable",
+  idiom_steer: "experimental",
 };
 
 export type McpOutput = {
@@ -819,6 +993,10 @@ export const mcpOutputs: Record<string, McpOutput> = {
     status: "stable-additive",
     contract: mcpOutputContracts.idiom_doctor,
   },
+  idiom_verdict: {
+    status: "stable-additive",
+    contract: mcpOutputContracts.idiom_verdict,
+  },
   idiom_baseline: {
     status: "experimental",
     reason:
@@ -842,6 +1020,8 @@ export const mcpOutputs: Record<string, McpOutput> = {
   idiom_brief_export: { status: "experimental", reason: experimentalTool },
   idiom_brief_attach: { status: "experimental", reason: experimentalTool },
   idiom_setup_prompt: { status: "experimental", reason: experimentalTool },
+  idiom_next: { status: "experimental", reason: experimentalTool },
+  idiom_steer: { status: "experimental", reason: experimentalTool },
 };
 
 export type FileFormat = {
@@ -880,6 +1060,13 @@ export const fileFormats: FileFormat[] = [
     direction: "input",
     status: "stable-additive",
     schema: decisionLogEntrySchema,
+  },
+  {
+    id: "ratings",
+    path: ".idiom/ratings.jsonl",
+    direction: "input",
+    status: "experimental",
+    schema: ratingSchema,
   },
   {
     id: "baseline",

@@ -67,6 +67,7 @@ test("every discovered test selects exactly one project; new files start bounded
     expect(project.test.exclude).toContain("**/.autobuild/**");
     expect(project.test.setupFiles).toEqual([
       "./test/support/signal-guard-setup.ts",
+      "./test/support/autobuild-env-setup.ts",
     ]);
   }
   expect(suiteConfig.test.globalSetup).toEqual([

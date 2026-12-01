@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { parse } from "yaml";
 // @ts-expect-error The site build script runs directly in Node.
 import { docsGroups as groups } from "../scripts/site-docs.mjs";
+import { deterministicCheckIds } from "../src/checks/types.js";
 
 type DocsGroup = {
   label: string;
@@ -64,8 +66,70 @@ describe("docs", () => {
     },
   );
 
+  test("no-terminal Start page includes the copyable deployment workflow and three review variants", async () => {
+    expect(
+      docsGroups
+        .find((group) => group.label === "Start")
+        ?.pages.some((page) => page.slug === "github-no-terminal"),
+    ).toBe(true);
+    const source = await readFile(
+      join(root, "site/docs/github-no-terminal.md"),
+      "utf8",
+    );
+    const workflow = await readFile(
+      join(root, "docs/examples/idiom-github.yml"),
+      "utf8",
+    );
+    expect(source).toContain(`\`\`\`yaml\n${workflow}\`\`\``);
+    const yaml = parse(workflow);
+    expect(yaml.on).toBe("deployment_status");
+    expect(yaml.permissions).toEqual({
+      contents: "read",
+      "pull-requests": "write",
+    });
+    expect(yaml.jobs.review.steps[0].with["persist-credentials"]).toBe(false);
+    expect(source).toContain("## Preview deployment");
+    expect(source).toContain("## Start a static or dev server");
+    expect(source).toContain("## Scheduled run against production");
+    expect(await readFile(htmlFile("github-no-terminal"), "utf8")).toContain(
+      "Use Idiom from GitHub, no terminal",
+    );
+  });
+
+  test("the skill page gives the recipe, the four statuses and the MCP tool, linking only to idiom.build", async () => {
+    expect(
+      docsGroups
+        .find((group) => group.label === "Start")
+        ?.pages.some((page) => page.slug === "use-idiom-from-your-skill"),
+    ).toBe(true);
+    const source = await readFile(
+      join(root, "site/docs/use-idiom-from-your-skill.md"),
+      "utf8",
+    );
+    for (const text of [
+      "npx @mattskilly/idiom check --changed --json",
+      "designVerdict.findings",
+      "`pass`",
+      "`fail`",
+      "`unjudged`",
+      "`not-covered`",
+      "idiom_verdict",
+      "DESIGN.md",
+    ])
+      expect(source).toContain(text);
+    for (const [, href] of source.matchAll(/\]\(([^)]+)\)/g))
+      expect(href).toMatch(/^\/docs\//);
+    expect(
+      new Set([...source.matchAll(/@[\w-]+\/[\w-]+/g)].map(([name]) => name)),
+    ).toEqual(new Set(["@mattskilly/idiom"]));
+  });
+
   test("every site link in the docs lands on a page and anchor that exist", async () => {
-    for (const { slug } of docPages) {
+    for (const { slug } of [
+      ...docPages,
+      { slug: "../rules" },
+      ...deterministicCheckIds.map((id) => ({ slug: `../rules/${id}` })),
+    ]) {
       const html = await readFile(htmlFile(slug), "utf8");
       for (const [, href] of html.matchAll(/href="(\/[^"]*)"/g)) {
         const [path, hash] = (href ?? "").split("#");
@@ -191,15 +255,22 @@ describe("landing structured data", () => {
   });
 });
 
-test("troubleshooting, upgrading and glossary are Reference pages in the sitemap", async () => {
+test("troubleshooting, upgrading, benchmark and glossary are Reference pages in the sitemap", async () => {
   const reference = docsGroups.find((group) => group.label === "Reference");
   const sitemap = await readFile(join(dist, "sitemap.xml"), "utf8");
-  for (const slug of ["troubleshooting", "upgrading", "glossary"]) {
+  const llms = await readFile(join(dist, "llms.txt"), "utf8");
+  for (const slug of [
+    "troubleshooting",
+    "upgrading",
+    "benchmark",
+    "glossary",
+  ]) {
     expect(reference?.pages).toContainEqual(
       expect.objectContaining({ slug, source: `docs/${slug}.md` }),
     );
     expect(sitemap).toContain(`<loc>https://idiom.build/docs/${slug}</loc>`);
   }
+  expect(llms).toContain("](https://idiom.build/docs/benchmark.md)");
 });
 
 test("the 1.0 migration guide is a Reference page next to Stability", async () => {
@@ -254,4 +325,36 @@ test("update and rollback workflow is under Start and describes upgrade safety a
     "kept",
   ])
     expect(markdown).toContain(`\`${outcome}\``);
+});
+
+test("the catalog publishes every rule and its examples, Markdown, sitemap and agent entry", async () => {
+  const index = await readFile(join(dist, "rules.html"), "utf8");
+  expect(index).toContain('href="/rules" aria-current="page"');
+  const sitemap = await readFile(join(dist, "sitemap.xml"), "utf8"),
+    llms = await readFile(join(dist, "llms.txt"), "utf8");
+  expect(
+    sitemap.match(/<loc>https:\/\/idiom.build\/rules<\/loc>/g),
+  ).toHaveLength(1);
+  for (const id of deterministicCheckIds) {
+    const html = await readFile(join(dist, `rules/${id}.html`), "utf8");
+    expect(html.match(/<h1>/g), id).toHaveLength(1);
+    expect(html).toContain(
+      `<link rel="canonical" href="https://idiom.build/rules/${id}">`,
+    );
+    expect(html).toMatch(/<meta name="description" content="[^"]{40,}">/);
+    for (const heading of ["A failing example", "A passing example"])
+      expect(html.slice(html.indexOf(heading))).toMatch(/<pre tabindex="0">/);
+    expect(index).toContain(`href="/rules/${id}"`);
+    expect(sitemap).toContain(`<loc>https://idiom.build/rules/${id}</loc>`);
+    expect(llms).toContain(`](https://idiom.build/rules/${id}.md)`);
+    await expect(
+      readFile(join(dist, `rules/${id}.md`), "utf8"),
+    ).resolves.toMatch(/^# `/);
+    expect(html).not.toMatch(
+      new RegExp(
+        ["say ?when", "builder[\\s_-]?core", "un" + "bounce"].join("|"),
+        "i",
+      ),
+    );
+  }
 });

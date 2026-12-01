@@ -4,6 +4,8 @@ Design acceptance for AI-built software: Idiom opens your running app in a real 
 
 Agents can use the [portable Idiom skill](skills/idiom/SKILL.md): `npx skills add mattskilly/idiom --skill idiom`. [MCP setup](docs/mcp.md) connects the local tools; [distribution.md](docs/distribution.md) explains the prepared registry manifest and publication steps. The docs are at [idiom.build/docs](https://idiom.build/docs). Learn the workflow in [Design QA for Claude Code](https://idiom.build/docs/design-qa-for-claude-code) and [Testing loading, empty and error states](https://idiom.build/docs/testing-loading-empty-error-states).
 
+**Start in one line.** Claude Code: `/plugin marketplace add mattskilly/idiom`, then `/plugin install idiom@idiom`. Codex: the plugin lines in [Use it from your agent](#use-it-from-your-agent). Any other agent: `npx skills add mattskilly/idiom --skill idiom`. Terminal: `npx @mattskilly/idiom quick http://localhost:3000`. You need Node 22.12 or newer and npm/npx; the browser Idiom captures with installs itself on the first review, once per machine (about 150 MB; see [CI and offline browser install](#ci-and-offline-browser-install)).
+
 ## Who it's for
 
 Anyone building UI with AI coding agents such as Claude Code, Codex or Cursor. Idiom judges what actually renders, across every state, viewport and colour scheme, rather than the source code. It runs on its own from the terminal or CI. If you use Autobuild, it plugs in as a verify step, but it doesn't need Autobuild.
@@ -59,10 +61,10 @@ For Codex, run in your shell:
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.25.1/mattskilly-idiom-0.25.1.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.0/mattskilly-idiom-0.26.0.tgz idiom mcp
 ```
 
-The Claude Code plugin bundles twenty-five MCP tools over stdio, the Idiom skill and UI-edit and stop reminders. In Codex the plugin supplies the skill and `codex mcp add` registers the tools, because Codex starts a plugin's own MCP server in the plugin directory rather than your project. No global Idiom install is needed for the plugin. You need Node 22.12 or newer, npm/npx and the matching browser: `npx playwright@1.62.1 install chromium`. The first MCP launch downloads the exact GitHub release named by the plugin, independently of the npm registry's current version.
+The Claude Code plugin bundles twenty-eight MCP tools over stdio, the Idiom skill and UI-edit and stop reminders. In Codex the plugin supplies the skill and `codex mcp add` registers the tools, because Codex starts a plugin's own MCP server in the plugin directory rather than your project. No global Idiom install is needed for the plugin. You need Node 22.12 or newer and npm/npx; the browser installs itself on the first capture. The first MCP launch downloads the exact GitHub release named by the plugin, independently of the npm registry's current version.
 
 Update Claude Code with `/plugin marketplace update idiom`, then `/plugin update idiom@idiom`. Run `/reload-plugins` or start a new session to apply it. For Codex, run `codex plugin marketplace upgrade idiom`, then `codex plugin add idiom@idiom`, rerun the `codex mcp add` line above with the new release (it replaces the entry), and start a new session.
 
@@ -85,13 +87,14 @@ You need Node 22.12 or newer. Install the current release:
 ```sh
 npm install -g @mattskilly/idiom
 idiom --version
+idiom             # in your project: what to type next
 ```
 
-`bun add -g @mattskilly/idiom` works too. The version command prints `<version> (<short source commit>) · interface <n>`, for example `0.25.1 (00663e4) · interface 1`. To pin a project to an exact release instead, add it as a dev dependency and run it with `bunx idiom` or `npx idiom`: `npm install -D --save-exact @mattskilly/idiom@0.25.1` or `bun add -d --exact @mattskilly/idiom@0.25.1`. Every release's tarball is also attached to its [GitHub release](https://github.com/mattskilly/idiom/releases).
+A bare `idiom` reads where the project stands (set up or not, a dev server answering, UI changed since the last report, open findings, missing baselines) and recommends the two or three commands to type next, each with a reason; it runs none of them. `bun add -g @mattskilly/idiom` works too. The version command prints `<version> (<short source commit>) · interface <n>`, for example `0.26.0 (00663e4) · interface 1`. To pin a project to an exact release instead, add it as a dev dependency and run it with `bunx idiom` or `npx idiom`: `npm install -D --save-exact @mattskilly/idiom@0.26.0` or `bun add -d --exact @mattskilly/idiom@0.26.0`. Every release's tarball is also attached to its [GitHub release](https://github.com/mattskilly/idiom/releases).
 
-### Browser setup
+### CI and offline browser install
 
-Capture also needs the Playwright-managed Chromium binary once per machine. Its version deliberately matches the exact runtime dependency in this tag:
+Capture uses the Playwright-managed Chromium whose version matches the exact runtime dependency in this tag. When it is missing, the first capture installs it once per machine and prints one line saying so. Set `IDIOM_NO_BROWSER_INSTALL=1` to turn that off; a run with `CI` set and no terminal also skips it. Either way Idiom then fails fast with the install command, so pre-install deliberately:
 
 ```sh
 bunx playwright@1.62.1 install chromium
@@ -103,8 +106,6 @@ In a Linux CI image, install Chromium and its operating-system dependencies with
 ```sh
 bunx playwright@1.62.1 install --with-deps chromium
 ```
-
-Browser installation is separate because it may require network and elevated system-package access.
 
 ## Try Idiom in two minutes
 

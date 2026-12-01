@@ -4,6 +4,7 @@ import {
   excludeRoutes,
   routePattern,
 } from "../coverage/routes.js";
+import { RunFailure } from "../errors.js";
 
 export type Inspection = {
   finalUrl: string;
@@ -164,13 +165,7 @@ export async function discoverFlowRoutes(options: {
   let expired = false;
   let unavailable = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const work = async () => {
-    const inspector = await options.open();
-    live = inspector;
-    if (expired) {
-      await live.close();
-      return;
-    }
+  const work = async (inspector: LiveInspector) => {
     const inspect = async (path: string) => {
       if (expired || unavailable) return undefined;
       const cached = inspected.get(path);
@@ -201,7 +196,7 @@ export async function discoverFlowRoutes(options: {
       if (seen.has(url)) continue;
       seen.add(url);
       try {
-        const sitemap = await live.sitemap(url);
+        const sitemap = await inspector.sitemap(url);
         if (expired) break;
         for (const href of sitemap.urls.sort()) {
           let target: URL;
@@ -289,8 +284,9 @@ export async function discoverFlowRoutes(options: {
     }
   };
   try {
+    live = await options.open();
     await Promise.race([
-      work(),
+      work(live),
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           expired = true;
@@ -302,7 +298,9 @@ export async function discoverFlowRoutes(options: {
       }),
     ]);
   } catch (error) {
-    warnings.push(`Live discovery unavailable: ${String(error)}`);
+    warnings.push(
+      `Live discovery unavailable: ${error instanceof RunFailure ? `${error.headline}. Fix: ${error.hint}` : String(error)}`,
+    );
   } finally {
     if (timer) clearTimeout(timer);
     expired = true;

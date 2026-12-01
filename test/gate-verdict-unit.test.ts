@@ -3,16 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { CheckSummary } from "../src/commands/check.js";
-import { gatedEntries, gateExit } from "../src/commands/gate-exit.js";
+import {
+  gatedEntries,
+  gateExit,
+  handleVerdict,
+} from "../src/commands/gate-exit.js";
 import { DecisionNeeded, DeferredCheck, IdiomError } from "../src/errors.js";
 import { gateVerdict } from "../src/gate/render.js";
 import type { GateVerdict } from "../src/gate/types.js";
+import { compareInteractions } from "../src/interaction-contract/compare.js";
 import type { PendingDecision } from "../src/schemas/pending-decision.js";
 import {
   conditionLine,
   conditionTitle,
   fromCoverageGap,
   fromGateComparison,
+  fromInteractionContract,
 } from "../src/unattended/condition.js";
 import {
   openConditions,
@@ -299,4 +305,263 @@ test("the store keeps a condition's verdict and still reads entries without one"
     now: new Date("2026-11-29T00:00:00.000Z"),
   });
   expect(outcome.resolved.map((entry) => entry.key)).toEqual(["coverage"]);
+});
+
+const loosened = {
+  file: ".idiom/project.json" as const,
+  path: "checks.centeringTolerance",
+  from: "1.5",
+  to: "4",
+  rules: ["text-centering"],
+};
+
+test("a loosened config is an unjudged verdict that --deferred warn does not downgrade", () => {
+  const verdict = gateVerdict({ unjudged: [], loosened: [loosened] });
+  expect(verdict).toMatchObject({
+    kind: "unjudged",
+    unjudgedFlows: [],
+    loosened: [loosened],
+  });
+  expect(verdict?.line).toMatch(
+    /^idiom check --gate: unjudged: config loosened: checks\.centeringTolerance 1\.5 → 4 \(text-centering unjudged\) — fix: revert it, or have a person commit it or run idiom decide --ratify/,
+  );
+  const inBuild = gateVerdict({
+    unjudged: [],
+    loosened: [loosened],
+    presumeAgent: true,
+  });
+  expect(inBuild?.line).toContain(
+    "lands the config change on the default branch",
+  );
+  expect(inBuild?.line).not.toContain("--ratify");
+  const written: string[] = [];
+  expect(() => handleVerdict(verdict, "warn", (m) => written.push(m))).toThrow(
+    DeferredCheck,
+  );
+  expect(written).toEqual([verdict?.line]);
+  // A baseline-only verdict still warns and continues.
+  const baselineOnly = gateVerdict({
+    unjudged: [{ flow: "site", base: BASE }],
+  });
+  const warned: string[] = [];
+  expect(() =>
+    handleVerdict(baselineOnly, "warn", (m) => warned.push(m)),
+  ).not.toThrow();
+  expect(warned[0]).toMatch(/^Warning: /);
+  // Not covered names the loosening too.
+  expect(
+    gateVerdict({ coverageGap: gap, unjudged: [], loosened: [loosened] }),
+  ).toMatchObject({ kind: "not-covered", loosened: [loosened] });
+});
+
+test("findings outrank a loosened config: exit 1 before 3", () => {
+  const blocker = {
+    id: "finding-1",
+    fingerprint: "fp",
+    severity: "blocker",
+    category: "contrast",
+    rule: "contrast",
+    where: "s0/wide/light",
+    problem: "x",
+    fix: ["y"],
+  };
+  const summary = {
+    flow: "site",
+    findings: [blocker],
+    blocking: 1,
+  } as unknown as CheckSummary;
+  expect(() =>
+    gateExit({
+      verdict: gateVerdict({ unjudged: [], loosened: [loosened] }),
+      gated: [{ flow: "site", summary }],
+      gatedDecisions: [],
+      decisionIds: new Set(),
+      failOn: "major",
+      deferred: "warn",
+      writeErr: () => undefined,
+    }),
+  ).toThrow(/check failed: 1 new\/open finding/);
+});
+
+test("contract unjudged states filter findings and shared question coordinates without waiving other states", () => {
+  const verdict: GateVerdict = {
+    kind: "unjudged",
+    reason: "removed",
+    line: "contract: removed",
+    unjudgedFlows: [],
+    unjudgedStates: [{ flow: "x", state: "removed" }],
+    interactionContract: {
+      version: 1,
+      unjudgedStates: [{ flow: "x", state: "removed" }],
+      comparisons: [
+        {
+          flow: "x",
+          state: "removed",
+          viewport: "wide",
+          colorScheme: "light",
+          status: "ran",
+          preserved: [],
+          removed: [
+            {
+              entry: {
+                role: "button",
+                name: "Save",
+                selector: "#save",
+                position: "body/0",
+                rect: { x: 0, y: 0, width: 1, height: 1 },
+              },
+              authorized: false,
+            },
+          ],
+          renamed: [],
+          added: [],
+        },
+      ],
+    },
+  };
+  const pending = {
+    ...question("shared"),
+    coordinates: [
+      { state: "removed", viewport: "wide" },
+      { state: "kept", viewport: "wide" },
+    ],
+  };
+  const checked = [
+    {
+      flow: "x",
+      summary: {
+        ...summary([{ id: "bad", severity: "major" }], [pending]),
+        findings: [
+          { id: "bad", severity: "major", where: "kept/wide", source: "check" },
+          {
+            id: "gone",
+            severity: "blocker",
+            where: "removed/wide",
+            source: "check",
+          },
+        ],
+      } as unknown as CheckSummary,
+    },
+  ];
+  const filtered = gatedEntries(checked, verdict);
+  expect(
+    filtered.gated[0]?.summary.findings.map((finding) => finding.id),
+  ).toEqual(["bad"]);
+  expect(filtered.gatedDecisions[0]?.coordinates).toEqual([
+    { state: "kept", viewport: "wide" },
+  ]);
+  expect(checked[0]?.summary.findings).toHaveLength(2);
+  expect(() =>
+    gateExit({
+      ...filtered,
+      verdict,
+      failOn: "major",
+      deferred: "warn",
+      writeErr: () => {},
+    }),
+  ).toThrow(IdiomError);
+  expect(() =>
+    gateExit({
+      ...filtered,
+      verdict,
+      failOn: "never",
+      deferred: "warn",
+      writeErr: () => {},
+    }),
+  ).toThrow(DeferredCheck);
+  // Missing before evidence is a missing baseline: --deferred warn may pass it.
+  const comparison = verdict.interactionContract?.comparisons[0];
+  if (!comparison) throw new Error("fixture");
+  const unavailable: GateVerdict = {
+    ...verdict,
+    interactionContract: {
+      version: 1,
+      unjudgedStates: verdict.unjudgedStates ?? [],
+      comparisons: [
+        {
+          ...comparison,
+          status: "unavailable",
+          reason: "no base",
+          removed: [],
+        },
+      ],
+    },
+  };
+  expect(() =>
+    gateExit({
+      ...filtered,
+      verdict: unavailable,
+      failOn: "never",
+      deferred: "warn",
+      writeErr: () => {},
+    }),
+  ).not.toThrow();
+  // ...but the comparison still judged that state's findings.
+  expect(() =>
+    gateExit({
+      ...gatedEntries(checked, unavailable),
+      verdict: unavailable,
+      failOn: "major",
+      deferred: "warn",
+      writeErr: () => {},
+    }),
+  ).toThrow(/check failed: 2 new\/open finding/);
+});
+
+test("contract conditions deduplicate and require the complete affected coordinate set to clear", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "idiom-contract-condition-"));
+  const path = join(directory, "conditions.json");
+  try {
+    const entry = {
+      role: "button" as const,
+      name: "Save draft",
+      selector: "#draft",
+      position: "body/0",
+      rect: { x: 0, y: 0, width: 20, height: 20 },
+    };
+    const tuple = (viewport: string, entries: (typeof entry)[]) => ({
+      state: "review",
+      viewport,
+      interactionContract: {
+        version: 1 as const,
+        status: "ran" as const,
+        entries,
+      },
+    });
+    const comparison = (viewports: string[], removed: boolean) =>
+      fromInteractionContract(
+        compareInteractions({
+          flow: "booking",
+          before: viewports.map((v) => tuple(v, [entry])),
+          after: viewports.map((v) => tuple(v, removed ? [] : [entry])),
+          legacyColorScheme: "light",
+        }),
+        "gate",
+      );
+    const record = async (viewports: string[], removed: boolean) => {
+      const { conditions, cleared } = comparison(viewports, removed);
+      return recordConditions({
+        path,
+        mode: "gate",
+        observed: conditions,
+        cleared,
+        now: new Date(),
+      });
+    };
+    await record(["desktop", "mobile"], true);
+    await record(["desktop"], true);
+    expect(await openConditions(path)).toMatchObject([
+      {
+        cause: "contract",
+        runs: 2,
+        coordinates: ["desktop/light", "mobile/light"],
+      },
+    ]);
+    await record(["desktop"], false);
+    expect(await openConditions(path)).toHaveLength(1);
+    await record(["desktop", "mobile"], false);
+    expect(await openConditions(path)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

@@ -12,6 +12,8 @@ export class CaptureInterrupted extends IdiomError {
 export type CaptureLifetime = {
   signal?: AbortSignal | undefined;
   onActivity?: ((activity: CaptureActivity) => void) | undefined;
+  /** One-line notices (the browser self-install); stderr when unset. */
+  onNotice?: ((line: string) => void) | undefined;
 };
 
 export type StepTiming = {

@@ -5,7 +5,7 @@ import type { Writer } from "./types.js";
 export const DESIGN_QA_LINES = [
   "## Design QA (Idiom)",
   'Before speccing UI, run `idiom brief triage "<request>"` and follow its guidance.',
-  "Before building a new screen, read `idiom context`.",
+  "Before writing UI, read `idiom context`: project law first, then the Idiom design floor.",
   "After changing UI, run `idiom check --changed`.",
   "Do not call the UI task done while blocking findings remain.",
 ] as const;

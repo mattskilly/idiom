@@ -2,6 +2,7 @@ import {
   beginCheckRecording,
   completeCheckRecording,
 } from "../agent/check-state.js";
+import { turnEndBlocking } from "../agent/turn-end-blocking.js";
 import {
   captureBaseRecord,
   missingScope,
@@ -27,6 +28,7 @@ import { type Flow, isWebFlow } from "../schemas/flow.js";
 import {
   productionConfigExample,
   resolveGateConfig,
+  resolveTurnEndConfig,
 } from "../schemas/project.js";
 import { type ValidationResult, validateProject } from "../validation.js";
 import {
@@ -51,6 +53,17 @@ export type ChangedCheckOptions = Omit<CheckOptions, "flow"> & {
    * (the gate, MCP, watch), nothing is enforced.
    */
   budget?: { ms?: number | undefined } | undefined;
+  /**
+   * `false` (the turn-end check): never capture a base; stored records still
+   * apply, and a flow with none is unjudged.
+   */
+  baseCapture?: false | undefined;
+  /**
+   * A reason a flow cannot run here (the turn-end check skips flows that need
+   * their own build). The flow is not checked and the run is never recorded
+   * as complete.
+   */
+  flowEligible?: ((flow: Flow) => string | undefined) | undefined;
 };
 /** A state the run budget never reached. */
 export type NotReachedState = { flow: string; state: string };
@@ -211,6 +224,8 @@ export async function checkChanged(
     flow: _flow,
     comparisonFor,
     budget: _budget,
+    baseCapture: _baseCapture,
+    flowEligible,
     ...checkOptions
   } = options;
   /** States of flows the budget skipped before they started. */
@@ -245,6 +260,19 @@ export async function checkChanged(
       continue;
     }
     options.dependencies?.capture?.signal?.throwIfAborted();
+    const ineligible = flowEligible?.(flow);
+    if (ineligible !== undefined) {
+      checks.push({ flow: flow.id, status: "not-checked", reason: ineligible });
+      // Never acknowledged as checked: the same coverage gap as a budget skip.
+      for (const state of selection.selected)
+        if (state.flow === flow.id)
+          combined.failedTuples.push({
+            state: state.state,
+            viewport: "unknown",
+            colorScheme: "light",
+          });
+      continue;
+    }
     // A spent budget starts no new flow: its states are listed, not passed.
     if (runBudget?.expired()) {
       checks.push({
@@ -313,6 +341,16 @@ export async function checkChanged(
     recording,
     combined,
     options.dependencies?.capture?.signal,
+    recording === undefined
+      ? undefined
+      : {
+          open: turnEndBlocking(
+            checks.flatMap((entry) =>
+              entry.status === "checked" ? [entry] : [],
+            ),
+            resolveTurnEndConfig(validated.project).failOn,
+          ).blocking.length,
+        },
   );
   const notReached = [
     ...new Map(
@@ -354,6 +392,8 @@ export async function checkChanged(
 
 const RESERVED_FOR_HEAD =
   "base capture skipped: budget reserved for the changed states";
+const NO_BASE_CAPTURE =
+  "base capture skipped: a turn-end check uses only the running app";
 
 /**
  * The base comparison `check --changed` judges findings against. Without a
@@ -385,14 +425,20 @@ async function changedBaseComparison(
     nonUi: resolveGateConfig(validated.project).nonUi,
   });
   const reserved =
-    runBudget !== undefined &&
-    runBudget.remainingMs() < BASE_BUDGET_SHARE * runBudget.ms;
+    options.baseCapture === false ||
+    (runBudget !== undefined &&
+      runBudget.remainingMs() < BASE_BUDGET_SHARE * runBudget.ms);
+  const skipped =
+    options.baseCapture === false ? NO_BASE_CAPTURE : RESERVED_FOR_HEAD;
   const share = reserved ? undefined : runBudget?.share(BASE_BUDGET_SHARE);
   const settled = await settleBaseComparison({
     resolution,
     flow: flow.id,
     configHash: checksConfigHash(validated.project.checks),
-    ...(reserved ? { skipped: RESERVED_FOR_HEAD } : {}),
+    ...(reserved ? { skipped } : {}),
+    // Turn end judges against stored records only, as the gate does: a
+    // baseline from another checks configuration leaves the flow unjudged.
+    ...(options.baseCapture === false ? { refuseStaleFallback: true } : {}),
     capture: reserved
       ? undefined
       : () =>
@@ -418,7 +464,7 @@ async function changedBaseComparison(
   return reserved && settled.unavailable !== undefined
     ? {
         ...settled,
-        unavailable: `${RESERVED_FOR_HEAD}; ${settled.unavailable}`,
+        unavailable: `${skipped}; ${settled.unavailable}`,
       }
     : settled;
 }

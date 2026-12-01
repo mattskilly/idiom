@@ -11,7 +11,7 @@ export const AUTOBUILD_SKILLS = [
     label: "Autobuild plan skill",
     body: `## Idiom
 
-If the ticket changes UI, read \`idiom context\` and any Idiom design export in \`.ab/assets/design/\`.
+If the ticket changes UI, read \`idiom context\` and any Idiom design export in \`\${AB_CONTEXT_DIR:-.ab}/assets/design/\`.
 Name the applicable Idiom checks the implementation is expected to pass.`,
   },
   {
@@ -32,7 +32,7 @@ If an idiom-fix verify report says it committed fixes, keep those commits (apply
     label: "Autobuild code review skill",
     body: `## Idiom
 
-When the ticket has an Idiom design asset in \`.ab/assets/design/\`, compare the change with that asset's criteria.
+When the ticket has an Idiom design asset in \`\${AB_CONTEXT_DIR:-.ab}/assets/design/\`, compare the change with that asset's criteria.
 Cite any mismatch in the normal review.`,
   },
 ] as const;

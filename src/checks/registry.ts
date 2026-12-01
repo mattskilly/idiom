@@ -1,8 +1,10 @@
 import { isIntermediateViewportName } from "../capture/intermediate.js";
 import { defaultChecksSettings } from "../schemas/project.js";
+import { isStressViewportName } from "../stress/select.js";
 import { a11yLabelCheck } from "./a11y-label.js";
 import { adjacentGapCheck } from "./adjacent-gap.js";
 import { alarmAtRestCheck } from "./alarm-at-rest.js";
+import { automationSniffingCheck } from "./automation-sniffing.js";
 import { bandEdgesCheck } from "./band-edges.js";
 import { briefMismatchCheck } from "./brief-mismatch.js";
 import { brokenImageCheck } from "./broken-image.js";
@@ -49,6 +51,7 @@ import { hiddenAtRestCheck } from "./hidden-at-rest.js";
 import { iconMeaningCheck } from "./icon-meaning.js";
 import { imageDistortionCheck } from "./image-distortion.js";
 import { interactionShiftCheck } from "./interaction-shift.js";
+import { inventedContentCheck } from "./invented-content.js";
 import { layoutInvariantsCheck } from "./layout-invariants.js";
 import { layoutShiftCheck } from "./layout-shift.js";
 import { lineLengthCheck } from "./line-length.js";
@@ -208,6 +211,7 @@ export const signalChecks: DeterministicCheck[] = [
   repeatedRowOrnamentCheck,
   glyphOverIconCheck,
   nativeScrollbarCheck,
+  automationSniffingCheck,
   browserDefaultStyleCheck,
   unusedTokenCheck,
   hiddenAtRestCheck,
@@ -222,6 +226,7 @@ export const signalChecks: DeterministicCheck[] = [
   controlGapCheck,
   negativeSpacingCheck,
   toolbarLayoutCheck,
+  inventedContentCheck,
 ];
 
 /**
@@ -253,6 +258,23 @@ export const intermediateWidthChecks: DeterministicCheck[] = [
   wordBreakCheck,
 ];
 
+/**
+ * Checks run on a stress profile's tuple (`idiom check --stress`): the
+ * per-tuple layout, contrast and shift checks, each reading only its own
+ * tuple. A stress tuple stays out of every cross-tuple comparison.
+ */
+export const stressChecks: DeterministicCheck[] = [
+  overflowClipCheck,
+  clippedTextCheck,
+  elementOverlapCheck,
+  textOcclusionCheck,
+  responsiveBreakCheck,
+  toolbarLayoutCheck,
+  wordBreakCheck,
+  contrastCheck,
+  layoutShiftCheck,
+];
+
 export function checksConfigFrom(
   settings: Partial<typeof defaultChecksSettings> = defaultChecksSettings,
 ): ChecksConfig {
@@ -279,6 +301,7 @@ export function checksConfigFrom(
     repeatedRowOrnament: { ...merged.repeatedRowOrnament },
     glyphOverIcon: { ...merged.glyphOverIcon },
     nativeScrollbar: { ...merged.nativeScrollbar },
+    automationSniffing: { ...merged.automationSniffing },
     browserDefaultStyle: { ...merged.browserDefaultStyle },
     unusedToken: { ...merged.unusedToken },
     hiddenAtRest: { ...merged.hiddenAtRest },
@@ -304,6 +327,7 @@ export function checksConfigFrom(
         ? {}
         : { scopes: merged.toolbarLayout.scopes }),
     },
+    inventedContent: { ...merged.inventedContent },
     images: { ...merged.images },
     layoutShift: { ...merged.layoutShift },
     interactionShift: { ...merged.interactionShift },
@@ -456,15 +480,23 @@ export function runDeterministicChecks(
   const intermediate = allTuples.filter(
     (tuple) => tuple.intermediateWidth === true,
   );
+  // Stress profiles likewise: their own set, after everything else.
+  const stress = allTuples.filter((tuple) => tuple.stress !== undefined);
   const tuples =
-    intermediate.length === 0
+    intermediate.length === 0 && stress.length === 0
       ? allTuples
-      : allTuples.filter((tuple) => tuple.intermediateWidth !== true);
-  // A failed intermediate capture still has an expected key; the reserved
-  // `intermediate-<width>` viewport name drops it as well.
-  const expectedTupleKeys = allExpectedTupleKeys?.filter(
-    (key) => !isIntermediateViewportName(key.split("\0")[1] ?? ""),
-  );
+      : allTuples.filter(
+          (tuple) =>
+            tuple.intermediateWidth !== true && tuple.stress === undefined,
+        );
+  // A failed intermediate or stress capture still has an expected key; the
+  // reserved viewport names drop it as well.
+  const expectedTupleKeys = allExpectedTupleKeys?.filter((key) => {
+    const viewport = key.split("\0")[1] ?? "";
+    return (
+      !isIntermediateViewportName(viewport) && !isStressViewportName(viewport)
+    );
+  });
   const narrowWidth = minimumCapturedWidth(tuples);
   const captureCoverage =
     tuples.length === 0
@@ -597,6 +629,72 @@ export function runDeterministicChecks(
           checkOrder: orderOf(check),
         })),
       );
+    }
+  }
+  // A stress tuple reports what its profile caused: a finding its base tuple
+  // (same state and scheme, the viewport it derives from) already has is
+  // dropped. Without the base tuple in the run, every finding stays.
+  const baseKey = (
+    state: string,
+    viewport: string,
+    scheme: string | undefined,
+    rule: string,
+    selector: string,
+  ) => `${state}\0${viewport}\0${scheme ?? "light"}\0${rule}\0${selector}`;
+  const present = new Set(
+    candidates.map(({ tuple, candidate }) =>
+      baseKey(
+        tuple.state,
+        tuple.viewport,
+        tuple.colorScheme,
+        candidate.rule,
+        candidate.selectorHint,
+      ),
+    ),
+  );
+  for (const tuple of stress) {
+    const tag = tuple.stress;
+    if (tag === undefined) continue;
+    for (const check of stressChecks) {
+      // DOM substitution itself moves content after load; its shift is not
+      // the page's. `rtl` is applied before the app's scripts and stays.
+      if (
+        check === layoutShiftCheck &&
+        tag.injection === "dom" &&
+        tag.profile !== "rtl"
+      ) {
+        coverage.push({
+          tuple,
+          coverage: {
+            check: check.id,
+            status: "skipped" as const,
+            reason: "layout shift is not judged under DOM substitution",
+          },
+        });
+        continue;
+      }
+      const result = check.run({
+        tuple,
+        narrowViewport: narrowWidth !== undefined && tuple.width <= narrowWidth,
+        config,
+        tuples: [tuple],
+      });
+      coverage.push({ tuple, coverage: result.coverage });
+      for (const candidate of result.candidates) {
+        if (
+          present.has(
+            baseKey(
+              tuple.state,
+              tag.base,
+              tuple.colorScheme,
+              candidate.rule,
+              candidate.selectorHint,
+            ),
+          )
+        )
+          continue;
+        candidates.push({ tuple, candidate, checkOrder: orderOf(check) });
+      }
     }
   }
   return {

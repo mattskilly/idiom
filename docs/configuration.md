@@ -18,12 +18,13 @@ Every top-level area of `.idiom/project.json`, its purpose and the default to kn
 | `design` | PRODUCT.md, DESIGN.md and design tokens | `PRODUCT.md`, `DESIGN.md`; no tokens file | [token-drift](rules.md#token-drift) |
 | `baselines` | Baseline directory and safe dirty-path exclusions | `.idiom/baselines` | [Baselines](#baselines) |
 | `agent` | Claude Code UI-edit reminders | Plugin reminders on; built-in UI file patterns | [Claude Code reminders](mcp.md#claude-code-reminders) |
-| `checks` | Per-check settings, the probe and the build gate | Most rules on; probe on for web flows | [Checks](#checks) |
+| `checks` | Per-check settings, the probe, the build gate and the turn-end check | Most rules on; probe on for web flows; turn-end check on | [Checks](#checks) |
 | `coverage` | Routes `idiom coverage` leaves out | None excluded | [Coverage](#coverage) |
 | `brief` | Reference products and brief template | No references | [Briefs](#briefs) |
 | `findingNames` | Whether a worktree consults the primary's names | Shared with the primary checkout | [Finding names](#finding-names) |
 | `attribution` | Ticket-id pattern for a new finding's likely cause | `[A-Z]+-\d+` or `file-\d+` | [Attribution](#attribution) |
 | `nightly` | What `idiom nightly` files: severity, labels, proposal directory, triage state | `major`, `["idiom"]`, `.idiom/reports/nightly` | [Nightly](#nightly) |
+| `learn` | Whether `idiom learn --corrections` learns from your edits of verified agent UI changes, and extra agent authors | Off | [Learning from corrections](#learning-from-corrections) |
 | `escalations` | Whether `idiom watch` answers Autobuild design escalations precedent settles | Off | [Escalations](#escalations) |
 | `unattended` | Where nightly, the gate and the verify step file their setup breaks | tracker `auto`, labels `["idiom", "idiom-condition"]` | [Unattended conditions](#unattended-conditions) |
 | `updateCheck` | The once-a-day check for a newer release | On | [Update check](#update-check) |
@@ -121,7 +122,7 @@ The probe's own check candidates run first, ranked across the flow before any or
 
 Color scheme is an opt-in capture axis. `colorSchemes` defaults to the existing `capture.colorScheme`, and a flow may narrow it with its own `colorSchemes` list. Each selected state is captured at every selected viewport and scheme. The scheme is applied through Playwright's `prefers-color-scheme` emulation; `capture.colorSchemeAttribute` can additionally name an HTML attribute such as `data-theme`, whose value is set before application scripts run. `idiom validate` prints the effective schemes for every flow. If a complete multi-scheme capture renders one declared scheme identically to the preceding declared scheme across the full stable semantic profile, review emits a `missing-state` blocker naming the inert scheme.
 
-Some apps turn their own motion off when `navigator.webdriver` is true, so captures of them never see the animations a person sees. `capture.hideWebdriver: true` makes `navigator.webdriver` read `false` in every page and frame of the capture, including probe replays; a flow's own `"hideWebdriver": true` (or `false`) sets it for that flow alone, whether its states are routes, pages or steps. It has no default and does not change `capture.reducedMotion`, which still sets `prefers-reduced-motion`. Electron capture does not apply it.
+Some apps turn their own motion off when `navigator.webdriver` is true, so captures of them never see the animations a person sees. With `checks.automationSniffing` on (the default), capture masks the markers for you: `navigator.webdriver` reads `false` in every page and frame of the capture, including probe replays, the user agent and `navigator.userAgentData` brands name Chrome rather than `HeadlessChrome`, and a page script that reads or names them is an [`automation-sniffing`](rules.md#automation-sniffing) finding. `capture.hideWebdriver` wins when set: `true` masks `navigator.webdriver`, `false` shows the real value (reads are still recorded); a flow's own `"hideWebdriver": true` (or `false`) sets it for that flow alone, whether its states are routes, pages or steps. With `checks.automationSniffing.enabled: false` and no `hideWebdriver`, capture shows automation as before. It does not change `capture.reducedMotion`, which still sets `prefers-reduced-motion`. Electron capture does not apply it.
 
 ## Flows
 
@@ -156,6 +157,38 @@ Keep the rest of the generated object intact. Then define `.idiom/flows/home.jso
 Flow ids and state ids become directory and file names, so they use letters, numbers, dot, underscore or dash, and start with a letter or number. `idiom validate`, `idiom doctor`, `idiom init --validate` and `idiom check` report any other id, such as a state `chip-warning+more`, with a safe suggestion (`chip-warning-more`, kept unique within the flow), before anything is captured. `idiom upgrade` offers the rename with a diff (`--yes` applies it). It rewrites the id in the flow manifest and wherever it is keyed: baseline tuples and pixel baseline names, design choices in `decisions.jsonl`, `learned.jsonl` entries and `rules.json` state matches. It also records the old id on the state as `"formerIds": ["chip-warning+more"]`. Findings are fingerprinted by state, so `formerIds` is what keeps the renamed state's decisions, finding names and baseline findings attached; leave it in place. A flow id must be renamed by hand, together with its manifest file name; a flow with an unsafe id can never have recorded a baseline, so there is no history to move.
 
 Flow states also accept `"viewports": [...]` (narrow the flow's viewports for one state, for a panel that is offscreen by design on mobile) and `"focus": "<selector>"` (capture the state with that element focused, to catch focus rings colliding with neighbors). A web flow can list `"routes": ["/", "/leads"]` to capture plain routes without hand-writing states.
+
+### Surface kinds
+
+A flow, or one of its states, can say what its surface is for with `surfaceKind`, because a landing page, a booking form and a docs page are judged differently:
+
+- `persuade`: marketing, pricing and landing pages. They earn expression and one clear call to action.
+- `operate`: app screens, forms, dashboards and editors. They are judged on scanability, consistency and density.
+- `read`: docs, articles and help. They are judged on a readable measure, clear hierarchy and a steady rhythm.
+
+```json
+{
+  "id": "site",
+  "surfaceKind": "operate",
+  "states": [
+    { "id": "home", "url": "/", "surfaceKind": "persuade", "...": "..." },
+    { "id": "help", "url": "/help", "surfaceKind": "read", "...": "..." },
+    { "id": "settings", "url": "/settings", "...": "..." }
+  ]
+}
+```
+
+A state's own `surfaceKind` wins over its flow's. A flow that sets neither uses the default: `persuade` for a `"kind": "published"` flow, `operate` for any other flow, web or Electron. Toggle combinations take their base state's kind; `routes`, `pages` and pattern states take the flow's. `kind` is a separate setting: it switches a web flow between `app` and `published`, so a published flow of docs pages can still say `"surfaceKind": "read"`. Any other value fails `idiom validate` with the path and the three allowed values.
+
+What the kind changes:
+
+- `idiom context`, and the agent hook that sends it, adds three to five floor lines for each kind among the states in scope, each naming the rules that check it.
+- The model critique is told each state's kind and asked to weigh findings by what that surface is for.
+- On a **declared** kind, three rules take a different severity: `line-length` is major on `read`, `primary-region` is minor on `persuade` and `read`, and `alarm-at-rest` is major on `operate` (the table is in [rules](rules.md#by-surface-kind)). A state whose kind is only the default keeps each rule's own severity, so findings and gates don't move until you declare one.
+
+A kind never silences a finding, and `.idiom/rules.json` overrides and `idiom decide` verdicts still win. `idiom check --json` lists each reviewed state's kind and where it came from in `surfaceKinds` (`state`, `flow` or `default`), and both reports show it under each state. The kind is read when the run is reviewed, so `idiom review <flow> --from <runId>` re-judges a stored capture under a newly declared kind without recapture.
+
+`idiom init --flows` proposes a kind for each discovered route (`/` and marketing paths such as `/pricing` propose `persuade`, `/docs` and `/help` propose `read`, app paths and routes behind sign-in propose `operate`) and shows the proposal. In a terminal it asks before writing it; with `--yes`, or when no one can answer, it writes the proposal and says how to change it. `idiom learn`'s draft state names the kind it would have.
 
 ### Intermediate widths
 
@@ -613,7 +646,7 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `shell-visibility` | opt-in flow shell height/viewport bounds and intersections between declared floating overlay peers (dogfooding requests #46 and #47) |
 | `compound-control` | opt-in (`checks.compoundControls`): a short token such as a unit shown twice in one field (a select's value and an adornment inside the adjacent input), and short adornments that cross the input's border, sit closer to its inner edge than the input's own padding, or lie over its content box (dogfooding request #70) |
 | `sibling-chrome` | opt-in (`checks.siblingChrome.regions` plus state `siblingGroup`/`group`): a named control, matched by role and accessible name, that every other declared sibling state shows inside a chrome region but one state lacks (dogfooding request #72) |
-| `page-content` | opt-in page review (`idiom review --page` or `checks.page`): lorem ipsum and placeholder copy, a hero or final section with no button-styled call to action, images with no alt text, and (with a brief) statistics the brief does not contain (#31) |
+| `page-content` | opt-in page review (`idiom review --page` or `checks.page`): `lorem ipsum` and placeholder copy, a hero or final section with no button-styled call to action, images with no alt text, and (with a brief) statistics the brief does not contain (#31) |
 | `band-edges` | opt-in `checks.bandEdges`: top-level page bands whose foreground content gutters differ from the dominant edges, per viewport; full-bleed media is exempt (#65) |
 | `word-break` | opt-in `checks.wordBreak`: heading and button words split across rendered lines without a hyphen, per viewport (#66) |
 | `touch-reachability` | opt-in (`checks.touchReachability`): on `touch: true` viewports, enabled controls hidden at rest (`visibility: hidden` or zero effective opacity) that only CSS hover on their painted owner reveals (dogfooding request #67) |
@@ -636,6 +669,7 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `repeated-row-ornament` | on by default (`checks.repeatedRowOrnament`), info: the same chip, badge, icon or mark on at least 80% of 5 or more items in a list, table, grid, menu or rail |
 | `glyph-over-icon` | on by default (`checks.glyphOverIcon`): a glyph or badge under 16px covering more than 25% of its box over another icon inside a control under 64px; count badges and status dots are exempt |
 | `native-scrollbar` | on by default (`checks.nativeScrollbar`): an overflowing scroller showing the browser's own space-taking scrollbar inside a rounded or filled box with no `scrollbar-color`, `scrollbar-width` or `::-webkit-scrollbar` styling; one textarea per state is filled to test it; web captures only |
+| `automation-sniffing` | on by default (`checks.automationSniffing`), major: a page script that reads `navigator.webdriver` or names the `HeadlessChrome` token or an Idiom capture global, one finding per marker and script with its URL and line; with it on, capture also masks those markers; web captures only |
 | `browser-default-style` | on by default (`checks.browserDefaultStyle`): links left in the browser's default blue or visited purple when the tokens file declares a link or accent token |
 | `unused-token` | on by default (`checks.unusedToken`), info: scrollbar, selection, caret or focus tokens in the tokens file that no applied rule in any captured state uses, once per run |
 | `hidden-at-rest` | on by default (`checks.hiddenAtRest`): more than 20% of the viewport's text, by count or area, still at opacity under 0.1 or `visibility: hidden` after motion settles, once per state; a state's `intentionallyHidden` and `waitFor` hidden selectors, closed disclosures, screen-reader-only text and positioned layers are exempt |
@@ -650,6 +684,7 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `control-gap` | on by default (`checks.controlGap`): text runs, icons and nested controls side by side inside one button, chip, pill or toolbar item whose ink sits closer than `min` (default 4px, at most 12), or a stricter `scopes[].min` inside a named surface; segmented and joined groups, keycaps and symbol affixes are exempt |
 | `negative-spacing` | on by default (`checks.negativeSpacing`): a negative `letter-spacing` or `word-spacing` on interface text, once at the element that sets it, except display tracking (letter-spacing on text of at least `displaySize`, default 20px, within `displayTracking`, default -0.03em); `scope: "all"` and `include` widen it to page content, `ignore` narrows it |
 | `toolbar-layout` | on by default (`checks.toolbarLayout`): a `role="toolbar"` (or a `selectors` match) whose items wrap to a second row (major), an item whose vertical centre sits more than `centreTolerance` (default 1px) from its row's, or one control whose border, radius or height differs from all its agreeing siblings; segmented groups are exempt |
+| `invented-content` | on by default (`checks.inventedContent`), minor: stock names, companies, addresses, 555 phone numbers and example.com emails; unsourced social proof and ratings; all-round or repeated stat strips; leftover `lorem`, `TODO`, `TBD` and `{{…}}`. `copy.properNouns` and glossary terms are exempt; `data-assumed` elements are listed as assumed content instead |
 | `spacing-target` | ordered border-box gaps outside declared spacing targets |
 
 Every rule, with why it matters, its severity, its source and how to configure or decide it, is listed in [rules.md](rules.md).
@@ -713,6 +748,7 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
     "repeatedRowOrnament": { "enabled": true },
     "glyphOverIcon": { "enabled": true },
     "nativeScrollbar": { "enabled": true },
+    "automationSniffing": { "enabled": true },
     "browserDefaultStyle": { "enabled": true },
     "unusedToken": { "enabled": true },
     "hiddenAtRest": { "enabled": true },
@@ -725,6 +761,7 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
     "textOcclusion": { "enabled": true },
     "controlGap": { "enabled": true, "min": 4 },
     "negativeSpacing": { "enabled": true, "scope": "interface", "include": [], "ignore": [], "displaySize": 20, "displayTracking": -0.03 },
+    "inventedContent": { "enabled": true },
     "toolbarLayout": { "enabled": true, "selectors": [], "centreTolerance": 1 },
     "images": { "enabled": true, "distortionTolerance": 0.03 },
     "layoutShift": { "enabled": true, "max": 0.1 },
@@ -1160,6 +1197,97 @@ The same option records real `filechooser` events and supported native picker ac
 
 Neither key has a default in the stored configuration, and the block is excluded from baseline configuration hashes and capture-settings identity: it changes what the gate selects, never what a check reports.
 
+### Stress profiles
+
+`idiom check <flow> --stress [profile]` captures worst-case content and viewports
+with the existing deterministic checks ([commands](commands.md#stress-the-content-and-layout)).
+Configure the opt-in `checks.stress` block in `.idiom/project.json`:
+
+```json
+{
+  "checks": {
+    "stress": {
+      "profiles": ["long-text", "empty", "huge-numbers", "rtl", "zoom-200", "narrow"],
+      "gate": true,
+      "fixture": {
+        "param": "stress",
+        "flows": ["booking"],
+        "profiles": ["long-text", "empty", "huge-numbers", "rtl"]
+      }
+    }
+  }
+}
+```
+
+- `profiles` — a nonempty list without duplicates; defaults to all six profiles.
+  A specific `--stress <profile>` overrides this list for that run.
+- `gate` — defaults to false. When true, `check`, `check --changed`,
+  `check --gate` and baseline record/advance captures include these profiles.
+  Stress findings then belong in baselines, so only new regressions block.
+- `fixture.param` — a query parameter your app recognizes; a letter followed by
+  letters, digits, `_` or `-`. For a booking state at `/book?slot=1`, the
+  `long-text` capture visits `/book?slot=1&stress=long-text`. Have your fixture
+  handler load an actual long name from this parameter. Idiom replaces an
+  existing parameter of the same name and preserves other parameters and the
+  fragment. This is labelled **fixture hook** in reports.
+- `fixture.flows` — optional nonempty list of flow ids; absent, the hook covers
+  every web flow.
+- `fixture.profiles` — optional nonempty list without duplicates, from
+  `long-text`, `empty`, `huge-numbers`, `rtl`; absent, all four. Viewport profiles
+  cannot use a data hook.
+
+For content profiles without a covering fixture hook, reports explicitly say
+**DOM substitution**. Assertions about the state's real content pass before
+substitution. `long-text` triples each text node with at least three ASCII
+letters, expanding its first word without breaks (capped at 48 characters).
+`empty` removes list children and clears optional text fields, retaining required
+fields and navigation/menu/toolbar lists. `huge-numbers` replaces standalone
+integers with `987,654,321`, retaining decimal parts, signs, currency and percent
+symbols; date, time, version and phone-number patterns are left alone. Substituted
+text is not translated. Code, scripts, styles, editable text, SVG, hidden content
+and masked regions are skipped; optional textarea values can be cleared by
+`empty`. DOM substitution does not update application data or trigger input
+handlers, so a fixture hook gives stronger evidence about the real application.
+`rtl` without a hook sets the root's `dir="rtl"` before app scripts.
+
+`zoom-200` halves viewport dimensions rather than setting CSS `zoom`; `narrow`
+uses 320px and borrows height and touch from the narrowest declared viewport.
+Profiles run only in the default scheme on web flows, excluding generated toggle
+combinations. Reserved viewport names beginning `stress-` cannot be declared.
+
+Unlike `checks.gate`, this block is part of the baseline configuration hash.
+Adding or editing it stales existing baselines; recapture and explicitly accept
+a baseline after reviewing the new coverage. Nothing changes for projects that
+leave the block absent.
+
+### Turn-end check
+
+The Claude Code plugin's Stop hook checks the UI an agent changed before the agent finishes its turn ([Claude Code reminders](mcp.md#claude-code-reminders)). It reads an optional `checks.turnEnd` block:
+
+```json
+{
+  "checks": {
+    "turnEnd": {
+      "enabled": true,
+      "budgetMs": 90000,
+      "failOn": "major",
+      "rounds": 3
+    }
+  }
+}
+```
+
+- `enabled` — `false` turns the check off; the hook falls back to the once-per-epoch reminder (default **true**).
+- `budgetMs` — the check's run budget in integer milliseconds, 1000 to 100000 (default **90000**). The cap keeps the check inside the hook's 120-second provider timeout.
+- `failOn` — the lowest severity that blocks the agent: `blocker`, `major` or `minor` (default **major**). Judged findings never block.
+- `rounds` — how many times, 1 to 8, the hook may block in one session epoch (default **3**). Continuation Stops re-check repairs in the same turn. After the final allowed block, a repair still gets checked; remaining findings report `idiom: OPEN <n> findings after <rounds> rounds` and let the agent finish. Skips, deferrals and CLI launch failures preserve used rounds.
+
+Set `IDIOM_NO_TURN_END=1` in the agent's environment to turn the check off for one machine or session without editing the project; the hook again falls back to the reminder. `agent.hooks: false` still turns off both hooks entirely, and also the project-level hook `idiom init` writes to `.claude/settings.json`: `idiom init --wire` and `idiom upgrade` then remove Idiom's entry from that file ([commands.md](commands.md#wire-agents-ci-hooks-and-autobuild)). `IDIOM_BIN` names the Idiom CLI the hook runs (a `.js`/`.mjs`/`.cjs` path runs under Node, anything else runs directly); unset, it runs the same pinned release the plugin's MCP server uses.
+
+Completed attempts settle the digest captured before checking. A skipped/deferred dirty tree is not checked again until it changes, without claiming successful coverage. Edits during a check stay due. To ship despite a finding, only on explicit user instruction, record an acknowledgement with `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<the user's words>"`; accepts remain repair judgments and do not waive findings.
+
+No key has a stored default, and the block is excluded from baseline configuration hashes and capture-settings identity: it decides when a check runs and what blocks the agent, never what a check reports.
+
 ### Development-server warning
 
 A capture from a development server (a framework's dev mode instead of a production build) carries error overlays, unminified timing and dev-only console warnings, and the findings they cause are not real. `capture` and `check` look for these signs on each captured HTML page and, when one is found, print one warning naming it and record it in `run.json` as `devServer` ([commands.md](commands.md#capture)):
@@ -1285,6 +1413,23 @@ Every distinct match is recorded, in order; the first is shown. The default `[A-
 
 `watch` is off by default. Run `idiom escalations` by hand first to see what it would answer.
 
+## Learning from corrections
+
+[`idiom learn --corrections`](commands.md#learn-from-your-own-corrections) proposes decisions from your own edits of an agent's verified UI changes. It is off by default:
+
+```json
+{
+  "learn": {
+    "corrections": {
+      "enabled": true,
+      "agentAuthors": ["build-bot", "build-bot@example.com"]
+    }
+  }
+}
+```
+
+`enabled: true` makes a passed gate or verify record the verified origin and lets the daily batch run. `agentAuthors` lists extra author or committer names or emails (case-insensitive, non-blank) whose commits are an agent's, beyond the built-in agent trailers and identities. Leaving the key out changes nothing else.
+
 ## Unattended conditions
 
 When nightly, `check --gate` or `idiom verify` cannot start the app, has no usable baseline, or finds a state whose `expect` no longer matches, it exits 2 with one line and files one triage ticket per distinct cause ([commands.md](commands.md#unattended-runs-never-fail-quietly)). This sets where the gate and verify step file; nightly files through its own `--tracker`:
@@ -1380,11 +1525,20 @@ A glob starting with `/` matches the route; any other matches the project-relati
 
 ## Autobuild
 
+**Supported Autobuild versions.** Idiom's wiring works on Autobuild 1.0.x and on 1.1 through 1.11.1, the newest release it is tested with. Each wiring run (`idiom init --wire`, `idiom upgrade`, `idiom doctor`) reads the installed version once: from `node_modules/@defrex/autobuild` (in the project or a parent), then an exact or `^`/`~` pin in `package.json`, then `ab --version` when `ab` is on `PATH`. What changes by version:
+
+- **Build inputs.** Autobuild 1.1 moved hydrated inputs (`spec.md`, `context.json`, `guidance.json`, `assets/`) from `.ab/` to a per-session directory named by `$AB_CONTEXT_DIR`. Everything Idiom writes reads `${AB_CONTEXT_DIR:-.ab}/<file>`, which is correct on every version. Idiom's own output stays under `.ab/` (`.ab/idiom`, `.ab/idiom-compare`, `.ab/idiom-decisions`).
+- **Merge rules.** On 1.1 or later the design-review rule is written as `[[merge]]`; older versions, or no detectable version, get `[[landing]]`. On 1.8 or later it is scoped to the project's `agent.uiGlobs` with `paths`.
+- **Verify stages.** On 1.1 or later `[verify].steps` may group steps into parallel stages (`steps = ["typecheck", ["test", "lint"]]`). Idiom appends `"idiom-check"` as its own stage after the others and leaves a gate you placed inside a stage where it is. `failFast` on the gate step is kept.
+- **Verify base.** On 1.10 or later Autobuild gives check steps `AB_VERIFY_BASE`; `idiom check --gate` uses it as its base when no `--changed <base>` is given.
+
+On an Autobuild older than 1.11.1, `idiom doctor` prints one line naming the gap and the upgrade command. After moving a project to Autobuild 1.1 or later, run `idiom upgrade`: it rewrites the finding verifier's command, re-vendors the step skills, and moves an Idiom-written `[[landing]]` rule to `[[merge]]`.
+
 For the implementing caller after a failed check: Fix the top three findings in rank order (function before appearance), re-run, and stop after three rounds, reporting what remains. One round is one repair batch followed by one check; the initial check is not a repair round. Stop earlier when nothing remains. Repair only within the caller's authorization; remaining blocking findings still withhold completion and do not permit suppressions. The verify agent runs once and deposits its verdict; this does not change the pipeline retry policy.
 
 When Autobuild's vendored phase skills exist, `idiom init` and `idiom init --wire` also offer three independent rows: `autobuild-plan`, `autobuild-implement`, and `autobuild-code-review`. Each appends a short marked `## Idiom` section to the corresponding canonical `.agents/skills/ab-<role>/SKILL.md`:
 
-- Plan: for UI tickets, read `idiom context` and any Idiom design export in `.ab/assets/design/`, and name the checks the implementation should pass.
+- Plan: for UI tickets, read `idiom context` and any Idiom design export in `${AB_CONTEXT_DIR:-.ab}/assets/design/`, and name the checks the implementation should pass.
 - Implement: for UI work, run `idiom check --changed --fail-on major` before finishing, inspect and fix findings within the authorized change, or record why the check or repair could not be completed and what remains.
 - Code review: when the ticket includes an Idiom design asset, compare the change with its criteria and cite mismatches in the normal review.
 
@@ -1417,7 +1571,7 @@ git commit -m "Wire Idiom into Autobuild"
 
 Branch builds from that commit. The baseline finalize step below keeps it current as builds land.
 
-To wire it manually, add the command under the existing `[commands]` table, append `"idiom-check"` to the existing `[verify].steps` array, and add the verify table:
+To wire it manually, add the command under the existing `[commands]` table, append `"idiom-check"` to the existing `[verify].steps` array (as its own stage when the array groups steps into stages), and add the verify table:
 
 ```toml
 [commands]
@@ -1453,16 +1607,16 @@ When no changed file matches, Autobuild starts no agent and records the step `sk
 
 `--deferred warn` prints a busy-host warning for incomplete coverage and allows an otherwise passing check to exit zero. Genuine findings still fail the severity gate, and a check that cannot run still exits 2. JSON retains its deferred verdict and coordinates.
 
-The gate checks only what the build changed, within `checks.gate.budgetMs`, and skips at once when no UI file changed. For complete coverage, run the full check on a schedule (nightly CI or cron): `idiom nightly` checks every flow since its baseline and files new findings into the tracker's triage. A slow gate's last stderr line (`Timing: …; slowest: …`) says where the time went. Keep the managed command canonical; shell wrappers are custom wiring and are protected. The scheduled digest recipe is in [commands.md](commands.md#run-in-autobuild).
+The gate checks only what the build changed, within `checks.gate.budgetMs`, against `--changed <base>` when given, else Autobuild's `AB_VERIFY_BASE` (1.10+), else the merge base with the default branch, and skips at once when no UI file changed. For complete coverage, run the full check on a schedule (nightly CI or cron): `idiom nightly` checks every flow since its baseline and files new findings into the tracker's triage. A slow gate's last stderr line (`Timing: …; slowest: …`) says where the time went. Keep the managed command canonical; shell wrappers are custom wiring and are protected. The scheduled digest recipe is in [commands.md](commands.md#run-in-autobuild).
 
 The skill selects its gate or offline branch from the current logical verify
-step in `.ab/context.json` and the parsed repository TOML. On exit 4 it deposits
+step in `${AB_CONTEXT_DIR:-.ab}/context.json` and the parsed repository TOML. On exit 4 it deposits
 a question snapshot and report, then ends with one `ab escalate` carrying their
 exact artifact revisions. Each question includes its finding, crop/evidence paths,
 reference values/citations, options and exact `idiom decide` commands. Mixed
 ordinary failures retain a fail verdict and disclose the questions.
 
-Guidance resumes the same step. The verifier matches `.ab/guidance.json` to the
+Guidance resumes the same step. The verifier matches `${AB_CONTEXT_DIR:-.ab}/guidance.json` to the
 saved snapshot and applies only explicit choices and reasons through validated
 argument arrays with build/escalation provenance. Ambiguous answers ask for
 clarification. It immediately commits only decision memory and resulting finding
@@ -1479,7 +1633,7 @@ order, `always`, `afterReconcile` and comments. Custom commands are never rewrit
 Without `--yes`, noninteractive init/upgrade only reports available setup. Edited skills retain
 normal upgrade protection. Manual wiring must also install the skill, which `idiom upgrade --yes` does.
 
-Finding verification is separate and optional. The same installed skill is reused. Select `autobuild-verifier` in init's wiring plan if the project uses Idiom-originated tickets; init then offers actual detected flows by name. The selected flow supplies `[commands].idiom-verify`; the `verify.idiom` agent step uses `skill = "idiom-verify"` and project UI/source, manifest and design/product paths. If narrower paths cannot be established, the preview explains the conservative `"**"` fallback. This step may skip specs without embedded findings unless the build carries an Idiom design asset; the gate covers ordinary UI builds.
+Finding verification is separate and optional. The same installed skill is reused. Select `autobuild-verifier` in init's wiring plan if the project uses Idiom-originated tickets; init then offers actual detected flows by name. The selected flow supplies `[commands].idiom-verify` (`idiom verify <flow> --spec ${AB_CONTEXT_DIR:-.ab}/spec.md --out .ab/idiom`; the skill resolves that one token itself and runs no shell, and the older `--spec .ab/spec.md` form is still accepted); the `verify.idiom` agent step uses `skill = "idiom-verify"` and project UI/source, manifest and design/product paths. If narrower paths cannot be established, the preview explains the conservative `"**"` fallback. This step may skip specs without embedded findings unless the build carries an Idiom design asset; the gate covers ordinary UI builds.
 
 Existing installs of the legacy `ab-verify-idiom` skill are offered a migration with the gate: the directory, discovery link and pristine ownership move to `idiom-verify`, and live skill references change without renaming logical steps or discarding local edits. Both-name or ownership conflicts require manual recovery. Declining the preview changes none of those destinations.
 
@@ -1501,9 +1655,42 @@ command = "idiom-baseline"
 
 Autobuild has no post-merge hook. Finalize steps run after the PR opens and before it lands, so the step advances the target branch as fetched at that moment, which includes every build merged so far. The base cache therefore trails the branch tip by at most one merge, and the next build's finalize catches up. A failed advance is recorded on the build (exit 2 with the failure line) and never blocks the PR. `--fetch` fetches the target's remote-tracking branch first. The default target is the remote HEAD. When Autobuild's `baseBranch` is not the default branch, add `--target <remote>/<branch>`, for example `--target origin/release`. The base cache is keyed by Idiom build, so the advance helps gates run by the same installed Idiom.
 
-To make tickets labeled `design-review` wait for a person before merging, `idiom init --wire --design-review` adds a marked `[[landing]]` rule (`label = "design-review"`, `mode = "consent"`) before your other landing rules. It is off by default.
+To make tickets labeled `design-review` wait for a person before merging, `idiom init --wire --design-review` adds a marked consent rule (`label = "design-review"`, `mode = "consent"`) before your other merge rules. It is off by default. On Autobuild 1.1 or later it is written as `[[merge]]`, and on 1.8 or later it also carries `paths` set to the project's `agent.uiGlobs`:
+
+```toml
+[[merge]]
+label = "design-review"
+mode = "consent"
+paths = ["src/ui/**", "src/pages/**"]
+```
+
+With `paths`, a `design-review` ticket that touches none of those paths falls through to your next rule instead of waiting. Without UI globs (or with a glob Autobuild cannot read, such as `{a,b}` braces) the rule has no `paths` and covers every change. On older Autobuild it is `[[landing]]`. Idiom follows the spelling your hand-written rules already use and never renames them; when they still use the deprecated `[[landing]]` on 1.1 or later, run `ab upgrade` to rename them. `idiom upgrade` moves only the Idiom-written block (`--dry-run` shows the diff, `--yes` applies it), and `--skip-wiring autobuild-landing` leaves it alone.
 
 ## GitHub Action
+
+**Without `.idiom`: quick review.** [Use Idiom from GitHub, no terminal](https://idiom.build/docs/github-no-terminal) shows complete preview, local-server and production workflows; the [copy-paste deployment workflow](https://github.com/mattskilly/idiom/blob/main/docs/examples/idiom-github.yml) lives in this repository. At the event's head revision, an absent `.idiom` entry in `project` selects `idiom quick`. A present but invalid configuration is an error, never a quick fallback. Quick needs no manifest, baseline or full history, creates no `.idiom`, and does not modify the caller checkout.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `url` | empty | One accessible HTTP(S) page for quick review; skips app setup/start. No URL credentials. |
+| `start-command` | empty | Shell script started in `project` for quick review; requires `ready-url` instead of `url`. |
+| `ready-url` | empty | HTTP(S) readiness endpoint and reviewed page; wait is bounded to 60 seconds. An already serving endpoint is refused. |
+| `setup-command` | `npm ci` | Shell script at each revision's repository root; quick server mode runs it once at head, URL mode skips it. |
+| `project` | `.` | Project directory beneath the repository root, including for mode selection. |
+| `flow` | empty | Initialized projects: affected flows, or all on schedule; optional explicit flow. Unused by quick. |
+| `version` | `latest` | Published npm CLI version or tag; use a compatible release containing `quick`. |
+| `fail-on` | empty | Omitted/blank: advisory quick review, `major` regression guard. Explicit: `blocker`, `major`, `minor`, or `never`. |
+| `token` | `github.token` | Comment publication token; never forwarded to app setup, server or CLI. |
+
+Quick defaults to advisory for both findings and ordinary execution/upload/comment errors. Errors still appear in diagnostics and `outcome=error` for review execution failures. Explicit `blocker`, `major`, or `minor` fails on deterministic findings at or above that severity and on operational errors. Explicit `never` ignores finding severity but still fails on operational errors, in both modes. Runner cancellation or infrastructure failure outside the scripts remains a job failure. The Action does not suppress errors at job level.
+
+Quick accepts `pull_request`, `push`, `schedule` and successful `deployment_status` events. Deployment workflows must explicitly pass `github.event.deployment_status.environment_url` as `url`; the integration must supply it. Non-success deployments are visibly skipped. Deployment comments require exactly one open PR whose current head is `deployment.sha` and whose base repository matches the caller. No match or multiple matches yields summary/artifact only; lookup errors are reported. Pushes and schedules use the job summary. URLs must be reachable by the runner without interactive login. A previous job's background server cannot be reused; let this Action start it in the review job instead.
+
+Quick runs measured checks and the shipped safe interaction probe without model credentials or model critique. The bounded top findings describe the current page, not measured regressions. Coverage gaps and report-only findings remain in `quick/report.html` and `quick/report.md`; the comment shows at most five severity-ranked findings, coverage notices and local/init next steps. It uses the same managed comment as regression checks, so adoption updates that comment. Download and unzip the authenticated artifact, then open `index.html` or `quick/report.html`. Retention is 14 days subject to repository policy. Fork token limitations described below also apply.
+
+Outputs retain their names: `baseline-sha` is empty for quick and scheduled runs; `new-findings` counts quick current-page findings (regression mode counts new occurrences); `outcome` is `checked`, `skipped`, `deferred` or `error` for the review step; `artifact-url` is the authenticated download URL. Upload/comment failures are added to the saved result and gate diagnostics; the review step's already emitted `outcome` cannot be rewritten by later steps.
+
+**With `.idiom`: regression guard.** Existing configuration, setup, baseline and flow behavior follows below. Quick URL/server inputs do not replace initialized configuration. Use a published Action revision containing these inputs; `@main` examples move with the public snapshot.
 
 When `.github/workflows/` exists, `idiom init` writes `.github/workflows/idiom.yml` for you: this Action on pull requests (first flow), plus a full check of every flow on pushes to the default branch and an optional nightly job (`--nightly`) that runs `idiom nightly --tracker directory`, keeping `.idiom/filed-tickets.json` between runs with `actions/cache` so each night proposes only new findings. See [commands.md](commands.md#wire-agents-ci-hooks-and-autobuild); `idiom init --wire --dry-run` shows the exact file. To write a workflow by hand instead, copy this into `.github/workflows/idiom.yml`, changing the setup command for your app:
 

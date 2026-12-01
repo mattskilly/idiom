@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { chromium } from "playwright";
 import { resolveRunBaseline } from "../baseline/compare.js";
 import { tupleCoordinate, tupleCoordinateKey } from "../baseline/coordinate.js";
 import type { BaselineRecord } from "../baseline/schema.js";
+import { launchDefaultChromium } from "../capture/launch.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import { runDeterministicChecks } from "../checks/registry.js";
 import { measureTextCentering } from "../checks/text-centering.js";
@@ -161,15 +161,13 @@ export function renderSilence(silence: LearnedSilence): string {
 }
 
 /** Observed selectors the user's CSS matches in the captured DOM, in document order. */
-async function matchObserved(options: {
+export async function matchObserved(options: {
   domPath: string;
   selector: string;
   observed: string[];
   launch?: BrowserLaunch | undefined;
 }): Promise<{ matched: string[]; domMatches: number }> {
-  const browser = await (
-    options.launch ?? (() => chromium.launch({ headless: true }))
-  )();
+  const browser = await (options.launch ?? (() => launchDefaultChromium()))();
   try {
     const context = await browser.newContext({ javaScriptEnabled: false });
     // Captured markup is data: explaining a miss must not contact its URLs.

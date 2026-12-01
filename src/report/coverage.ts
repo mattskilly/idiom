@@ -9,6 +9,11 @@ import type { Coordinate } from "../capture/scope.js";
 import type { CaptureTupleSelection } from "../capture/types.js";
 import type { CheckTuple } from "../checks/types.js";
 import {
+  type AssumedContent,
+  assumedContentLines,
+  computeAssumedContent,
+} from "../coverage/assumed-content.js";
+import {
   type BriefCoverage,
   briefCoverageLines,
   computeBriefCoverage,
@@ -75,6 +80,8 @@ export type ReportCoverage = {
   disclosureCoverage?: DisclosureCoverage | undefined;
   /** Repeated-content containers seen; absent for older captures or when there are none. */
   emptyContainerCoverage?: EmptyContainerCoverage | undefined;
+  /** Elements marked data-assumed; absent when none (or older captures). */
+  assumedContent?: AssumedContent[] | undefined;
   /** Decided design briefs relevant to the flow; absent when there are none. */
   briefCoverage?: BriefCoverage | undefined;
 };
@@ -238,8 +245,10 @@ export function buildReviewCoverage(options: {
     ? [...new Set(record.selected.map((tuple) => tuple.state))]
     : options.flow.states.map((state) => state.id);
   const viewports = record
-    ? record.viewports.filter((v) =>
-        record.selected.some((tuple) => tuple.viewport === v.name),
+    ? record.viewports.filter(
+        (v) =>
+          v.stress === undefined &&
+          record.selected.some((tuple) => tuple.viewport === v.name),
       )
     : selectViewports(options.project, options.flow);
   const colorSchemes = record
@@ -382,6 +391,12 @@ export function buildReviewCoverage(options: {
     containers.status === "ran" && containers.total > 0
       ? containers
       : undefined;
+  const assumed = computeAssumedContent(
+    options.tuples.filter(tupleSucceeded),
+    stateLabels,
+  );
+  const assumedContent =
+    assumed !== undefined && assumed.length > 0 ? assumed : undefined;
   const briefs =
     options.briefs === undefined
       ? undefined
@@ -427,11 +442,13 @@ export function buildReviewCoverage(options: {
     ...(probeCoverage === undefined ? {} : { probeCoverage }),
     ...(disclosureCoverage === undefined ? {} : { disclosureCoverage }),
     ...(emptyContainerCoverage === undefined ? {} : { emptyContainerCoverage }),
+    ...(assumedContent === undefined ? {} : { assumedContent }),
     ...(briefCoverage === undefined ? {} : { briefCoverage }),
   };
 }
 
 export function buildVerificationCoverage(options: {
+  contractCoverage?: boolean | undefined;
   flow: Flow;
   project: Project;
   collapsedTupleKeys?: string[] | undefined;
@@ -475,11 +492,13 @@ export function buildVerificationCoverage(options: {
   const noTuples = tuples.length === 0;
   return {
     flow: options.flow.id,
-    purpose: noTuples
-      ? "No finding verification coverage"
-      : fullGrid
-        ? "Full declared grid selected for finding verification"
-        : "Finding-scoped verification coverage",
+    purpose: options.contractCoverage
+      ? "Full declared grid selected for interaction-contract verification"
+      : noTuples
+        ? "No finding verification coverage"
+        : fullGrid
+          ? "Full declared grid selected for finding verification"
+          : "Finding-scoped verification coverage",
     declaredStateCount: options.flow.states.length,
     states: selectedStates,
     ...chainedStateLabels(options.flow, selectedStates),
@@ -504,9 +523,11 @@ export function buildVerificationCoverage(options: {
         ]
       : [
           ...collapsedLimitations(options.collapsedTupleKeys),
-          fullGrid
-            ? "The full declared tuple grid was selected only as evidence for the embedded findings; this is not a fresh whole-flow review."
-            : "Only tuples selected by the embedded findings were rechecked; this is not a fresh whole-flow review.",
+          options.contractCoverage
+            ? "Interaction inventories cover selected tuples; finding calibration and attachments retain embedded-finding scope. This is not a fresh whole-flow review."
+            : fullGrid
+              ? "The full declared tuple grid was selected only as evidence for the embedded findings; this is not a fresh whole-flow review."
+              : "Only tuples selected by the embedded findings were rechecked; this is not a fresh whole-flow review.",
           ...(options.successfulTuples === tuples.length
             ? []
             : [
@@ -597,6 +618,7 @@ export function renderCoverageMarkdown(
     ...gateMarkdown(coverage),
     ...disclosureCoverageMarkdown(coverage),
     ...emptyContainerCoverageMarkdown(coverage),
+    ...assumedContentMarkdown(coverage),
     ...briefCoverageMarkdown(coverage),
     "Limitations:",
     "",
@@ -733,6 +755,25 @@ function emptyContainerCoverageHtml(coverage: ReportCoverage): string {
   return `<h3>Empty containers</h3><p>${escapeHtml(head)}</p>${rest.length === 0 ? "" : `<ul>${rest.map((line) => `<li>${escapeHtml(line.replace(/^- /, ""))}</li>`).join("")}</ul>`}`;
 }
 
+function assumedContentMarkdown(coverage: ReportCoverage): string[] {
+  if (coverage.assumedContent === undefined) return [];
+  const { head, items } = assumedContentLines(coverage.assumedContent);
+  return [
+    "### Assumed content",
+    "",
+    markdownText(head),
+    "",
+    ...items.map((line) => `- ${markdownText(line)}`),
+    "",
+  ];
+}
+
+function assumedContentHtml(coverage: ReportCoverage): string {
+  if (coverage.assumedContent === undefined) return "";
+  const { head, items } = assumedContentLines(coverage.assumedContent);
+  return `<h3>Assumed content</h3><p>${escapeHtml(head)}</p><ul>${items.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`;
+}
+
 function probeCoverageHtml(coverage: ReportCoverage): string {
   if (coverage.probeCoverage === undefined) return "";
   const lines = probeCoverageLines(
@@ -785,7 +826,7 @@ export function renderCoverageHtml(
     surfaces === undefined
       ? ""
       : `<h3>Project surfaces</h3><dl>${renderSurfaceGroupHtml("Judged in this review", surfaces.judged)}${renderSurfaceGroupHtml("Governed by another flow, not judged here", surfaces.governedNotJudged)}${renderSurfaceGroupHtml("Ungoverned (no flow captures this surface)", surfaces.ungoverned)}</dl>`;
-  return `<section class="panel coverage" aria-labelledby="coverage-heading"><h2 id="coverage-heading">Coverage and limits</h2><p>${escapeHtml(coverage.purpose)}</p>${(includeDiagnostics ? (coverage.runDiagnostics ?? []) : []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<dl><dt>Flow</dt><dd>${escapeHtml(coverage.flow)}</dd><dt>States</dt><dd>${coverage.states.length} of ${coverage.declaredStateCount} declared (${states})</dd><dt>Viewports</dt><dd>${viewports}</dd><dt>Colour schemes</dt><dd>${schemes}</dd><dt>Successful tuples</dt><dd>${coverage.successfulTuples} of ${coverage.selectedTuples} selected</dd>${coverage.stateCoverage === undefined ? "" : `<dt>State coverage</dt><dd>${escapeHtml(stateCoverageLine(coverage.stateCoverage))}</dd>`}${coverage.commits.map(({ label, value }) => `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`).join("")}</dl>${surfaceHtml}${interactionHtml(coverage.interaction)}${probeCoverageHtml(coverage)}${gateHtml(coverage)}${disclosureCoverageHtml(coverage)}${emptyContainerCoverageHtml(coverage)}${briefCoverageHtml(coverage)}<h3>Limitations</h3><ul>${coverage.limitations.map((limitation) => `<li>${escapeHtml(limitation)}</li>`).join("")}</ul></section>`;
+  return `<section class="panel coverage" aria-labelledby="coverage-heading"><h2 id="coverage-heading">Coverage and limits</h2><p>${escapeHtml(coverage.purpose)}</p>${(includeDiagnostics ? (coverage.runDiagnostics ?? []) : []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<dl><dt>Flow</dt><dd>${escapeHtml(coverage.flow)}</dd><dt>States</dt><dd>${coverage.states.length} of ${coverage.declaredStateCount} declared (${states})</dd><dt>Viewports</dt><dd>${viewports}</dd><dt>Colour schemes</dt><dd>${schemes}</dd><dt>Successful tuples</dt><dd>${coverage.successfulTuples} of ${coverage.selectedTuples} selected</dd>${coverage.stateCoverage === undefined ? "" : `<dt>State coverage</dt><dd>${escapeHtml(stateCoverageLine(coverage.stateCoverage))}</dd>`}${coverage.commits.map(({ label, value }) => `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`).join("")}</dl>${surfaceHtml}${interactionHtml(coverage.interaction)}${probeCoverageHtml(coverage)}${gateHtml(coverage)}${disclosureCoverageHtml(coverage)}${emptyContainerCoverageHtml(coverage)}${assumedContentHtml(coverage)}${briefCoverageHtml(coverage)}<h3>Limitations</h3><ul>${coverage.limitations.map((limitation) => `<li>${escapeHtml(limitation)}</li>`).join("")}</ul></section>`;
 }
 
 function interactionHtml(interaction: QuickInteraction | undefined): string {

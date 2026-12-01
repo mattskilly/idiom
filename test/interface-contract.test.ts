@@ -5,6 +5,7 @@ import {
   jsonOutputs,
   mcpOutputs,
   mcpToolStatus,
+  ROOT_JSON_COMMAND,
 } from "../src/interface/surfaces.js";
 import { INTERFACE_VERSION } from "../src/interface/version.js";
 import {
@@ -75,9 +76,18 @@ describe("stable interface contract", () => {
         command.options.some((option) => option.long === "--json"),
       )
       .map(({ path }) => path);
-    expect(new Set(jsonOutputs.map((output) => output.command))).toEqual(
+    // The bare program's payload has no subcommand to own a --json option.
+    const commands = jsonOutputs.filter(
+      (output) => output.command !== ROOT_JSON_COMMAND,
+    );
+    expect(new Set(commands.map((output) => output.command))).toEqual(
       new Set(withJson),
     );
+    expect(
+      jsonOutputs
+        .filter((output) => output.command === ROOT_JSON_COMMAND)
+        .map((output) => output.id),
+    ).toEqual(["next"]);
   });
 
   it("classifies every MCP tool, and only real ones", async () => {
@@ -110,6 +120,20 @@ describe("stable interface contract", () => {
     delete properties.findings;
     expect(compareInterface(current, mutated)).toEqual([
       '--json "check": property findings removed',
+    ]);
+  });
+
+  it("reports removing the design verdict's status from the check contract", async () => {
+    const current = await buildInterfaceSnapshot();
+    const mutated = structuredClone(current) as InterfaceSnapshot;
+    const check = mutated.json.find((output) => output.id === "check");
+    const properties = check?.schema?.properties as Record<string, unknown>;
+    const verdict = properties.designVerdict as {
+      properties: Record<string, unknown>;
+    };
+    delete verdict.properties.status;
+    expect(compareInterface(current, mutated)).toEqual([
+      expect.stringContaining("status"),
     ]);
   });
 
@@ -283,6 +307,7 @@ describe("stable interface contract", () => {
       "idiom_doctor",
       "idiom_issue",
       "idiom_quick",
+      "idiom_verdict",
       "idiom_verify",
     ]);
     for (const tool of stable)

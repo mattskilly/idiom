@@ -10,6 +10,7 @@ export type InitConfirmationRequest =
       diff: string;
     }
   | { kind: "offer-flow-generation"; prompt: string; path: string }
+  | { kind: "apply-surface-kinds"; prompt: string; path: string }
   | {
       kind: "replace-scaffold-file";
       prompt: string;
@@ -24,6 +25,17 @@ export type InitConfirmationRequest =
       kind: "offer-baseline-advance";
       prompt: string;
       path: string;
+    }
+  | {
+      kind: "offer-merge-rule";
+      prompt: string;
+      path: string;
+    }
+  | {
+      kind: "offer-claude-hook";
+      prompt: string;
+      path: string;
+      diff: string;
     }
   | {
       kind: "offer-autobuild-wiring";

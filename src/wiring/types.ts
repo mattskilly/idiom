@@ -5,6 +5,7 @@ import type { ApplyDependencies, Entry, Write } from "../skills/paths.js";
 export const WIRING_SURFACES = [
   "agents",
   "claude",
+  "claude-hook",
   "cursor",
   "github",
   "husky",
@@ -45,12 +46,21 @@ export type WiringDetection = {
     command: string;
   };
   setupReason?: string;
+  /** The installed Autobuild, when `autobuild.toml` exists and it is found. */
+  autobuild?: {
+    version: string;
+    source: "node_modules" | "package.json" | "ab";
+  };
 };
 export type DetectionDependencies = {
   git?: GitRead;
   environment?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   executable?: (path: string) => Promise<boolean>;
+  /** Test seam: replaces Autobuild version detection. */
+  autobuildVersion?: (
+    root: string,
+  ) => Promise<WiringDetection["autobuild"] | undefined>;
 };
 export type Disposition =
   | "create"

@@ -1,4 +1,4 @@
-import { chromium } from "playwright";
+import { launchDefaultChromium } from "../../capture/launch.js";
 import type { BrowserLaunch } from "../../learn/target.js";
 import type { NormalizationInput, NormalizedValue } from "./types.js";
 
@@ -141,9 +141,7 @@ export async function normalizeInBrowser(
   inputs: NormalizationInput[],
   launch?: BrowserLaunch,
 ): Promise<NormalizedValue[]> {
-  const browser = await (
-    launch ?? (() => chromium.launch({ headless: true }))
-  )();
+  const browser = await (launch ?? (() => launchDefaultChromium()))();
   try {
     const page = await browser.newPage();
     await page.route("**/*", (route) => route.abort());

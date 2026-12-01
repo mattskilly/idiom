@@ -1,20 +1,56 @@
 ---
 title: Getting started
-description: Install the Idiom CLI, review a running page with no setup, hand the tools to your coding agent, then declare a flow for the full loop.
+description: Install Idiom in one line on your surface, review a running page with no setup, hand the tools to your coding agent, then declare a flow for the full loop.
 ---
 
 # Getting started
 
 You need Node 22.12 or later and an app running locally. The first review takes a few minutes and needs no configuration and no model key.
 
+Starting before there is UI? [Start a project](/docs/start-a-project) records your design intent first. Want it bolder, quieter, denser or airier? [Steer](/docs/steer) moves it along your own scales.
+
 ## 1. Install
+
+One line per surface. Pick the one you work in.
+
+In Claude Code:
+
+```text
+/plugin marketplace add mattskilly/idiom
+/plugin install idiom@idiom
+```
+
+In Codex, in your shell:
+
+```sh
+codex plugin marketplace add mattskilly/idiom
+codex plugin add idiom@idiom
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.25.0/mattskilly-idiom-0.25.0.tgz idiom mcp
+```
+
+Any other agent (adds the Idiom skill):
+
+```sh
+npx skills add mattskilly/idiom --skill idiom
+```
+
+In a terminal, review a running page straight away:
+
+```sh
+npx @mattskilly/idiom quick http://localhost:3000
+```
+
+The browser Idiom captures with installs itself on the first review, once per machine (about 150 MB). Nothing else to set up.
+
+To keep the CLI on your PATH (`bun add -g @mattskilly/idiom` works too):
 
 ```sh
 npm install -g @mattskilly/idiom
-npx playwright@1.62.1 install chromium
 ```
 
-The first line installs the CLI from npm (`bun add -g @mattskilly/idiom` works too). The second line installs the browser Idiom captures with, once per machine.
+**CI and offline.** With `IDIOM_NO_BROWSER_INSTALL=1`, or with `CI` set and no terminal, Idiom does not download a browser and fails fast with the install command instead. Pre-install it deliberately with `npx playwright@1.62.1 install chromium` (add `--with-deps` on Linux CI).
+
+Not sure where to start? Run `idiom` with no arguments in your project. It looks at what is there (an Idiom project, a dev server answering, UI changes, open findings) and suggests the next two or three commands, each with a reason. It never runs them for you; in an agent or a script it prints the same advice as JSON.
 
 ## 2. Review a page
 
@@ -26,9 +62,9 @@ Idiom opens the page at desktop and mobile widths, in light and dark, clicks thr
 
 ## 3. Hand it to your agent
 
-The Claude Code plugin bundles MCP tools, the Idiom skill and reminders after UI edits; in Codex the plugin adds the skill and `codex mcp add` adds the tools. A global CLI install is optional for plugin use. It needs Node 22.12 or later, npm/npx and the matching Chromium from step 1. The first MCP launch downloads the exact GitHub release named by the plugin.
+The Claude Code plugin bundles MCP tools, the Idiom skill and reminders after UI edits; in Codex the plugin adds the skill and `codex mcp add` adds the tools. A global CLI install is optional for plugin use. It needs Node 22.12 or later and npm/npx. The first MCP launch downloads the exact GitHub release named by the plugin, and the first capture installs the browser.
 
-In Claude Code:
+The install lines are the ones from step 1. In Claude Code:
 
 ```text
 /plugin marketplace add mattskilly/idiom
@@ -40,7 +76,7 @@ For Codex, in your shell:
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.25.1/mattskilly-idiom-0.25.1.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.0/mattskilly-idiom-0.26.0.tgz idiom mcp
 ```
 
 Codex starts a plugin's MCP server inside the plugin's own directory rather than your project, so the Codex plugin supplies the Idiom skill and `codex mcp add` registers the MCP server, which Codex starts in each thread's project directory.
@@ -96,7 +132,7 @@ idiom check home                  # the first run records a baseline; commit .id
 idiom check home --fail-on major  # later runs fail only on new problems
 ```
 
-The first check on a clean commit records a baseline. After that, `check` reports only findings the baseline didn't have, and `idiom baseline accept home` accepts intentional changes. The [GitHub Action](/docs/configuration#github-action) runs this on every pull request and posts one comment; `idiom init` writes that workflow for you when `.github/workflows/` exists, with a full check of every flow on pushes to the default branch.
+The first check on a clean commit records a baseline. After that, `check` reports only findings the baseline didn't have, and `idiom baseline accept home` accepts intentional changes. For a project without `.idiom`, [use Idiom from GitHub, no terminal](/docs/github-no-terminal). The [GitHub Action](/docs/configuration#github-action) runs this on every pull request and posts one comment; `idiom init` writes that workflow for you when `.github/workflows/` exists, with a full check of every flow on pushes to the default branch.
 
 When `autobuild.toml` exists, interactive `idiom init` (in its wiring plan) and `idiom upgrade` offer the default `idiom-check` gate with an exact diff and confirmation. Without a terminal (a build agent or setup script), run `idiom upgrade --yes` on a clean main: it applies the same diffs and prints them, and records the gate's first baseline (or prints the `idiom baseline record <flow>` command when HEAD is not clean). Commit the wiring and `.idiom/baselines` on main before branching builds. The gate runs `idiom check --gate --fail-on major --deferred warn`, with no path filter or verifier-skill requirement. Busy hosts warn about incomplete coverage; actual findings and run failures still fail. Finding verification is a separate opt-in for Idiom-originated tickets, using a detected project flow and project-derived paths. Once the gate is wired, both also offer the **fix step**, a one-line `skill = "idiom-fix"` swap on the same step (never applied by `--yes`): it fixes up to three new major findings per round inside the build, re-verifies, and fails with a short summary only for what it could not fix. See [fix findings inside the build](/docs/commands#fix-findings-inside-the-build).
 

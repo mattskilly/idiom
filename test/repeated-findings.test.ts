@@ -249,6 +249,7 @@ test("a decision on one member still suppresses only that member, under its exis
     finding: member?.id,
     reject: true,
     scope: "rule",
+    reason: "Rejected for this test fixture",
   });
 
   const after = await checkCommand({

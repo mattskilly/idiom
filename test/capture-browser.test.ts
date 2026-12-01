@@ -315,6 +315,17 @@ async function freePort(): Promise<number> {
 }
 
 /** Capture pages own a CDP session that hides scrollbars before navigation. */
+/**
+ * The one-off context capture opens, once per browser, to read the default
+ * user agent it masks; tuple contexts get the rest of `newContext`'s calls.
+ */
+const userAgentProbe = {
+  newPage: async () => ({
+    evaluate: async () => "Mozilla/5.0 HeadlessChrome/1.0 Safari/537.36",
+  }),
+  close: async () => undefined,
+} as unknown as BrowserContext;
+
 function withScrollbarSession<T extends object>(page: T) {
   const send = vi.fn(async (_method: string, _params?: object) => ({}));
   const session = { send, detach: vi.fn(async () => undefined) };
@@ -369,11 +380,17 @@ test.each([undefined, 1234])(
     });
     const context = {
       newPage: vi.fn(async () => page as unknown as Page),
+      // The automation-sniffing guard installs before navigation.
+      addInitScript: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
     };
     const browser = {
       version: () => "Chromium 1",
-      newContext: vi.fn(async () => context as unknown as BrowserContext),
+      newContext: vi.fn(async (options?: object) =>
+        options === undefined
+          ? userAgentProbe
+          : (context as unknown as BrowserContext),
+      ),
       close: vi.fn(async () => undefined),
     };
     const axe = { testEngine: { name: "axe" }, violations: [] };
@@ -391,6 +408,8 @@ test.each([undefined, 1234])(
     });
 
     expect(browser.newContext).toHaveBeenCalledWith({
+      // A person's user agent: the headless token is masked by default.
+      userAgent: "Mozilla/5.0 Chrome/1.0 Safari/537.36",
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 2,
       locale: "en-US",
@@ -730,11 +749,15 @@ test("turns screenshot exceptions into typed failures and still closes context",
   });
   const context = {
     newPage: async () => page as unknown as Page,
+    addInitScript: async () => undefined,
     close: vi.fn(async () => undefined),
   };
   const browser = {
     version: () => "Chromium 1",
-    newContext: async () => context as unknown as BrowserContext,
+    newContext: async (options?: object) =>
+      options === undefined
+        ? userAgentProbe
+        : (context as unknown as BrowserContext),
     close: async () => undefined,
   };
   const session = await createBrowserLauncher({

@@ -7,7 +7,7 @@ import { cssKind } from "./learn/css.js";
 import { inlineDeclarations } from "./learn/inline.js";
 import type { DesignToken } from "./learn/schema.js";
 import { tokenIdentity } from "./learn/schema.js";
-import type { SystemToken, SystemTokens } from "./types.js";
+import type { SystemToken, SystemTokens } from "./token-types.js";
 
 type DefinitionMap = Map<string, Set<string>>;
 type VarUse = { name: string; fallback: string | undefined };

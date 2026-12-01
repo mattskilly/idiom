@@ -62,6 +62,10 @@ import {
 } from "../commands/coverage.js";
 import { decideCommand } from "../commands/decide.js";
 import { addDesignCommand } from "../commands/design.js";
+import {
+  changedDesignVerdict,
+  checkDesignVerdict,
+} from "../commands/design-verdict.js";
 import { renderDoctorReport, runDoctor } from "../commands/doctor.js";
 import {
   INIT_NEXT_LINE,
@@ -89,8 +93,12 @@ import {
 } from "../fix/check.js";
 import { repairPrompt } from "../fix/prompt.js";
 import type { GenerateFlow } from "../flows/generate.js";
+import type { DesignVerdict } from "../interface/contracts.js";
 import { findRepeatedLearning } from "../learn/repeat.js";
 import { renderSilence } from "../learn/silence.js";
+import { nextSteps } from "../next/index.js";
+import { renderNext } from "../next/render.js";
+import type { NextDependencies } from "../next/signals.js";
 import {
   describeQuickCaptureFailures,
   QuickCaptureFailed,
@@ -112,6 +120,9 @@ import {
 import { type Finding, findingSchema } from "../schemas/finding.js";
 import { collectSetupFacts } from "../setup/facts.js";
 import { setupPrompt } from "../setup/prompt.js";
+import { runSteer } from "../steer/run.js";
+import { steerBlock } from "../steer/spec.js";
+import { steerVerbs } from "../steer/types.js";
 import {
   emitClusterTickets,
   renderClusterTicketsResult,
@@ -154,6 +165,8 @@ export type McpDependencies = {
   update?: UpdateNoticeSession | undefined;
   /** Test seam: the clock, browser and git topology for idiom_learn. */
   learn?: LearnDependencies | undefined;
+  /** Test seam: the server probe, clock and git reader for idiom_next. */
+  next?: NextDependencies | undefined;
 };
 const identifier = z
   .string()
@@ -572,6 +585,7 @@ export function registerIdiomTools(
             : { screenshot: resolve(root, item.screenshot) }),
         })),
         fixed: summary.fixed,
+        interactionContract: summary.interactionContract,
         coverage: summary.coverage,
         ...(summary.checkCoverage === undefined
           ? {}
@@ -700,6 +714,100 @@ export function registerIdiomTools(
     },
   );
   register(
+    "idiom_verdict",
+    "Prove UI another skill or agent just produced: capture it, run every deterministic check and return the versioned design verdict — pass, fail, unjudged or not-covered — with stable rule ids, elements, measurements, fixed-when conditions and absolute evidence paths. Pass url alone for any public page with zero configuration (a DESIGN.md in the bound directory supplies tokens), or changed and/or flow in a configured project. failOn (default major) sets what blocks.",
+    z.strictObject({
+      url: httpUrl
+        .optional()
+        .describe("Absolute HTTP(S) URL to judge with zero configuration"),
+      flow: identifier
+        .optional()
+        .describe("Configured flow manifest ID; optional with changed"),
+      changed: z
+        .union([z.literal(true), z.string().trim().min(1)])
+        .optional()
+        .describe(
+          "Judge the states affected by Git changes; true uses the default merge base, a string names a base",
+        ),
+      failOn: z
+        .enum(["blocker", "major", "minor", "never"])
+        .optional()
+        .describe(
+          "Lowest severity that blocks, default major (configured projects only)",
+        ),
+    }),
+    false,
+    async (args, execution) => {
+      const forms =
+        "pass { url } for a public page, or { changed } and/or { flow } in a configured project";
+      if (
+        args.url !== undefined &&
+        (args.flow !== undefined || args.changed !== undefined)
+      )
+        throw new IdiomError(
+          `url cannot be combined with flow or changed; ${forms}`,
+        );
+      if (
+        args.url === undefined &&
+        args.flow === undefined &&
+        args.changed === undefined
+      )
+        throw new IdiomError(`Nothing to judge; ${forms}`);
+      if (args.url !== undefined && args.failOn !== undefined)
+        throw new IdiomError(
+          "failOn applies to configured projects; a url verdict always blocks at major",
+        );
+      const options = {
+        failOn: args.failOn ?? ("major" as const),
+        base: process.cwd(),
+      };
+      let verdict: DesignVerdict;
+      if (args.url !== undefined) {
+        const output = await runQuick({
+          urls: [args.url],
+          project: root,
+          literal: true,
+          materializeAllDeterministic: true,
+          dependencies: {
+            ...dependencies.quick,
+            ...execution.capture(dependencies.quick),
+          },
+        });
+        if (output.counts.passed === 0)
+          throw new QuickCaptureFailed(
+            output.captureFailures,
+            output.counts.total,
+            output.reportPath,
+          );
+        verdict = output.designVerdict;
+      } else if (args.changed !== undefined) {
+        const changed = await checkChanged({
+          ...configured,
+          flow: args.flow,
+          changed: args.changed,
+          materializeAllDeterministic: true,
+          dependencies: review(execution),
+        });
+        verdict = changedDesignVerdict(changed, options);
+      } else {
+        const { summary } = await checkWithReview({
+          ...configured,
+          flow: args.flow as string,
+          materializeAllDeterministic: true,
+          recordAgentCheck: true,
+          dependencies: review(execution),
+        });
+        verdict = checkDesignVerdict(summary, options);
+      }
+      return withUpdateNotice(
+        result(
+          `Design verdict: ${verdict.status.toUpperCase()} — ${verdict.blocking} blocking of ${verdict.findings.length} finding(s)${verdict.reason === undefined ? "" : `; ${verdict.reason}`}`,
+          verdict satisfies McpOutputData<"idiom_verdict">,
+        ),
+      );
+    },
+  );
+  register(
     "idiom_issue",
     "Read full original evidence for a returned finding, group or issue ID. Includes members and sibling groups, selectors, measurements, repair instructions and the representative PNG crop as image content; performs no capture.",
     z.strictObject({
@@ -764,45 +872,149 @@ export function registerIdiomTools(
     },
   );
   register(
-    "idiom_verify",
-    "Prove original findings fixed using two calibrated full-flow captures pinned to their source run. Reports each fixed/reproduced/unverifiable verdict and all introduced deterministic findings, including minor regressions outside the target state. Requires complete successful original coverage; quick evidence is unsupported.",
+    "idiom_steer",
+    "Plan a bolder, quieter, denser, airier or more polished flow inside the project's own system: capture the full flow, then step heading size, weight and neutral text colour or authored spacing one step along the declared scales (in-use values only where nothing is declared). Never adds a value the system lacks; at the end of a scale it says there is no further step and returns no plan. Apply the plan yourself, then call idiom_verify with the returned arguments.",
     z.strictObject({
-      flow: identifier.describe(
-        "Same configured flow as the original evidence",
-      ),
-      findings: z
-        .array(reference)
-        .min(1)
-        .refine(
-          (refs) =>
-            new Set(refs.map((ref) => `${ref.runId}:${ref.id}`)).size ===
-            refs.length,
-          "Duplicate verification references",
-        )
+      verb: z
+        .enum(steerVerbs)
+        .describe("bolder, quieter, denser, airier or polish"),
+      flow: identifier
+        .optional()
         .describe(
-          "Unmodified verification references from check, issue or fix-plan, all from one source run",
+          "Configured flow ID (default: the only flow, or the one with the route)",
+        ),
+      target: z
+        .string()
+        .trim()
+        .min(1)
+        .optional()
+        .describe(
+          "A route (/pricing) or one simple selector (.card, #hero, nav); default: the whole flow",
         ),
     }),
     false,
-    async ({ flow, findings }, execution) => {
-      const source = await evidence.source(flow, findings);
+    async ({ verb, flow, target }, execution) => {
+      const steered = await runSteer({
+        ...configured,
+        verb,
+        flow,
+        target,
+        dependencies: { review: review(execution) },
+      });
+      execution.signal.throwIfAborted();
+      return result(
+        steered.markdown === undefined
+          ? steered.message
+          : `Steer ${verb}: ${steered.changes.length} change(s) inside the system. Apply the plan, then call idiom_verify with the returned arguments.`,
+        {
+          verb,
+          flow: steered.flow,
+          ...(steered.target === undefined ? {} : { target: steered.target }),
+          sourceRun: steered.run,
+          runDirectory: steered.runDirectory,
+          plan: steered.markdown ?? "",
+          changes: steered.changes,
+          exhausted: steered.exhausted,
+          planPath: steered.planPath ?? null,
+          next:
+            steered.markdown === undefined
+              ? null
+              : {
+                  tool: "idiom_verify",
+                  arguments: {
+                    flow: steered.flow,
+                    steer: {
+                      verb,
+                      runId: steered.run,
+                      ...(steered.target === undefined
+                        ? {}
+                        : { target: steered.target }),
+                    },
+                  },
+                },
+        } satisfies McpOutputData<"idiom_steer">,
+      );
+    },
+  );
+  register(
+    "idiom_verify",
+    "Prove original findings fixed, or a steer plan applied, using two calibrated full-flow captures pinned to their source run. Reports each fixed/reproduced/unverifiable verdict, a steer's direction and off-system values, and all introduced deterministic findings, including minor regressions outside the target state. Requires complete successful original coverage; quick evidence is unsupported.",
+    z
+      .strictObject({
+        flow: identifier.describe(
+          "Same configured flow as the original evidence",
+        ),
+        findings: z
+          .array(reference)
+          .min(1)
+          .refine(
+            (refs) =>
+              new Set(refs.map((ref) => `${ref.runId}:${ref.id}`)).size ===
+              refs.length,
+            "Duplicate verification references",
+          )
+          .optional()
+          .describe(
+            "Unmodified verification references from check, issue or fix-plan, all from one source run",
+          ),
+        steer: z
+          .strictObject({
+            verb: z.enum(steerVerbs),
+            runId: identifier.describe("The sourceRun idiom_steer returned"),
+            target: z.string().trim().min(1).optional(),
+          })
+          .optional()
+          .describe("The steer arguments idiom_steer returned in next"),
+      })
+      .refine(
+        (args) => args.findings !== undefined || args.steer !== undefined,
+        "Provide findings, steer, or both",
+      ),
+    false,
+    async ({ flow, findings, steer }, execution) => {
+      const source =
+        findings === undefined
+          ? undefined
+          : await evidence.source(flow, findings);
+      if (
+        steer !== undefined &&
+        source !== undefined &&
+        source.runId !== steer.runId
+      )
+        throw new IdiomError(
+          "Steer and finding references must name the same source run.",
+        );
+      // `source` already checked the run; a steer-only call checks it once here.
+      const run =
+        source ??
+        (await evidence.sourceRun(flow, (steer as { runId: string }).runId));
       const temporary = await mkdtemp(join(tmpdir(), "idiom-mcp-verify-"));
       try {
         const spec = join(temporary, "findings.md");
         await writeFile(
           spec,
-          source.findings
-            .map(
+          [
+            ...(source?.findings ?? []).map(
               (finding) =>
                 `\`\`\`idiom:finding\n${JSON.stringify(finding)}\n\`\`\``,
-            )
-            .join("\n\n"),
+            ),
+            ...(steer === undefined
+              ? []
+              : [
+                  steerBlock({
+                    verb: steer.verb,
+                    flow,
+                    target: steer.target,
+                    run: steer.runId,
+                  }),
+                ]),
+          ].join("\n\n"),
         );
         const output = await verifyCommand({
           ...configured,
           flow,
           spec,
-          against: source.runDirectory,
+          against: run.runDirectory,
           fullFlow: true,
           dependencies: { capture: capture(execution) },
         });
@@ -811,9 +1023,13 @@ export function registerIdiomTools(
             ? null
             : output.newFindings.length === 0;
         const success = output.passed && regressionFree === true;
+        const steerLine =
+          output.steer === undefined
+            ? ""
+            : ` Steer ${output.steer.verb}: direction ${output.steer.direction.met ? "met" : "not met"}; ${output.steer.offSystem.length} off-system value(s).`;
         return result(
-          `Verification ${success ? "passed" : "failed"}: ${output.verdicts?.filter((verdict) => verdict.status === "fixed").length ?? 0}/${findings.length} fixed; ${output.newFindings?.length ?? "unknown"} introduced findings. ${(output.verdicts ?? []).map((v) => `${v.finding.id}: acceptance ${v.acceptance.status} — ${v.acceptance.reason}`).join("; ")} Report: ${output.reportPath}`,
-          { ...output, sourceRun: source.runId, regressionFree, success },
+          `Verification ${success ? "passed" : "failed"}: ${output.verdicts?.filter((verdict) => verdict.status === "fixed").length ?? 0}/${findings?.length ?? 0} fixed; ${output.newFindings?.length ?? "unknown"} introduced findings.${steerLine} ${(output.verdicts ?? []).map((v) => `${v.finding.id}: acceptance ${v.acceptance.status} — ${v.acceptance.reason}`).join("; ")} Report: ${output.reportPath}`,
+          { ...output, sourceRun: run.runId, regressionFree, success },
         );
       } finally {
         await rm(temporary, { recursive: true, force: true });
@@ -822,7 +1038,7 @@ export function registerIdiomTools(
   );
   register(
     "idiom_context",
-    "Read the bounded project design brief before building UI: tokens, scales, rules/design law, craft checks, prohibitions and accepted work. Read-only; no browser or model.",
+    "Read the bounded project design brief before building UI: tokens, scales, rules/design law, craft checks, prohibitions and accepted work, ending with the Idiom design floor. Follow it in order: project law, then decisions, then the floor where the project is silent. Read-only; no browser or model.",
     z.strictObject({}),
     true,
     async () => {
@@ -875,7 +1091,7 @@ export function registerIdiomTools(
   );
   register(
     "idiom_decide",
-    "Record an explicit human accept/reject judgment with a reason for one canonical finding or exactly one durable group's members. Writes the project decision log with instance scope and agent execution attribution (mcp), including relayed human answers; never accepts siblings implicitly, changes Git or repairs source. Quick-only evidence cannot receive project decisions. acknowledge marks one finding as a real problem tracked elsewhere under reference (a ticket id or URL; reason is recorded as its note, until an optional last YYYY-MM-DD day): it stays in reports but stops counting toward fail-on and as new until it lapses (unacknowledge, until passes, its local tracker ticket reaches done, or its evidence changes materially). For a design system question (a ruling-N id from idiom_check), add-step records the value as a token step for its context in the design file (token optional, defaults to the suggestion) and drift keeps reporting it as one grouped issue; skip by not answering.",
+    "Record an explicit human accept/reject judgment with a reason for one canonical finding or exactly one durable group's members. accept requires the human's reason, at least 12 characters, in their words. Writes the project decision log with instance scope and agent execution attribution (mcp), including relayed human answers; never accepts siblings implicitly, changes Git or repairs source. Quick-only evidence cannot receive project decisions. acknowledge marks one finding as a real problem tracked elsewhere under reference (a ticket id or URL; reason is recorded as its note, until an optional last YYYY-MM-DD day): it stays in reports but stops counting toward fail-on and as new until it lapses (unacknowledge, until passes, its local tracker ticket reaches done, or its evidence changes materially). For a design system question (a ruling-N id from idiom_check), add-step records the value as a token step for its context in the design file (token optional, defaults to the suggestion) and drift keeps reporting it as one grouped issue; skip by not answering.",
     z.strictObject({
       id: identifier.describe(
         "Canonical finding or group ID, or a design system question's ruling-N",
@@ -992,6 +1208,7 @@ export function registerIdiomTools(
         ...(decision === "reject" ? { scope: "instance" as const } : {}),
         reason,
         preserveReason: true,
+        reasonField: "reason",
       });
       return result(
         `Recorded ${output.accepted} accepted, ${output.rejected} rejected. Decision log: ${output.path}`,
@@ -1107,6 +1324,20 @@ export function registerIdiomTools(
         prompt,
         facts: { ...facts, projectDirectory: root },
       });
+    },
+  );
+  register(
+    "idiom_next",
+    "Call this when unsure what to do next. Reads the project's state (project, flows, local dev server, git changes, newest report and its open findings, baselines, unattended conditions) and recommends two or three Idiom commands, each with a one-line reason. Runs none of them and writes nothing; works before init too.",
+    z.strictObject({}),
+    true,
+    async () => {
+      const report = await nextSteps({
+        project: root,
+        cwd: root,
+        dependencies: dependencies.next,
+      });
+      return result(renderNext(report).join("\n"), report);
     },
   );
   register(

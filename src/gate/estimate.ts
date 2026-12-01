@@ -204,8 +204,18 @@ export function estimateGate(options: {
   concurrency: number;
   probeBudgetMs?: number | undefined;
   probeTargetMs: number;
+  /**
+   * `checks.stress.gate`: each state's default-scheme tuples are captured
+   * again once per profile, so their lane cost is multiplied by
+   * `1 + profiles` (approximate: viewport profiles add fewer tuples).
+   */
+  stress?: { profiles: number; scheme: string } | undefined;
 }): GateEstimate {
   const { model } = options;
+  const stressFactor = (scheme: string) =>
+    options.stress !== undefined && options.stress.scheme === scheme
+      ? 1 + options.stress.profiles
+      : 1;
   const lanes = new Map<string, number>();
   for (const state of options.states)
     for (const viewport of state.viewports)
@@ -214,7 +224,8 @@ export function estimateGate(options: {
         lanes.set(
           lane,
           (lanes.get(lane) ?? 0) +
-            model.tupleCaptureMs(state.state, viewport, scheme),
+            model.tupleCaptureMs(state.state, viewport, scheme) *
+              stressFactor(scheme),
         );
       }
   const laneTotals = [...lanes.values()];

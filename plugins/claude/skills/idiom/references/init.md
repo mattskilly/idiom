@@ -13,7 +13,7 @@ interview and the captured references. Phase 1 decides which.
 
 ## Phase 0 — scaffold safely
 
-When the `idiom_init` MCP tool is present, call it (`flows:true` for route generation) instead of the CLI; it is always non-interactive. Otherwise run `idiom init --yes` from the repository root. Always pass `--yes`: without it
+If neither the `idiom_*` MCP tools nor an `idiom` CLI is available, offer the one line for the human's surface (Claude Code: `/plugin marketplace add mattskilly/idiom`, then `/plugin install idiom@idiom`; Codex: its plugin lines from idiom.build/docs/getting-started; any agent: `npx skills add mattskilly/idiom --skill idiom`; terminal: `npx @mattskilly/idiom quick http://localhost:3000`). The browser installs itself on the first capture; never run a separate browser install unless a capture printed one as its `Fix:` line. When the `idiom_init` MCP tool is present, call it (`flows:true` for route generation) instead of the CLI; it is always non-interactive. Otherwise run `idiom init --yes` from the repository root. Always pass `--yes`: without it
 the CLI opens an interactive stdin prompt a non-interactive shell cannot answer,
 and `--yes` still never overwrites a differing file. Never run `idiom init`
 without `--yes` (`idiom init --validate` only reads). For requested route generation, run the configured local app and use

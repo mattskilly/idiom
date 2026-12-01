@@ -18,6 +18,11 @@ import type { Decision } from "../schemas/decision.js";
 import { type Finding, findingSchema } from "../schemas/finding.js";
 import type { RuleOverride, Rules } from "../schemas/rules.js";
 import { severityRank as sharedSeverityRank } from "../schemas/severity.js";
+import type { SurfaceKind } from "../schemas/surface-kind.js";
+import {
+  type ResolvedSurfaceKind,
+  surfaceKindSeverity,
+} from "../surface-kind.js";
 import { deriveVerificationLocus } from "../verify/locus.js";
 import { assertEvidencePaths } from "./artifacts.js";
 import type { ReviewCatalog } from "./catalog.js";
@@ -32,6 +37,14 @@ export type FindingDraft = {
   severityOverride?:
     | {
         override: RuleOverride;
+        original: Finding["severity"];
+        effective: Finding["severity"];
+      }
+    | undefined;
+  /** Set when the state's declared surface kind moved this severity. */
+  kindSeverity?:
+    | {
+        kind: SurfaceKind;
         original: Finding["severity"];
         effective: Finding["severity"];
       }
@@ -142,6 +155,14 @@ function deterministicFinding(options: {
       ...(tuple.combination === undefined
         ? {}
         : { combination: tuple.combination }),
+      ...(tuple.stress === undefined
+        ? {}
+        : {
+            stress: {
+              profile: tuple.stress.profile,
+              injection: tuple.stress.injection,
+            },
+          }),
       layer: "deterministic",
       category: candidate.category,
       severity: candidate.severity,
@@ -389,6 +410,34 @@ export function nameFindingDrafts(
     ...draft,
     finding: session.name(draft.finding, draft.fingerprintAliases),
   }));
+}
+
+/**
+ * Moves deterministic severities by the state's declared surface kind (the
+ * table in src/surface-kind.ts). Runs before `.idiom/rules.json` and
+ * decisions, so both still win. Never removes a draft; fingerprints do not
+ * include severity, so decisions keep matching.
+ */
+export function applySurfaceKindToDrafts(
+  drafts: FindingDraft[],
+  resolve: (state: string) => ResolvedSurfaceKind,
+): FindingDraft[] {
+  return drafts.map((draft) => {
+    if (draft.finding.layer !== "deterministic") return draft;
+    const resolved = resolve(draft.finding.state);
+    const original = draft.finding.severity;
+    const effective = surfaceKindSeverity(
+      draft.finding.category,
+      original,
+      resolved,
+    );
+    if (effective === original) return draft;
+    return {
+      ...draft,
+      finding: findingSchema.parse({ ...draft.finding, severity: effective }),
+      kindSeverity: { kind: resolved.kind, original, effective },
+    };
+  });
 }
 
 export function applyRulesToDrafts(

@@ -732,6 +732,49 @@ test("configured review keeps failed tuples while healthy v2 siblings emit spaci
   expect(report).toContain(
     "| broken | mobile | spacing-rhythm | unavailable | not evaluated: observations.json is unavailable |",
   );
+  // Each state's surface kind shows in the result and both reports.
+  expect(result.surfaceKinds).toEqual([
+    { state: "settings", kind: "operate", source: "default" },
+    { state: "broken", kind: "operate", source: "default" },
+  ]);
+  expect(report).toContain("## settings\n\nSurface kind: operate (default)\n");
+  expect(await readFile(result.htmlReportPath, "utf8")).toContain(
+    "Surface kind: operate (default)",
+  );
+
+  // Declaring a kind re-judges the same capture without recapture.
+  const manifest = JSON.parse(
+    await readFile(join(project, ".idiom", "flows", "booking.json"), "utf8"),
+  ) as { surfaceKind?: string; states: Array<{ surfaceKind?: string }> };
+  manifest.surfaceKind = "operate";
+  (manifest.states[0] as { surfaceKind?: string }).surfaceKind = "read";
+  await writeFile(
+    join(project, ".idiom", "flows", "booking.json"),
+    JSON.stringify(manifest),
+  );
+  const declared = await runReview({
+    project,
+    flow: "booking",
+    from: runId,
+    deterministicOnly: true,
+  });
+  expect(declared.surfaceKinds).toEqual([
+    { state: "settings", kind: "read", source: "state" },
+    { state: "broken", kind: "operate", source: "flow" },
+  ]);
+  expect(await readFile(declared.reportPath, "utf8")).toContain(
+    "Surface kind: read (declared on the state)",
+  );
+  // spacing-rhythm and missing-state have no row: severities are unchanged.
+  const severities = (path: string) =>
+    readFile(path, "utf8").then((text) =>
+      (JSON.parse(text) as Array<{ category: string; severity: string }>).map(
+        (finding) => `${finding.category}:${finding.severity}`,
+      ),
+    );
+  expect(await severities(declared.findingsPath)).toEqual(
+    await severities(result.findingsPath),
+  );
 });
 
 async function reviewPass(run: string) {
@@ -1813,6 +1856,7 @@ test("capped report marks catalog-backed deferred findings as decision targets a
     project,
     finding: cataloguedId,
     accept: true,
+    reason: "Accepted for this test fixture",
     write: () => {},
   });
   await expect(
@@ -1820,6 +1864,7 @@ test("capped report marks catalog-backed deferred findings as decision targets a
       project,
       finding: runLocalId,
       accept: true,
+      reason: "Accepted for this test fixture",
       write: () => {},
     }),
   ).rejects.toThrow(/unknown finding id/);

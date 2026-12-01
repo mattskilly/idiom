@@ -32,7 +32,16 @@ const LOCK_STALE_MS = 30_000;
 
 const entrySchema = z.looseObject({
   key: z.string().min(1),
-  cause: z.enum(["app-start", "baseline", "expectation", "coverage", "probe"]),
+  cause: z.enum([
+    "app-start",
+    "baseline",
+    "expectation",
+    "coverage",
+    "probe",
+    "config",
+    "vendored",
+    "contract",
+  ]),
   flows: z.array(z.string()).default([]),
   state: z.string().optional(),
   line: z.string(),
@@ -226,7 +235,17 @@ function upsert(
       ...(previous?.ticket === undefined ? {} : { ticket: previous.ticket }),
       ...(condition.coordinates === undefined
         ? {}
-        : { coordinates: condition.coordinates }),
+        : {
+            coordinates:
+              condition.cause === "contract" && !reopened
+                ? [
+                    ...new Set([
+                      ...(previous?.coordinates ?? []),
+                      ...condition.coordinates,
+                    ]),
+                  ]
+                : condition.coordinates,
+          }),
       ...(condition.verdict === undefined
         ? {}
         : { verdict: condition.verdict }),
@@ -249,6 +268,7 @@ function upsert(
 }
 
 function covers(scope: ClearedScope, entry: ConditionEntry): boolean {
+  if (scope.prefix === true) return entry.key.startsWith(scope.key);
   if (scope.key !== entry.key) return false;
   if (entry.coordinates === undefined || scope.coordinates === undefined)
     return true;

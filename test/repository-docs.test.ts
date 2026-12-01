@@ -42,6 +42,7 @@ let upgradingDoc: string;
 let glossaryDoc: string;
 let stabilityDoc: string;
 let migrationDoc: string;
+let benchmarkDoc: string;
 let architectureDoc: string;
 let landingPage: string;
 let packageMetadata: PackageMetadata;
@@ -60,6 +61,7 @@ beforeAll(async () => {
     glossaryDoc,
     stabilityDoc,
     migrationDoc,
+    benchmarkDoc,
     architectureDoc,
     landingPage,
     packageMetadata,
@@ -76,6 +78,7 @@ beforeAll(async () => {
     readFile(join(repositoryRoot, "docs", "glossary.md"), "utf8"),
     readFile(join(repositoryRoot, "docs", "stability.md"), "utf8"),
     readFile(join(repositoryRoot, "docs", "migrating-to-1.md"), "utf8"),
+    readFile(join(repositoryRoot, "docs", "benchmark.md"), "utf8"),
     readFile(join(repositoryRoot, "docs", "architecture.md"), "utf8"),
     readFile(join(repositoryRoot, "site", "index.html"), "utf8"),
     readFile(join(repositoryRoot, "package.json"), "utf8").then(
@@ -229,7 +232,7 @@ test("README exposes design and agent entry points", () => {
     expect(design).toContain(fragment);
   const agent = readmeSection("## Use it from your agent");
   for (const fragment of [
-    "twenty-five",
+    "twenty-eight",
     "stdio",
     "/plugin marketplace add mattskilly/idiom",
     "/plugin install idiom@idiom",
@@ -307,6 +310,7 @@ test("README links the command and configuration references", async () => {
     ["docs/glossary.md", glossaryDoc],
     ["docs/stability.md", stabilityDoc],
     ["docs/migrating-to-1.md", migrationDoc],
+    ["docs/benchmark.md", benchmarkDoc],
   ];
   const targets: string[] = [];
   for (const [path, contents] of documents) {

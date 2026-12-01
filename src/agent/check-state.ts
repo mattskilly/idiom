@@ -1,4 +1,5 @@
 import {
+  type Budget,
   type CheckMetadata,
   createBudget,
   type HookContext,
@@ -12,6 +13,14 @@ import type { CaptureScope } from "../capture/scope.js";
 import { resolveProjectArgument } from "../project.js";
 import type { ReportCoverage } from "../report/coverage.js";
 import { validateProjectConfiguration } from "../validation.js";
+
+/**
+ * Each of begin and complete gets its own deadline. A check has already spent
+ * seconds capturing; under the hooks' 140ms deadline a loaded host (a slow Git
+ * spawn) silently dropped the record and the Stop hook asked for the same
+ * check again. Still bounded, so a pathological tree cannot hang a check.
+ */
+export const CHECK_RECORDING_BUDGET_MS = 10_000;
 
 export type CheckRecording = {
   context: HookContext;
@@ -28,10 +37,12 @@ export async function beginCheckRecording(options: {
   flow: string;
   scope?: CaptureScope | undefined;
 }): Promise<CheckRecording | undefined> {
-  const budget = createBudget();
+  let budget: Budget | undefined;
   try {
     const validated = await validateProjectConfiguration(options);
     if (validated.project.agent?.hooks === false) return undefined;
+    // Configuration loading does not count against the recording deadline.
+    budget = createBudget(CHECK_RECORDING_BUDGET_MS);
     const context = await resolveContext(
       resolveProjectArgument(validated.projectDirectory, options.cwd),
       budget,
@@ -51,7 +62,7 @@ export async function beginCheckRecording(options: {
   } catch {
     return undefined;
   } finally {
-    budget.close();
+    budget?.close();
   }
 }
 
@@ -67,6 +78,8 @@ export async function completeCheckRecording(
       >
     | undefined,
   signal?: AbortSignal,
+  /** Blocking findings at the turn-end threshold (`turnEndBlocking`). */
+  outcome?: { open: number } | undefined,
 ): Promise<void> {
   if (
     !recording ||
@@ -79,7 +92,7 @@ export async function completeCheckRecording(
     (coverage.unresolvedTuples?.length ?? 0) > 0
   )
     return;
-  const budget = createBudget();
+  const budget = createBudget(CHECK_RECORDING_BUDGET_MS);
   try {
     const context = await resolveContext(recording.context.root, budget);
     if (!context || context.identity !== recording.context.identity) return;
@@ -93,9 +106,10 @@ export async function completeCheckRecording(
       context,
       recording.start,
       end,
-      recording.metadata,
+      { ...recording.metadata, open: outcome?.open },
       budget,
       signal,
+      { waitForLock: true },
     );
   } catch {
     // A check can succeed even when hook state cannot be saved.

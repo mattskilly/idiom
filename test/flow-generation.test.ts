@@ -9,9 +9,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { manualBrowserInstallCommand } from "../src/capture/browser-install.js";
 import { run } from "../src/cli.js";
 import { initProject } from "../src/commands/init.js";
 import { AGENT_SETUP_PRINT_LEAD } from "../src/commands/init-agent.js";
+import { openFlowBrowser } from "../src/flows/browser.js";
 import {
   discoverFlowRoutes,
   type Inspection,
@@ -22,6 +24,12 @@ import { constructSiteFlow } from "../src/flows/generate.js";
 import { flowSchema } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
 import { SETUP_PROMPT_END } from "../src/setup/prompt.js";
+import {
+  armLaunchError,
+  disarm,
+  missing,
+  optOuts,
+} from "./support/missing-browser.js";
 
 const directories: string[] = [];
 async function temporary() {
@@ -30,6 +38,7 @@ async function temporary() {
   return directory;
 }
 afterEach(async () => {
+  disarm();
   await Promise.all(
     directories
       .splice(0)
@@ -383,7 +392,9 @@ test("init offers flow generation, uses on-disk config and preserves authored fl
   await initProject({
     project: directory,
     flows: true,
-    confirm: async (r) => r.path === ".idiom/flows/site.json",
+    // Replace the authored file, declining the proposed surface kinds.
+    confirm: async (r) =>
+      r.path === ".idiom/flows/site.json" && r.kind !== "apply-surface-kinds",
     generateFlows: generate,
   });
   expect(await readFile(file, "utf8")).toBe(initial);
@@ -878,3 +889,288 @@ test("a confirmed 404 ready page produces a valid diagnostic-only flow", async (
   );
   expect(generated.todos.join(" ")).toContain("HTTP 404");
 });
+
+// Surface kinds: init --flows proposes them and confirms before writing.
+
+const kindDiscovery = {
+  routes: [
+    { route: "/", path: "/", sources: ["app/page.tsx"] },
+    { route: "/pricing", path: "/pricing", sources: ["app/pricing/page.tsx"] },
+    {
+      route: "/docs/start",
+      path: "/docs/start",
+      sources: ["app/docs/start/page.tsx"],
+    },
+    {
+      route: "/app/settings",
+      path: "/app/settings",
+      sources: ["app/app/settings/page.tsx"],
+    },
+    {
+      route: "/dashboard",
+      path: "/dashboard",
+      sources: ["app/dashboard/page.tsx"],
+      setup: "/login",
+    },
+  ],
+  warnings: [],
+};
+
+test("constructSiteFlow proposes a surface kind per route and keeps content kind-free", () => {
+  const generated = constructSiteFlow(project, kindDiscovery);
+  expect(generated.surfaceKinds?.states.map((state) => state.kind)).toEqual([
+    "persuade",
+    "persuade",
+    "read",
+    "operate",
+    "operate",
+  ]);
+  expect(generated.content).not.toContain("surfaceKind");
+  const declared = flowSchema.parse(
+    JSON.parse(generated.surfaceKinds?.content ?? "{}"),
+  );
+  // A persuade/operate tie at the flow level goes to operate.
+  expect(declared.surfaceKind).toBe("operate");
+  expect(declared.states.map((state) => [state.id, state.surfaceKind])).toEqual(
+    [
+      ["route-root", "persuade"],
+      ["route-pricing", "persuade"],
+      ["route-docs-start", "read"],
+      ["route-app-settings", undefined],
+      ["route-dashboard", undefined],
+    ],
+  );
+});
+
+test("init --flows shows the proposal, then asks before writing surface kinds", async () => {
+  const run = async (answer: boolean) => {
+    const directory = await temporary();
+    await initProject({ project: directory, yes: true });
+    await writeFile(
+      join(directory, ".idiom/project.json"),
+      JSON.stringify(project),
+    );
+    const events: string[] = [];
+    await initProject({
+      project: directory,
+      flows: true,
+      write: (message) => {
+        events.push(`write:${message}`);
+      },
+      confirm: async (request) => {
+        events.push(`confirm:${request.kind}`);
+        return request.kind === "apply-surface-kinds" ? answer : false;
+      },
+      generateFlows: async ({ project: configured }) =>
+        constructSiteFlow(configured, kindDiscovery),
+    });
+    return { directory, events };
+  };
+  const yes = await run(true);
+  const proposed = yes.events.findIndex((event) =>
+    event.includes("Proposed surface kinds"),
+  );
+  expect(proposed).toBeGreaterThanOrEqual(0);
+  expect(yes.events[proposed]).toContain("/docs/start → read");
+  expect(yes.events.indexOf("confirm:apply-surface-kinds")).toBeGreaterThan(
+    proposed,
+  );
+  const written = await readFile(
+    join(yes.directory, ".idiom/flows/site.json"),
+    "utf8",
+  );
+  expect(written).toContain('"surfaceKind": "operate"');
+  expect(written).toContain('"surfaceKind": "read"');
+
+  const no = await run(false);
+  expect(
+    await readFile(join(no.directory, ".idiom/flows/site.json"), "utf8"),
+  ).not.toContain("surfaceKind");
+
+  // A rerun over either written variant is unchanged and asks nothing.
+  for (const { directory } of [yes, no]) {
+    const events: string[] = [];
+    const rerun = await initProject({
+      project: directory,
+      flows: true,
+      write: () => {},
+      confirm: async (request) => {
+        events.push(request.kind);
+        return false;
+      },
+      generateFlows: async ({ project: configured }) =>
+        constructSiteFlow(configured, kindDiscovery),
+    });
+    expect(rerun.unchanged).toContain(".idiom/flows/site.json");
+    expect(events).not.toContain("apply-surface-kinds");
+  }
+});
+
+test("init --flows --yes writes the proposed kinds and prints them", async () => {
+  const directory = await temporary();
+  await initProject({ project: directory, yes: true });
+  await writeFile(
+    join(directory, ".idiom/project.json"),
+    JSON.stringify(project),
+  );
+  const output: string[] = [];
+  const result = await initProject({
+    project: directory,
+    yes: true,
+    flows: true,
+    write: (message) => {
+      output.push(message);
+    },
+    generateFlows: async ({ project: configured }) =>
+      constructSiteFlow(configured, kindDiscovery),
+  });
+  const text = output.join("");
+  expect(text).toContain("Proposed surface kinds for .idiom/flows/site.json");
+  expect(text).toContain("/pricing → persuade (public marketing route)");
+  expect(text).toContain("/dashboard → operate (behind sign-in)");
+  expect(text).toContain(
+    "Edit surfaceKind in .idiom/flows/site.json to change any of these.",
+  );
+  expect(
+    await readFile(join(directory, ".idiom/flows/site.json"), "utf8"),
+  ).toContain('"surfaceKind": "persuade"');
+  expect(
+    "surfaceKindsOutcome" in result.flows
+      ? result.flows.surfaceKindsOutcome
+      : undefined,
+  ).toBe("written");
+});
+
+test("init --flows makes no surface-kind claim for a preserved site.json", async () => {
+  const directory = await temporary();
+  await initProject({ project: directory, yes: true });
+  await writeFile(
+    join(directory, ".idiom/project.json"),
+    JSON.stringify(project),
+  );
+  const generateFlows: NonNullable<
+    Parameters<typeof initProject>[0]["generateFlows"]
+  > = async ({ project: configured }) =>
+    constructSiteFlow(configured, kindDiscovery);
+  await initProject({
+    project: directory,
+    yes: true,
+    flows: true,
+    write: () => {},
+    generateFlows,
+  });
+  const file = join(directory, ".idiom/flows/site.json");
+  // Edit one kind, as the hint invites: the file now differs from both variants.
+  const edited = (await readFile(file, "utf8")).replace(
+    '"surfaceKind": "read"',
+    '"surfaceKind": "operate"',
+  );
+  expect(edited).not.toBe(await readFile(file, "utf8"));
+  await writeFile(file, edited);
+  const outcome = (result: Awaited<ReturnType<typeof initProject>>) =>
+    "surfaceKindsOutcome" in result.flows
+      ? result.flows.surfaceKindsOutcome
+      : undefined;
+
+  const output: string[] = [];
+  const yes = await initProject({
+    project: directory,
+    yes: true,
+    flows: true,
+    write: (message) => {
+      output.push(message);
+    },
+    generateFlows,
+  });
+  expect(yes.flows.kind).toBe("preserved");
+  expect(outcome(yes)).toBeUndefined();
+  expect(output.join("")).not.toContain("Proposed surface kinds");
+  expect(await readFile(file, "utf8")).toBe(edited);
+
+  const asked: string[] = [];
+  const declined = await initProject({
+    project: directory,
+    flows: true,
+    write: () => {},
+    confirm: async (request) => {
+      asked.push(request.kind);
+      return false;
+    },
+    generateFlows,
+  });
+  expect(declined.flows.kind).toBe("preserved");
+  expect(outcome(declined)).toBeUndefined();
+  expect(asked).toContain("replace-scaffold-file");
+  expect(asked).not.toContain("apply-surface-kinds");
+  expect(await readFile(file, "utf8")).toBe(edited);
+
+  // Accepting the replacement asks about kinds after it, then reports them.
+  const order: string[] = [];
+  const replaced = await initProject({
+    project: directory,
+    flows: true,
+    write: () => {},
+    confirm: async (request) => {
+      order.push(request.kind);
+      return true;
+    },
+    generateFlows,
+  });
+  expect(replaced.flows.kind).toBe("generated");
+  expect(outcome(replaced)).toBe("written");
+  expect(order.indexOf("apply-surface-kinds")).toBeGreaterThan(
+    order.indexOf("replace-scaffold-file"),
+  );
+  expect(await readFile(file, "utf8")).toContain('"surfaceKind": "read"');
+});
+
+test("opening a browser can exceed the crawl budget without expiring discovery", async () => {
+  const live = inspector({});
+  const found = await discoverFlowRoutes({
+    directory: ".",
+    entries: [{ route: "/known", source: "pages/known.tsx" }],
+    readyUrl: origin,
+    exclude: [],
+    limits: { totalMs: 20 },
+    open: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return live;
+    },
+  });
+  expect(
+    found.routes.find((route) => route.route === "/known")?.expectedPath,
+  ).toBe("/known");
+  expect(found.warnings.join(" ")).not.toContain("overall time limit");
+  expect(live.close).toHaveBeenCalledTimes(1);
+});
+for (const mode of [{ label: "failed install", env: {} }, ...optOuts])
+  test(`discovery retains filesystem routes and manual fix on ${mode.label}`, async () => {
+    const failedInstall = mode.label === "failed install";
+    const armed = armLaunchError(
+      missing(),
+      failedInstall
+        ? {
+            install: async () => {
+              throw new Error("offline");
+            },
+          }
+        : mode,
+    );
+    const found = await discoverFlowRoutes({
+      directory: ".",
+      entries: [{ route: "/known", source: "pages/known.tsx" }],
+      readyUrl: origin,
+      exclude: [],
+      open: () => openFlowBrowser(project),
+    });
+    expect(found.routes[0]?.path).toBe("/known");
+    expect(found.warnings).toEqual([
+      expect.stringMatching(/^Live discovery unavailable: /),
+    ]);
+    expect(found.warnings[0]).toContain(
+      `. Fix: ${manualBrowserInstallCommand()}`,
+    );
+    expect(armed.launch).toHaveBeenCalledTimes(1);
+    if (!failedInstall) expect(armed.install).not.toHaveBeenCalled();
+    expectUnverified(found, "/known");
+  });

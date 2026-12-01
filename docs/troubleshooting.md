@@ -46,13 +46,13 @@ idiom doctor --port 4100 # or IDIOM_PORT=4100
 
 ## Playwright Chromium is missing or the wrong version
 
-**Symptom.** A capture exits `2` with `capture failed to start: browser launch — …`, usually naming a missing executable.
+**Symptom.** A capture exits `2` with `capture failed to start: browser launch — …`, usually naming a missing executable, or with `capture failed to start: browser install — …` and a `Fix:` line.
 
-**Cause.** Capture uses the Playwright-managed Chromium build that matches the exact `playwright` version Idiom pins. It is installed once per machine, separately from Idiom, and a different Playwright version installs a different build. `idiom doctor` does not launch a browser, so this shows up only when a capture starts.
+**Cause.** Capture uses the Playwright-managed Chromium build that matches the exact `playwright` version Idiom pins. When it is missing, the first capture installs it once per machine (`Installing the browser Idiom captures with (one time, ~150 MB)…` on stderr). Idiom skips that install, and fails fast instead, when `IDIOM_NO_BROWSER_INSTALL=1` is set or `CI` is set with no terminal. A `browser install` failure means the download itself failed: offline, a proxy, or a full disk. A different Playwright version installs a different build. `idiom doctor` does not launch a browser, so this shows up only when a capture starts.
 
-**Fix**, in order:
+**Fix**, in order. After an install failure, run the printed `Fix:` line (`npx playwright@<version> install chromium`) once the network or disk problem is fixed. Otherwise:
 
-1. Find the pinned version: it is in the README's [Browser setup](../README.md#browser-setup) for your release, and in the `playwright` entry of Idiom's `package.json`.
+1. Find the pinned version: it is in the README's [CI and offline browser install](../README.md#ci-and-offline-browser-install) for your release, and in the `playwright` entry of Idiom's `package.json`.
 2. Install that build:
 
 ```sh
@@ -61,7 +61,7 @@ npx playwright@<version> install chromium
 npx playwright@<version> install --with-deps chromium
 ```
 
-3. Rerun the capture. After you update Idiom, repeat this if the release moved to a new Playwright version.
+3. Rerun the capture. After you update Idiom, a release that moved to a new Playwright version installs its build on the next capture, unless you opted out; then repeat this step.
 
 ## Baseline refused on a dirty tree
 
