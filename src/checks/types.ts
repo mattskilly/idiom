@@ -2235,6 +2235,12 @@ export type CheckTuple = {
         hostDeferred?: boolean | undefined;
         /** `check --changed`'s run budget ran out before this state started. */
         budgetDeferred?: boolean | undefined;
+        /** Idiom errored or a state resource budget expired; it is unjudged. */
+        errored?: boolean | undefined;
+        /** The run was interrupted before this state finished; it is unjudged. */
+        unfinished?:
+          | import("../capture/run-progress.js").UnfinishedKind
+          | undefined;
       }
     | undefined;
   /**
@@ -2529,4 +2535,23 @@ export function isDeferredFailure(
     | undefined,
 ): boolean {
   return failure?.hostDeferred === true || failure?.budgetDeferred === true;
+}
+
+/** The tuple failure stage for a state Idiom itself threw on. */
+export const ERRORED_STAGE = "errored";
+
+/**
+ * A tuple failure that leaves the state unjudged: deferred, or Idiom errored
+ * on it. None is a finding; none ever counts as passing.
+ */
+export function isUnjudgedFailure(
+  failure:
+    | {
+        hostDeferred?: boolean | undefined;
+        budgetDeferred?: boolean | undefined;
+        errored?: boolean | undefined;
+      }
+    | undefined,
+): boolean {
+  return isDeferredFailure(failure) || failure?.errored === true;
 }

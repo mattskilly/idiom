@@ -71,13 +71,15 @@ test("only the state that ran out is aborted", () => {
   time.advance(20_000);
   other();
   time.advance(10_000);
-  expect(budgets.expired("slow")?.step).toBe("capture");
+  const firstReason = budgets.expired("slow");
+  expect(firstReason?.step).toBe("capture");
   expect(budgets.signal("other").aborted).toBe(false);
   expect(budgets.expired("other")).toBeUndefined();
   slow();
   // A state already over its budget expires as soon as it starts again.
   budgets.begin("slow", "design reference")();
   expect(budgets.signal("slow").aborted).toBe(true);
+  expect(budgets.expired("slow")).toBe(firstReason);
 });
 
 test("without a limit nothing is ever aborted", () => {
@@ -89,4 +91,57 @@ test("without a limit nothing is ever aborted", () => {
   end();
   expect(budgets.signal("editor").aborted).toBe(false);
   expect(budgets.expired("editor")).toBeUndefined();
+  expect(budgets.spentMs("editor")).toBe(10 ** 9);
+});
+
+test("heap expiry tracks uncapped active time, selects deterministically and waits for draining", () => {
+  const time = fakeTime();
+  const budgets = new StateBudgets(undefined, time.clock, time.timers);
+  budgets.signal("queued");
+  const paused = budgets.begin("paused", "capture");
+  time.advance(50);
+  paused();
+  time.advance(500);
+  const endB = budgets.begin("b", "capture");
+  const overlap = budgets.begin("b", "probe");
+  const endA = budgets.begin("a", "capture");
+  time.advance(20);
+  expect(budgets.spentMs("b")).toBe(20);
+  // Completed work is ineligible, even though it has more accumulated time.
+  const first = budgets.expireLongest(90, 100, 0.85);
+  expect(first?.state).toBe("a");
+  expect(first?.message).toBe(
+    "state a expired during capture: heap watchdog usage 90 bytes exceeded 85% of 100 bytes",
+  );
+  expect(budgets.signal("b").aborted).toBe(false);
+  expect(budgets.expireLongest(99, 100, 0.85)).toBeUndefined();
+  endA();
+  expect(budgets.expireLongest(99, 100, 0.85)?.state).toBe("b");
+  endB();
+  expect(budgets.expireLongest(99, 100, 0.85)).toBeUndefined();
+  overlap();
+  expect(budgets.expireLongest(99, 100, 0.85)).toBeUndefined();
+  budgets.begin("a", "design")();
+  expect(budgets.expired("a")).toBe(first);
+  budgets.dispose();
+});
+
+test("heap selection uses accumulated union time, then current span start", () => {
+  const time = fakeTime();
+  const budgets = new StateBudgets(undefined, time.clock, time.timers);
+  const end = budgets.begin("later", "capture");
+  time.advance(10);
+  end();
+  const early = budgets.begin("early", "capture");
+  time.advance(10);
+  const later = budgets.begin("later", "probe");
+  time.advance(10);
+  expect(budgets.expireLongest(90, 100, 0.85)?.state).toBe("early");
+  early();
+  later();
+  const resumed = budgets.begin("later", "design reference");
+  const fresh = budgets.begin("fresh", "capture");
+  expect(budgets.expireLongest(90, 100, 0.85)?.state).toBe("later");
+  resumed();
+  fresh();
 });

@@ -62,6 +62,16 @@ What you must do after moving past each release, newest first. Everything else i
 
 None.
 
+### v0.26.1
+
+- **`idiom init` setup refusals now exit 2 instead of 1.** `idiom init --wire` without an initialized project, conflicting wiring flags, and wiring that changed under confirmation used to end in an uncaught error with exit 1. They now print one line and a `Fix:` line and exit 2. Update a script that tested for exactly 1.
+
+- **State-budget expiry now exits 3 instead of 1.** Update automation that treated `capture.stateMaxMinutes` expiry as a `missing-state` blocker. Time expiry and the automatic best-effort heap safeguard now leave errored, unjudged states while other states and report production continue. `--deferred warn` cannot waive either; independent blocking findings still exit 1. The diagnostic stage remains `state-budget`, baseline recording excludes these states, and resume recaptures them. No configuration change is needed.
+
+- **A state Idiom errors on now exits 3 instead of crashing.** `idiom check` (plain, `--changed` and `--gate`) used to stop with exit 1 and no report when capturing or probing one state threw. It now records the state as `errored`, judges the rest, writes the report and exits 3 when nothing else blocks (1 when blocking findings exist elsewhere). `--deferred warn` does not waive it. A wrapper that treats exit 3 as "host busy, retry later" should also read the new `erroredStates` field in `--json` (state, viewport, colorScheme, message; flow-qualified in `--changed` and `--gate` output), and `captureFailures` items for these states carry `errored: true`.
+
+- **An interrupted `idiom check` now writes a report and exits 3.** A check stopped by `SIGINT`/`SIGTERM` or a mid-run capture failure (a fatal browser error, `capture.maxMinutes`) used to exit 1 (130 for a signal) with no report once at least one state had been captured. Plain `check`, `--changed`, `--gate` and `nightly` now judge the finished states and exit 3 when nothing blocks (1 when a finished state has a blocking finding); `--deferred warn` does not waive it. A wrapper that branches on the exit code should read `incomplete: true` in `--json`, with `interruption` (single flow) or `interruptions` (each with `flow`) giving the reason and the state(s) in progress, and `erroredStates` items for unfinished states carrying `unfinished` (`in-progress`, `captured-probe-incomplete`, `captured-incomplete` or `not-started`). Setup failures before any state was captured keep exit 2. After a signal, `--changed`, `--gate` and `nightly` start no further flow.
+
 ### v0.26.0
 
 - **Turn-end now re-checks within the same Claude Code turn.** Update the Claude Code plugin and run `idiom upgrade` to re-vendor the skill. Existing accepts keep their repair-judgment meaning and no longer waive a Stop block. Only when you explicitly request shipping despite a finding should the agent record `idiom decide --finding <id> --ack "User requested ship anyway" --reason "<your words>"` (at least 12 trimmed characters). The existing `--ack <reference> --note <text>` syntax still works; use one note flag, never both. The experimental turn-end JSON `accepted[]` and `; accepted:` line suffix are removed; acknowledgement lifecycle/report output remains. Unchanged skipped/deferred trees no longer rerun, and edits made during a check remain due.

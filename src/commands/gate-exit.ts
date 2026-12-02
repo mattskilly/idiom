@@ -1,7 +1,8 @@
 /**
  * The tail of `idiom check --gate`'s exit ladder, pure so it can be tested
  * without a capture: blocking findings (1), then a verdict the gate could not
- * judge (3, or a warning under `--deferred warn`), then pending questions (4).
+ * judge (3, or a warning under `--deferred warn`), states with capture errors
+ * or expired state resource budgets (3, never waived), then pending questions (4).
  * Findings and questions from flows the verdict leaves ungated never fail.
  */
 import { mergePending } from "../decisions/pending.js";
@@ -123,12 +124,59 @@ export function handleVerdict(
   throw new DeferredCheck();
 }
 
-/** Blocking findings (1), the verdict (3), then pending questions (4). */
+/**
+ * Errored states are unjudged: exit 3, after blocking findings, and
+ * `--deferred warn` never waives them (a tool crash is not a busy host).
+ */
+export function handleErrored(
+  checked: readonly Checked[],
+  write: (message: string) => void,
+): void {
+  const errored = checked.flatMap((entry) =>
+    (entry.summary.erroredStates ?? []).map((state) => ({
+      flow: entry.flow,
+      ...state,
+    })),
+  );
+  if (errored.length === 0) return;
+  const unfinished = errored.filter((state) => state.unfinished !== undefined);
+  const failed = errored.filter((state) => state.unfinished === undefined);
+  if (unfinished.length) {
+    const running = checked.flatMap((entry) =>
+      (entry.summary.interruption?.inProgress ?? []).map(
+        (tuple) => `${entry.flow}/${tuple.state}/${tuple.viewport}`,
+      ),
+    );
+    const named =
+      running.length === 0
+        ? "the run was interrupted"
+        : `the run was interrupted while ${running.slice(0, 5).join(", ")}${running.length > 5 ? ` and ${running.length - 5} more` : ""} ${running.length === 1 ? "was" : "were"} in progress`;
+    write(
+      `idiom check: ${unfinished.length} state(s) not finished: ${named} — --deferred warn does not waive this`,
+    );
+  }
+  if (failed.length) {
+    const listed = failed
+      .map(
+        (state) =>
+          `${state.flow}/${state.state}/${state.viewport}: ${state.message.split("\n")[0]}`,
+      )
+      .join("; ");
+    write(
+      `idiom check: ${failed.length} state(s) errored and were not judged (${listed}) — --deferred warn does not waive this`,
+    );
+  }
+  throw new DeferredCheck();
+}
+
+/** Blocking findings (1), errored states (3), the verdict (3), then pending questions (4). */
 export function gateExit(options: {
   verdict: GateVerdict | undefined;
   gated: readonly Checked[];
   gatedDecisions: readonly PendingDecision[];
   decisionIds: ReadonlySet<string>;
+  /** Every checked entry, gated or not: an errored state anywhere exits 3. */
+  checked?: readonly Checked[] | undefined;
   failOn: FailOn;
   failOnJudged?: boolean | undefined;
   deferred: "fail" | "warn";
@@ -143,6 +191,7 @@ export function gateExit(options: {
     throw new IdiomError(
       `check failed: ${failing.length} new/open finding(s) at or above ${options.failOn}`,
     );
+  handleErrored(options.checked ?? options.gated, options.writeErr);
   handleVerdict(options.verdict, options.deferred, options.writeErr);
   if (options.failOn !== "never" && options.gatedDecisions.length)
     throw new DecisionNeeded();

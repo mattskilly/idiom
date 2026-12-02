@@ -248,8 +248,25 @@ export async function checkChanged(
       NonNullable<CheckSummary["coverage"]>["unresolvedTuples"]
     >,
   };
+  /** Set once a flow's capture was stopped by a signal: no further flow starts. */
+  let signalled = false;
   for (const { flow } of validated.flows) {
     const scope = scopes.get(flow.id);
+    if (signalled && scope) {
+      checks.push({
+        flow: flow.id,
+        status: "not-checked",
+        reason: "run interrupted before this flow started",
+      });
+      for (const state of selection.selected)
+        if (state.flow === flow.id)
+          combined.failedTuples.push({
+            state: state.state,
+            viewport: "unknown",
+            colorScheme: "light",
+          });
+      continue;
+    }
     if (!scope) {
       checks.push({
         flow: flow.id,
@@ -310,6 +327,7 @@ export async function checkChanged(
         : { comparisonUnavailable: settled.unavailable }),
     });
     checks.push({ flow: flow.id, status: "checked", ...checked });
+    if (checked.summary.interruption?.reason === "signal") signalled = true;
     const coverage = checked.summary.coverage;
     if (coverage) {
       const failed = [

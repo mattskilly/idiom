@@ -1428,7 +1428,9 @@ const projectInputSchema = z
         /**
          * Optional per-state limit: a state whose own work (time with any of
          * its tuples in flight) exceeds it fails alone, as `state-budget`
-         * tuple failures, and the rest of the run continues. Off by default.
+         * tuple failures normalized as errored/unjudged (exit 3, unwaivable),
+         * and the rest of the run continues. Baselines exclude it; resume
+         * recaptures it. Off by default; automatic heap protection is separate.
          */
         stateMaxMinutes: z.number().finite().positive().optional(),
         /**

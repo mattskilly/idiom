@@ -87,12 +87,12 @@ test.each([".agents", ".agents/skills/.idiom-pristine"])(
 test("offline catalog blobs have exact digests, tag provenance and absence-aware file maps", async () => {
   const history = await readHistory();
   expect(history.schema).toBe(1);
-  expect(history.releases).toHaveLength(30);
+  expect(history.releases).toHaveLength(31);
   expect(history.releases[0]).toMatchObject({
     version: "0.0.1",
     tag: "v0.0.1",
   });
-  expect(history.releases.at(-1)?.version).toBe("0.25.1");
+  expect(history.releases.at(-1)?.version).toBe("0.26.0");
   const blobs = new Set<string>();
   for (const release of history.releases) {
     expect(release.commit).toMatch(/^[a-f0-9]{40}$/);
@@ -123,11 +123,29 @@ test("offline catalog blobs have exact digests, tag provenance and absence-aware
   ).toBeUndefined();
   expect(history.releases.at(-1)?.files["idiom-verify/SKILL.md"]).toBeDefined();
   // Releases before the split list only the files they shipped.
-  expect(
-    Object.keys(history.releases.at(-1)?.files ?? {}).filter((path) =>
-      path.startsWith("idiom/"),
-    ),
-  ).toEqual(["idiom/SKILL.md", "idiom/init.md"]);
+  const idiomFiles = (version: string) =>
+    Object.keys(
+      history.releases.find((release) => release.version === version)?.files ??
+        {},
+    ).filter((path) => path.startsWith("idiom/"));
+  expect(idiomFiles("0.25.1")).toEqual(["idiom/SKILL.md", "idiom/init.md"]);
+  // 0.26.0 split the skill into a floor and per-task references.
+  expect(idiomFiles("0.26.0")).toEqual([
+    "idiom/SKILL.md",
+    "idiom/init.md",
+    "idiom/floor.md",
+    "idiom/references/common.md",
+    "idiom/references/brief.md",
+    "idiom/references/start.md",
+    "idiom/references/build.md",
+    "idiom/references/check.md",
+    "idiom/references/fix.md",
+    "idiom/references/verify.md",
+    "idiom/references/steer.md",
+    "idiom/references/explore.md",
+    "idiom/references/autobuild.md",
+    "idiom/references/decisions.md",
+  ]);
   // Pinned fixture from v0.0.1; protects against cataloguing today's bytes as history.
   expect(history.releases[0]?.files["idiom/SKILL.md"]).toBe(
     "e0de111da6a429fb795b56e52d768b022bea2983983e9283f4879b2cf4469f82",

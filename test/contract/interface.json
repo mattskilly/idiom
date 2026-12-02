@@ -3257,6 +3257,127 @@
               "additionalProperties": false
             }
           },
+          "erroredStates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string"
+                },
+                "viewport": {
+                  "type": "string"
+                },
+                "colorScheme": {
+                  "type": "string",
+                  "enum": [
+                    "light",
+                    "dark"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "unfinished": {
+                  "type": "string",
+                  "enum": [
+                    "in-progress",
+                    "captured-probe-incomplete",
+                    "captured-incomplete",
+                    "not-started"
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "viewport",
+                "colorScheme",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "incomplete": {
+            "type": "boolean",
+            "const": true
+          },
+          "interruption": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "signal",
+                  "process-gone",
+                  "capture-failed"
+                ]
+              },
+              "signal": {
+                "type": "string",
+                "enum": [
+                  "SIGINT",
+                  "SIGTERM"
+                ]
+              },
+              "cause": {
+                "type": "string"
+              },
+              "finished": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "inProgress": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "viewport": {
+                      "type": "string"
+                    },
+                    "colorScheme": {
+                      "type": "string",
+                      "enum": [
+                        "light",
+                        "dark"
+                      ]
+                    },
+                    "phase": {
+                      "type": "string",
+                      "enum": [
+                        "capture",
+                        "probe",
+                        "design"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "viewport",
+                    "colorScheme",
+                    "phase"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            },
+            "required": [
+              "reason",
+              "cause",
+              "finished",
+              "total",
+              "inProgress"
+            ],
+            "additionalProperties": {}
+          },
           "decisionNeeded": {
             "type": "array",
             "items": {
@@ -3421,6 +3542,18 @@
                 },
                 "budgetDeferred": {
                   "type": "boolean"
+                },
+                "errored": {
+                  "type": "boolean"
+                },
+                "unfinished": {
+                  "type": "string",
+                  "enum": [
+                    "in-progress",
+                    "captured-probe-incomplete",
+                    "captured-incomplete",
+                    "not-started"
+                  ]
                 }
               },
               "required": [
@@ -4479,6 +4612,138 @@
               "additionalProperties": {}
             }
           },
+          "erroredStates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "flow": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "viewport": {
+                  "type": "string"
+                },
+                "colorScheme": {
+                  "type": "string",
+                  "enum": [
+                    "light",
+                    "dark"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "unfinished": {
+                  "type": "string",
+                  "enum": [
+                    "in-progress",
+                    "captured-probe-incomplete",
+                    "captured-incomplete",
+                    "not-started"
+                  ]
+                }
+              },
+              "required": [
+                "flow",
+                "state",
+                "viewport",
+                "colorScheme",
+                "message"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "incomplete": {
+            "type": "boolean",
+            "const": true
+          },
+          "interruptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "signal",
+                    "process-gone",
+                    "capture-failed"
+                  ]
+                },
+                "signal": {
+                  "type": "string",
+                  "enum": [
+                    "SIGINT",
+                    "SIGTERM"
+                  ]
+                },
+                "cause": {
+                  "type": "string"
+                },
+                "finished": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "total": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "inProgress": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "state": {
+                        "type": "string"
+                      },
+                      "viewport": {
+                        "type": "string"
+                      },
+                      "colorScheme": {
+                        "type": "string",
+                        "enum": [
+                          "light",
+                          "dark"
+                        ]
+                      },
+                      "phase": {
+                        "type": "string",
+                        "enum": [
+                          "capture",
+                          "probe",
+                          "design"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "viewport",
+                      "colorScheme",
+                      "phase"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "flow": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "cause",
+                "finished",
+                "total",
+                "inProgress",
+                "flow"
+              ],
+              "additionalProperties": {}
+            }
+          },
           "selection": {
             "type": "object",
             "properties": {
@@ -4844,6 +5109,127 @@
                             "additionalProperties": false
                           }
                         },
+                        "erroredStates": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string"
+                              },
+                              "viewport": {
+                                "type": "string"
+                              },
+                              "colorScheme": {
+                                "type": "string",
+                                "enum": [
+                                  "light",
+                                  "dark"
+                                ]
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "unfinished": {
+                                "type": "string",
+                                "enum": [
+                                  "in-progress",
+                                  "captured-probe-incomplete",
+                                  "captured-incomplete",
+                                  "not-started"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "viewport",
+                              "colorScheme",
+                              "message"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "incomplete": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "interruption": {
+                          "type": "object",
+                          "properties": {
+                            "reason": {
+                              "type": "string",
+                              "enum": [
+                                "signal",
+                                "process-gone",
+                                "capture-failed"
+                              ]
+                            },
+                            "signal": {
+                              "type": "string",
+                              "enum": [
+                                "SIGINT",
+                                "SIGTERM"
+                              ]
+                            },
+                            "cause": {
+                              "type": "string"
+                            },
+                            "finished": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "total": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "inProgress": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string"
+                                  },
+                                  "viewport": {
+                                    "type": "string"
+                                  },
+                                  "colorScheme": {
+                                    "type": "string",
+                                    "enum": [
+                                      "light",
+                                      "dark"
+                                    ]
+                                  },
+                                  "phase": {
+                                    "type": "string",
+                                    "enum": [
+                                      "capture",
+                                      "probe",
+                                      "design"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "viewport",
+                                  "colorScheme",
+                                  "phase"
+                                ],
+                                "additionalProperties": {}
+                              }
+                            }
+                          },
+                          "required": [
+                            "reason",
+                            "cause",
+                            "finished",
+                            "total",
+                            "inProgress"
+                          ],
+                          "additionalProperties": {}
+                        },
                         "decisionNeeded": {
                           "type": "array",
                           "items": {
@@ -5008,6 +5394,18 @@
                               },
                               "budgetDeferred": {
                                 "type": "boolean"
+                              },
+                              "errored": {
+                                "type": "boolean"
+                              },
+                              "unfinished": {
+                                "type": "string",
+                                "enum": [
+                                  "in-progress",
+                                  "captured-probe-incomplete",
+                                  "captured-incomplete",
+                                  "not-started"
+                                ]
                               }
                             },
                             "required": [
@@ -6850,6 +7248,138 @@
                   "additionalProperties": {}
                 }
               },
+              "erroredStates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "flow": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "viewport": {
+                      "type": "string"
+                    },
+                    "colorScheme": {
+                      "type": "string",
+                      "enum": [
+                        "light",
+                        "dark"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "unfinished": {
+                      "type": "string",
+                      "enum": [
+                        "in-progress",
+                        "captured-probe-incomplete",
+                        "captured-incomplete",
+                        "not-started"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "flow",
+                    "state",
+                    "viewport",
+                    "colorScheme",
+                    "message"
+                  ],
+                  "additionalProperties": {}
+                }
+              },
+              "incomplete": {
+                "type": "boolean",
+                "const": true
+              },
+              "interruptions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "signal",
+                        "process-gone",
+                        "capture-failed"
+                      ]
+                    },
+                    "signal": {
+                      "type": "string",
+                      "enum": [
+                        "SIGINT",
+                        "SIGTERM"
+                      ]
+                    },
+                    "cause": {
+                      "type": "string"
+                    },
+                    "finished": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "inProgress": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "state": {
+                            "type": "string"
+                          },
+                          "viewport": {
+                            "type": "string"
+                          },
+                          "colorScheme": {
+                            "type": "string",
+                            "enum": [
+                              "light",
+                              "dark"
+                            ]
+                          },
+                          "phase": {
+                            "type": "string",
+                            "enum": [
+                              "capture",
+                              "probe",
+                              "design"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "state",
+                          "viewport",
+                          "colorScheme",
+                          "phase"
+                        ],
+                        "additionalProperties": {}
+                      }
+                    },
+                    "flow": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "cause",
+                    "finished",
+                    "total",
+                    "inProgress",
+                    "flow"
+                  ],
+                  "additionalProperties": {}
+                }
+              },
               "verdictReason": {
                 "type": "string"
               },
@@ -7838,6 +8368,127 @@
                                 "additionalProperties": false
                               }
                             },
+                            "erroredStates": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string"
+                                  },
+                                  "viewport": {
+                                    "type": "string"
+                                  },
+                                  "colorScheme": {
+                                    "type": "string",
+                                    "enum": [
+                                      "light",
+                                      "dark"
+                                    ]
+                                  },
+                                  "message": {
+                                    "type": "string"
+                                  },
+                                  "unfinished": {
+                                    "type": "string",
+                                    "enum": [
+                                      "in-progress",
+                                      "captured-probe-incomplete",
+                                      "captured-incomplete",
+                                      "not-started"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "viewport",
+                                  "colorScheme",
+                                  "message"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "incomplete": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "interruption": {
+                              "type": "object",
+                              "properties": {
+                                "reason": {
+                                  "type": "string",
+                                  "enum": [
+                                    "signal",
+                                    "process-gone",
+                                    "capture-failed"
+                                  ]
+                                },
+                                "signal": {
+                                  "type": "string",
+                                  "enum": [
+                                    "SIGINT",
+                                    "SIGTERM"
+                                  ]
+                                },
+                                "cause": {
+                                  "type": "string"
+                                },
+                                "finished": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "total": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "inProgress": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "state": {
+                                        "type": "string"
+                                      },
+                                      "viewport": {
+                                        "type": "string"
+                                      },
+                                      "colorScheme": {
+                                        "type": "string",
+                                        "enum": [
+                                          "light",
+                                          "dark"
+                                        ]
+                                      },
+                                      "phase": {
+                                        "type": "string",
+                                        "enum": [
+                                          "capture",
+                                          "probe",
+                                          "design"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "state",
+                                      "viewport",
+                                      "colorScheme",
+                                      "phase"
+                                    ],
+                                    "additionalProperties": {}
+                                  }
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "cause",
+                                "finished",
+                                "total",
+                                "inProgress"
+                              ],
+                              "additionalProperties": {}
+                            },
                             "decisionNeeded": {
                               "type": "array",
                               "items": {
@@ -8002,6 +8653,18 @@
                                   },
                                   "budgetDeferred": {
                                     "type": "boolean"
+                                  },
+                                  "errored": {
+                                    "type": "boolean"
+                                  },
+                                  "unfinished": {
+                                    "type": "string",
+                                    "enum": [
+                                      "in-progress",
+                                      "captured-probe-incomplete",
+                                      "captured-incomplete",
+                                      "not-started"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -23919,6 +24582,86 @@
                   "port",
                   "command",
                   "outcome"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "interruptedRuns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "runId": {
+                    "type": "string"
+                  },
+                  "flow": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "signal",
+                      "process-gone",
+                      "capture-failed"
+                    ]
+                  },
+                  "endedAt": {
+                    "type": "string"
+                  },
+                  "finished": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "total": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "inProgress": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string"
+                        },
+                        "viewport": {
+                          "type": "string"
+                        },
+                        "colorScheme": {
+                          "type": "string",
+                          "enum": [
+                            "light",
+                            "dark"
+                          ]
+                        },
+                        "phase": {
+                          "type": "string",
+                          "enum": [
+                            "capture",
+                            "probe",
+                            "design"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "viewport",
+                        "colorScheme",
+                        "phase"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  }
+                },
+                "required": [
+                  "runId",
+                  "flow",
+                  "reason",
+                  "finished",
+                  "total",
+                  "inProgress"
                 ],
                 "additionalProperties": {}
               }

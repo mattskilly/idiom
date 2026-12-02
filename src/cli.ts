@@ -107,7 +107,12 @@ import {
 } from "./commands/explore.js";
 import { exploreResolveCommand } from "./commands/explore-resolve.js";
 import { fixCommand } from "./commands/fix.js";
-import { gatedEntries, gateExit, handleVerdict } from "./commands/gate-exit.js";
+import {
+  gatedEntries,
+  gateExit,
+  handleErrored,
+  handleVerdict,
+} from "./commands/gate-exit.js";
 import {
   type Confirmation,
   defaultConfirmation,
@@ -2000,6 +2005,7 @@ export function createProgram(
               checkGate({
                 ...options,
                 stress: undefined,
+                salvageInterrupted: true,
                 flow,
                 changed,
                 project: shared.project,
@@ -2213,6 +2219,7 @@ export function createProgram(
             gated,
             gatedDecisions,
             decisionIds,
+            checked,
             failOn: options.failOn,
             failOnJudged: options.failOnJudged,
             deferred: options.deferred,
@@ -2229,6 +2236,7 @@ export function createProgram(
               checkChanged({
                 ...options,
                 stress: undefined,
+                salvageInterrupted: true,
                 flow,
                 changed,
                 project: shared.project,
@@ -2343,6 +2351,7 @@ export function createProgram(
             throw new IdiomError(
               `check failed: ${failing.length} new/open finding(s) at or above ${options.failOn}`,
             );
+          handleErrored(checked, writeErr);
           return;
         }
         if (!flow)
@@ -2357,6 +2366,7 @@ export function createProgram(
             checkCommand({
               flow,
               ref: options.ref,
+              salvageInterrupted: true,
               ...(stress === undefined ? {} : { stress }),
               project: shared.project,
               cwd: dependencies.cwd,
@@ -2432,6 +2442,7 @@ export function createProgram(
           throw new IdiomError(
             `check failed: ${failing.length} ${summary.baseline !== undefined || summary.preExisting !== undefined ? "new" : "open"} finding(s) at or above ${options.failOn}`,
           );
+        handleErrored([{ flow, summary }], writeErr);
       },
     );
 

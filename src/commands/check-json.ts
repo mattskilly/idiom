@@ -25,7 +25,13 @@ export function checkJson(
   summary: CheckSummary,
   options: DesignVerdictOptions,
 ) {
-  return { ...summary, designVerdict: checkDesignVerdict(summary, options) };
+  return {
+    ...summary,
+    ...(summary.interruption === undefined
+      ? {}
+      : { incomplete: true as const }),
+    designVerdict: checkDesignVerdict(summary, options),
+  };
 }
 
 /**
@@ -53,6 +59,33 @@ export function aggregateDeferral(
         ...(timedOutTuples.length ? { timedOutTuples } : {}),
         ...(budgetTuples.length ? { budgetTuples } : {}),
       }
+    : {};
+}
+
+/** Every flow's errored states, when any: unjudged, never deferred. */
+export function aggregateErrored(
+  checked: Array<{ flow: string; summary: CheckSummary }>,
+) {
+  const erroredStates = checked.flatMap((entry) =>
+    (entry.summary.erroredStates ?? []).map((state) => ({
+      flow: entry.flow,
+      ...state,
+    })),
+  );
+  return erroredStates.length ? { erroredStates } : {};
+}
+
+/** `incomplete: true` and every flow's interruption, when a capture was interrupted. */
+export function aggregateIncomplete(
+  checked: Array<{ flow: string; summary: CheckSummary }>,
+) {
+  const interruptions = checked.flatMap((entry) =>
+    entry.summary.interruption === undefined
+      ? []
+      : [{ flow: entry.flow, ...entry.summary.interruption }],
+  );
+  return interruptions.length
+    ? { incomplete: true as const, interruptions }
     : {};
 }
 
@@ -97,6 +130,8 @@ export function changedCheckJson(
 ) {
   return {
     ...aggregateDeferral(checkedEntries(output)),
+    ...aggregateErrored(checkedEntries(output)),
+    ...aggregateIncomplete(checkedEntries(output)),
     ...selectionJson(output),
     ...probeCoverageJson(output),
     ...(output.budget === undefined ? {} : { budget: output.budget }),
@@ -189,6 +224,8 @@ export function gateRunJson(
       ),
     },
     ...aggregateDeferral(checkedEntries(output)),
+    ...aggregateErrored(checkedEntries(output)),
+    ...aggregateIncomplete(checkedEntries(output)),
     ...verdictJson(result),
     decisionNeeded,
     decisionQuestion: decisionQuestion(decisionNeeded),

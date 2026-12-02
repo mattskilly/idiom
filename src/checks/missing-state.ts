@@ -4,14 +4,14 @@ import {
   type CheckTuple,
   type DeterministicCheck,
   type FindingCandidate,
-  isDeferredFailure,
+  isUnjudgedFailure,
 } from "./types.js";
 
 export const missingStateCheck: DeterministicCheck = {
   id: "missing-state",
   run({ tuple }) {
     const candidates: FindingCandidate[] = [];
-    if (tuple.failure !== undefined && !isDeferredFailure(tuple.failure)) {
+    if (tuple.failure !== undefined && !isUnjudgedFailure(tuple.failure)) {
       candidates.push({
         category: this.id,
         severity: "blocker",

@@ -19,6 +19,7 @@ describe("idiom-local", () => {
       ".agents",
       ".claude-plugin",
       "node_modules",
+      "npm-shrinkwrap.json",
       "package.json",
       "plugin.json",
       "plugins",

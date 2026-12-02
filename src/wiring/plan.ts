@@ -15,6 +15,7 @@ import {
   planBaselineFinalize,
   verifierCommandForm,
 } from "../autobuild/wiring.js";
+import { setupRefusal } from "../errors.js";
 import { scheduleFor } from "../nightly/schedule.js";
 import { inspect, type Write } from "../skills/paths.js";
 import { AUTOBUILD_SKILLS, autobuildSkillWriter } from "./autobuild-skills.js";
@@ -43,17 +44,23 @@ export const FIX_STEP_REASON =
 export function validateWiringOptions(options: WiringOptions): void {
   for (const id of options.skipWiring ?? [])
     if (!(WIRING_SURFACES as readonly string[]).includes(id))
-      throw new Error(
-        `Unknown wiring surface ${JSON.stringify(id)}. Choose: ${WIRING_SURFACES.join(", ")}`,
+      throw setupRefusal(
+        "invalid-options",
+        `Unknown wiring surface ${JSON.stringify(id)}`,
+        `choose one of: ${WIRING_SURFACES.join(", ")}`,
       );
-  if (options.nightly && options.skipWiring?.includes("github"))
-    throw new Error("--nightly conflicts with --skip-wiring github");
-  if (options.advanceBaseline && options.skipWiring?.includes("github"))
-    throw new Error("--advance-baseline conflicts with --skip-wiring github");
-  if (options.designReview && options.skipWiring?.includes("autobuild-landing"))
-    throw new Error(
-      "--design-review conflicts with --skip-wiring autobuild-landing",
+  const conflict = (flag: string, surface: WiringSurface) =>
+    setupRefusal(
+      "invalid-options",
+      `${flag} conflicts with --skip-wiring ${surface}`,
+      `drop ${flag} or --skip-wiring ${surface}`,
     );
+  if (options.nightly && options.skipWiring?.includes("github"))
+    throw conflict("--nightly", "github");
+  if (options.advanceBaseline && options.skipWiring?.includes("github"))
+    throw conflict("--advance-baseline", "github");
+  if (options.designReview && options.skipWiring?.includes("autobuild-landing"))
+    throw conflict("--design-review", "autobuild-landing");
 }
 
 const found = (detection: WiringDetection, path: string) =>
@@ -172,7 +179,11 @@ export async function planWiring(
   const choices = selection ?? defaultSelection(detection, options);
   for (const id of choices.selected)
     if (!(WIRING_SURFACES as readonly string[]).includes(id))
-      throw new Error(`Unknown selected wiring surface: ${id}`);
+      throw setupRefusal(
+        "invalid-options",
+        `Unknown selected wiring surface: ${id}`,
+        `choose one of: ${WIRING_SURFACES.join(", ")}`,
+      );
   const snapshots = new Map<string, string>();
   const proposals: Proposal[] = [];
   const writes = new Map<string, Write>();

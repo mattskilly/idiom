@@ -134,7 +134,8 @@ export const defaultWatchSteps: WatchSteps = {
       eligible += summary.findings.filter((finding) =>
         severityGateEligible(finding, context.filing.severity),
       ).length;
-      if (summary.verdict === "deferred") deferred = true;
+      if (summary.verdict === "deferred" || summary.erroredStates?.length)
+        deferred = true;
       notRecorded ??= summary.baselineNotRecorded?.message;
     }
     // A setup break (no usable baseline, a broken expectation, the app not

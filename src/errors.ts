@@ -84,6 +84,15 @@ export class RunFailure extends IdiomError {
   }
 }
 
+/** A setup command (init, wiring) refused for something the user can correct. */
+export function setupRefusal(
+  cause: string,
+  headline: string,
+  hint: string,
+): RunFailure {
+  return new RunFailure({ stage: "preflight", cause, headline, hint });
+}
+
 /**
  * An unattended run (nightly, gate, verify, watch) that hit a setup break:
  * the app could not start, no usable baseline, or a state's expectation no

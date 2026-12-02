@@ -385,6 +385,7 @@ export async function checkGate(
       serverFailed = true;
     }
   }
+  let signalled = false;
   try {
     for (const { flow } of serverFailed ? [] : execution.validated.flows) {
       const scope = execution.scopes.get(flow.id);
@@ -398,6 +399,15 @@ export async function checkGate(
         continue;
       }
       options.dependencies?.capture?.signal?.throwIfAborted();
+      // A flow stopped by a signal starts no further flow.
+      if (signalled) {
+        checks.push({
+          flow: flow.id,
+          status: "not-checked",
+          reason: "run interrupted before this flow started",
+        });
+        continue;
+      }
       let result: ChangedCheckResult;
       try {
         result = await checkChanged({
@@ -437,6 +447,11 @@ export async function checkGate(
       }
       checks.push(...result.checks);
       checkedStates += result.checkedStates;
+      signalled = result.checks.some(
+        (entry) =>
+          entry.status === "checked" &&
+          entry.summary.interruption?.reason === "signal",
+      );
       findingNameWarning ??= result.findingNameWarning;
     }
   } finally {

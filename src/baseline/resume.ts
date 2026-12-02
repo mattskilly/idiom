@@ -183,9 +183,10 @@ export async function tupleDirectory(
   return undefined;
 }
 
-type StoredMetadata = {
+type StoredMetadata = Record<string, unknown> & {
   failure?: { stage?: string } | null;
   layoutRepresentative?: string;
+  combination?: { equivalent: string[] };
   build?: { kind?: string; id?: string };
   expectations?: { passed?: boolean };
   colorSchemeAxis?: boolean;
@@ -436,6 +437,7 @@ export async function composeResumedRun(options: {
   await mkdir(staging, { recursive: true });
   try {
     const metadata = new Map<string, StoredMetadata | undefined>();
+    const relatives = new Map<string, string>();
     for (const tuple of source.selected) {
       const key = captureTupleKey(tuple);
       const from = carried.has(key)
@@ -449,6 +451,7 @@ export async function composeResumedRun(options: {
         recursive: true,
         errorOnExist: true,
       });
+      relatives.set(key, relative);
       metadata.set(
         key,
         (await readJson(join(staging, relative, "metadata.json"))) as
@@ -463,6 +466,93 @@ export async function composeResumedRun(options: {
       interrupted: interrupted.directory,
       partial: partial?.directory,
     });
+    // Resource expiry is state-wide, even when an earlier viewport/scheme
+    // was final in the interrupted run and wasn't selected for recapture.
+    // Use the partial run's terminal metadata as the failure template so no
+    // successful capture/design fields survive on a carried victim.
+    const expired = new Map<string, StoredMetadata>();
+    for (const tuple of partial?.record.selected ?? []) {
+      const entry = metadata.get(captureTupleKey(tuple));
+      if (entry?.failure?.stage === STATE_BUDGET_STAGE)
+        expired.set(tuple.state, entry);
+    }
+    if (expired.size > 0) {
+      if (combinations !== undefined) {
+        const before = combinations.collapsed.length;
+        combinations.collapsed = combinations.collapsed.filter(
+          (entry) =>
+            !expired.has(entry.state) && !expired.has(entry.sameAs.state),
+        );
+        combinations.captured += before - combinations.collapsed.length;
+      }
+      // Repair healthy carried layouts before deleting the representative's
+      // image. The interrupted source remains untouched for another resume.
+      for (const tuple of source.selected) {
+        const key = captureTupleKey(tuple);
+        const entry = metadata.get(key);
+        const relative = relatives.get(key);
+        if (!entry || relative === undefined || expired.has(tuple.state))
+          continue;
+        let changed = false;
+        if (
+          entry.layoutRepresentative &&
+          expired.has(entry.layoutRepresentative)
+        ) {
+          const representative = relatives.get(
+            captureTupleKey({
+              ...tuple,
+              state: entry.layoutRepresentative,
+            }),
+          );
+          const image = join(staging, relative, "screenshot.png");
+          if (representative !== undefined && !(await exists(image)))
+            await copyFile(
+              join(staging, representative, "screenshot.png"),
+              image,
+            );
+          delete entry.layoutRepresentative;
+          changed = true;
+        }
+        if (combinations !== undefined && entry.combination !== undefined) {
+          entry.combination.equivalent = combinations.collapsed
+            .filter(
+              (collapsed) =>
+                collapsed.sameAs.state === tuple.state &&
+                collapsed.viewport === tuple.viewport &&
+                collapsed.colorScheme === tuple.colorScheme,
+            )
+            .map((collapsed) => collapsed.combination);
+          changed = true;
+        }
+        if (changed)
+          await writeFile(
+            join(staging, relative, "metadata.json"),
+            `${JSON.stringify(entry, null, 2)}\n`,
+          );
+      }
+      for (const tuple of options.carried) {
+        const key = captureTupleKey(tuple);
+        const failure = expired.get(tuple.state);
+        const entry = metadata.get(key);
+        const relative = relatives.get(key);
+        if (!failure || !entry || relative === undefined) continue;
+        const replacement: StoredMetadata = {
+          ...failure,
+          viewport: entry.viewport,
+          colorScheme: tuple.colorScheme,
+          colorSchemeAxis: entry.colorSchemeAxis ?? false,
+        };
+        const directory = join(staging, relative);
+        await rm(directory, { recursive: true });
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          join(directory, "metadata.json"),
+          `${JSON.stringify(replacement, null, 2)}\n`,
+        );
+        await writeFile(join(directory, "console.jsonl"), "");
+        metadata.set(key, replacement);
+      }
+    }
     if (combinations !== undefined)
       await writeFile(
         join(staging, "combinations.json"),

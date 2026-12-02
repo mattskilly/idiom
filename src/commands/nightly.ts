@@ -164,10 +164,21 @@ export async function nightlyCommand(
     const file = validated.flows.find((entry) => entry.flow.id === id)?.file;
     return file === undefined ? undefined : relative(projectDirectory, file);
   };
+  let signalled = false;
   for (const flow of flows) {
+    // A flow stopped by a signal starts no further flow.
+    if (signalled) {
+      unchecked.push({
+        flow,
+        cause: "interrupted",
+        detail: "run interrupted before this flow started",
+      });
+      continue;
+    }
     try {
       const { summary, review } = await check({
         flow,
+        salvageInterrupted: true,
         project: projectDirectory,
         cwd: options.cwd,
         sinceBaseline: true,
@@ -176,6 +187,7 @@ export async function nightlyCommand(
         recordAgentCheck: false,
         dependencies: options.dependencies,
       });
+      if (summary.interruption?.reason === "signal") signalled = true;
       const findings = findingSchema
         .array()
         .parse(JSON.parse(await readFile(review.findingsPath, "utf8")));
@@ -216,7 +228,9 @@ export async function nightlyCommand(
         flow,
         status: "checked",
         newFindings: summary.findings.length,
-        ...(summary.verdict === "deferred" ? { deferred: true } : {}),
+        ...(summary.verdict === "deferred" || summary.erroredStates?.length
+          ? { deferred: true }
+          : {}),
         ...(summary.probeCoverage === undefined
           ? {}
           : { probeCoverage: summary.probeCoverage }),

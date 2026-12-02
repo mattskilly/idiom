@@ -12,6 +12,24 @@ export class StateBudgetExpired extends Error {
   }
 }
 
+/** One active state is stopped to give V8 heap pressure a chance to subside. */
+export class StateHeapExpired extends Error {
+  constructor(
+    readonly state: string,
+    readonly step: string,
+    readonly used: number,
+    readonly limit: number,
+    readonly threshold: number,
+  ) {
+    super(
+      `state ${state} expired during ${step}: heap watchdog usage ${used} bytes exceeded ${threshold * 100}% of ${limit} bytes`,
+    );
+    this.name = "StateHeapExpired";
+  }
+}
+
+export type StateExpiry = StateBudgetExpired | StateHeapExpired;
+
 type Timers = {
   set: (callback: () => void, ms: number) => unknown;
   clear: (handle: unknown) => void;
@@ -36,8 +54,8 @@ type Entry = {
 /**
  * Per-state time budgets. A state's clock runs only while some of its work
  * is in flight (the union of its spans across lanes and passes), so time
- * spent queued behind other states is not charged to it. With no limit
- * nothing is ever aborted.
+ * spent queued behind other states is not charged to it. Without a time
+ * limit, accounting still supports heap expiry.
  */
 export class StateBudgets {
   private entries = new Map<string, Entry>();
@@ -69,23 +87,62 @@ export class StateBudgets {
     }
     return entry;
   }
+  private abort(entry: Entry, reason: StateExpiry): void {
+    if (!entry.controller.signal.aborted) entry.controller.abort(reason);
+  }
   private expire(state: string, entry: Entry) {
-    if (entry.controller.signal.aborted || this.limitMinutes === undefined)
-      return;
-    entry.controller.abort(
-      new StateBudgetExpired(state, this.limitMinutes, entry.step),
+    if (this.limitMinutes !== undefined)
+      this.abort(
+        entry,
+        new StateBudgetExpired(state, this.limitMinutes, entry.step),
+      );
+  }
+  /** Stop one longest-running active state, allowing an earlier victim to drain first. */
+  expireLongest(
+    used: number,
+    limit: number,
+    threshold: number,
+  ): StateExpiry | undefined {
+    const entries = [...this.entries];
+    if (
+      entries.some(
+        ([, entry]) => entry.inFlight > 0 && entry.controller.signal.aborted,
+      )
+    )
+      return undefined;
+    const now = this.clock();
+    const spent = (entry: Entry) =>
+      entry.spent + Math.max(0, now - entry.since);
+    const victim = entries
+      .filter(
+        ([, entry]) => entry.inFlight > 0 && !entry.controller.signal.aborted,
+      )
+      .sort(
+        ([a, x], [b, y]) =>
+          spent(y) - spent(x) ||
+          x.since - y.since ||
+          (a < b ? -1 : a > b ? 1 : 0),
+      )[0];
+    if (victim === undefined) return undefined;
+    const [state, entry] = victim;
+    this.abort(
+      entry,
+      new StateHeapExpired(state, entry.step, used, limit, threshold),
     );
+    return this.expired(state);
   }
   /** Start a span of the state's work; the returned function ends it. */
   begin(state: string, step: string): () => void {
     const entry = this.entry(state);
     entry.step = step;
-    if (this.limitMs === undefined) return () => undefined;
     if (entry.inFlight === 0) {
       entry.since = this.clock();
-      const left = this.limitMs - entry.spent;
-      if (left <= 0) this.expire(state, entry);
-      else entry.timer = this.timers.set(() => this.expire(state, entry), left);
+      if (this.limitMs !== undefined && !entry.controller.signal.aborted) {
+        const left = this.limitMs - entry.spent;
+        if (left <= 0) this.expire(state, entry);
+        else
+          entry.timer = this.timers.set(() => this.expire(state, entry), left);
+      }
     }
     entry.inFlight += 1;
     let ended = false;
@@ -107,9 +164,12 @@ export class StateBudgets {
   signal(state: string): AbortSignal {
     return this.entry(state).controller.signal;
   }
-  expired(state: string): StateBudgetExpired | undefined {
+  expired(state: string): StateExpiry | undefined {
     const reason = this.entries.get(state)?.controller.signal.reason;
-    return reason instanceof StateBudgetExpired ? reason : undefined;
+    return reason instanceof StateBudgetExpired ||
+      reason instanceof StateHeapExpired
+      ? reason
+      : undefined;
   }
   /** Milliseconds the state has had work in flight so far. */
   spentMs(state: string): number {

@@ -226,8 +226,21 @@ test("minimal packed payload excludes repository-development inputs", async () =
   expect(files).not.toContain("bun.lock");
   const metadata = JSON.parse(
     await readFile(join(runtimeRoot, "package.json"), "utf8"),
-  ) as { dependencies: Record<string, string> };
+  ) as { version: string; dependencies: Record<string, string> };
   expect(metadata.dependencies).toHaveProperty("smol-toml");
+  // npm installs exactly the tested tree: the packed shrinkwrap is the
+  // committed one, which test/shrinkwrap.test.ts holds to bun.lock.
+  expect(files).toContain("npm-shrinkwrap.json");
+  const packedShrinkwrap = await readFile(
+    join(runtimeRoot, "npm-shrinkwrap.json"),
+    "utf8",
+  );
+  expect(packedShrinkwrap).toBe(
+    await readFile(join(repositoryRoot, "npm-shrinkwrap.json"), "utf8"),
+  );
+  expect(JSON.parse(packedShrinkwrap).packages[""].version).toBe(
+    metadata.version,
+  );
   expect(await readFile(runtimeEntry, "utf8")).toMatch(
     /^#!\/usr\/bin\/env node/,
   );

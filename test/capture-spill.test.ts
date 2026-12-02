@@ -7,7 +7,15 @@ import {
   writeTupleArtifacts,
 } from "../src/capture/artifacts.js";
 import { isSpilled, TupleSpill } from "../src/capture/spill.js";
-import type { RetainedResult } from "../src/capture/types.js";
+import type { ParkedResult, RetainedResult } from "../src/capture/types.js";
+import {
+  linkRecording,
+  recordingKey,
+} from "../src/checks/temporal-evidence.js";
+import type {
+  ActionTimelineArtifact,
+  ObservationArtifact,
+} from "../src/checks/types.js";
 import { flowSchema } from "../src/schemas/flow.js";
 
 const directories: string[] = [];
@@ -129,4 +137,57 @@ test("a spilled tuple writes the same artifacts as an in-memory one", async () =
     ]),
   );
   expect(await files(disk)).toEqual(written);
+});
+
+test("parked evidence loads back as the same JSON with every recording key", async () => {
+  const root = join(await directory(), ".spill");
+  const spill = new TupleSpill(root);
+  const motion = linkRecording({ name: "open menu", selector: "#m" }, "rec-m");
+  const action = linkRecording(
+    { id: "t1", source: "probe-click", name: "Menu", selector: "#m" },
+    "rec-t",
+  );
+  const observations = {
+    version: 2,
+    elements: [{ selector: "#m" }],
+    motion: { actions: [motion] },
+  } as unknown as ObservationArtifact;
+  const timelines = {
+    version: 1,
+    status: "ran",
+    actions: [action],
+  } as unknown as ActionTimelineArtifact;
+  const parked: ParkedResult = { ...result(), observations, timelines };
+  await spill.parkEvidence("home\0wide\0light", parked);
+  expect(isSpilled(parked.observations)).toBe(true);
+  expect(isSpilled(parked.timelines)).toBe(true);
+  const loaded = await spill.loadEvidence(parked);
+  expect(JSON.stringify(loaded.observations)).toBe(
+    JSON.stringify(observations),
+  );
+  expect(JSON.stringify(loaded.timelines)).toBe(JSON.stringify(timelines));
+  const [loadedMotion] = (
+    loaded.observations as unknown as { motion: { actions: object[] } }
+  ).motion.actions;
+  const [loadedAction] = loaded.timelines?.actions ?? [];
+  if (!loadedMotion || !loadedAction) throw new Error("evidence lost");
+  expect(recordingKey(loadedMotion)).toBe("rec-m");
+  expect(recordingKey(loadedAction)).toBe("rec-t");
+  // The carrier property never reaches loaded evidence.
+  expect(Object.getOwnPropertyNames(loadedAction).join()).toBe(
+    Object.getOwnPropertyNames(action).join(),
+  );
+  // A second park overwrites the earlier evidence.
+  const changed: ParkedResult = {
+    ...parked,
+    timelines: { ...timelines, actions: [] },
+  };
+  await spill.parkEvidence("home\0wide\0light", changed);
+  expect((await spill.loadEvidence(changed)).timelines?.actions).toEqual([]);
+  // A disposed spill parks nothing.
+  await spill.dispose();
+  const late: ParkedResult = { ...result(), observations };
+  await spill.parkEvidence("late", late);
+  expect(late.observations).toBe(observations);
+  await expect(access(root)).rejects.toThrow();
 });

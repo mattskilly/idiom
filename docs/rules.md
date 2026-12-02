@@ -139,7 +139,7 @@ The table applies only when the kind is declared, on the state or on its flow. A
 
 ### `missing-state`
 
-- **Catches:** A declared state that failed to capture or failed its `expect` block, and a declared color scheme that renders identically to the previous one across the whole flow.
+- **Catches:** A declared state that failed to capture or failed its `expect` block, and a declared color scheme that renders identically to the previous one across the whole flow. It stays silent for a state the host was too busy to capture, one the run budget never reached, or one Idiom itself errored on: those are unjudged, not findings.
 - **Why it matters:** If the state you meant to review never rendered, every other judgment about it is unreliable.
 - **Severity:** blocker.
 - **Source:** Craft convention: every declared state and color scheme must actually render.

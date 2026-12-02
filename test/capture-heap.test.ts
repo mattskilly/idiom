@@ -1,17 +1,26 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { PNG } from "pngjs";
 import { expect, test } from "vitest";
+import { runCapture } from "../src/capture/run.js";
+import { TIMELINE_LIMITS } from "../src/capture/timeline.js";
 import type {
   BrowserLauncher,
   BrowserTuple,
   TupleResult,
 } from "../src/capture/types.js";
+import type {
+  ActionTimeline,
+  ActionTimelineArtifact,
+} from "../src/checks/types.js";
 import { checkChanged } from "../src/commands/check-changed.js";
+import { flowSchema } from "../src/schemas/flow.js";
+import { projectSchema } from "../src/schemas/project.js";
 import { changedFixture } from "./changed-support.js";
+import { observation } from "./revealed-support.js";
 
 // `check --changed` used to keep every captured state's screenshot, DOM and
 // axe results on the heap until the run ended, so a large flow under probes
@@ -157,4 +166,159 @@ test("check --changed heap stays flat as captured states grow (10 vs 40 states)"
   // Released structurally, not by luck: at the last capture call at most
   // one lane's earlier payload (plus the one in flight) is still alive.
   expect(large.liveAtLast).toBeLessThanOrEqual(2);
+}, 240_000);
+
+/**
+ * One state's evidence: v2 observations with large element and probe output
+ * and a large action timeline, ~3 MB of distinct strings per state.
+ */
+function evidence(state: string) {
+  // A fresh flat string per call: no two states share their text.
+  const text = (seed: string) =>
+    Buffer.alloc(1024, `${state} ${seed} `).toString();
+  const observations = observation([], {
+    elements: Array.from({ length: 1000 }, (_, i) => ({
+      selector: `#e${i}`,
+      text: text(`e${i}`),
+    })) as never,
+    probe: {
+      status: "ran",
+      results: Array.from({ length: 50 }, (_, i) => ({
+        selector: `#c${i}`,
+        name: `control ${i}`,
+        persistent: false,
+        status: "completed" as const,
+        effects: Array.from({ length: 20 }, (_, j) => text(`c${i}.${j}`)),
+      })) as never,
+    },
+  });
+  const timelines: ActionTimelineArtifact = {
+    version: 1,
+    status: "ran",
+    limits: TIMELINE_LIMITS,
+    truncated: { actions: 0 },
+    actions: Array.from({ length: 1000 }, (_, i) => ({
+      ...({} as ActionTimeline),
+      id: `a${i}`,
+      source: "probe-click",
+      kind: "click",
+      name: text(`a${i}`),
+      requests: [],
+    })) as never,
+  };
+  return { observations, timelines };
+}
+
+type EvidencePeak = {
+  heapUsed: number;
+  /** Earlier states' observations still alive at the last capture call. */
+  liveAtLast: number;
+  /** Observations still alive once every pass has finished. */
+  liveAfterPasses: number;
+};
+
+async function measureEvidence(states: number): Promise<EvidencePeak> {
+  const f = await changedFixture({}, states);
+  try {
+    const project = projectSchema.parse(
+      JSON.parse(
+        await readFile(join(f.directory, ".idiom/project.json"), "utf8"),
+      ),
+    );
+    const flow = flowSchema.parse(
+      JSON.parse(
+        await readFile(join(f.directory, ".idiom/flows/site.json"), "utf8"),
+      ),
+    );
+    const returned: WeakRef<object>[] = [];
+    const digests = new Map<string, string>();
+    const peak: EvidencePeak = {
+      heapUsed: 0,
+      liveAtLast: 0,
+      liveAfterPasses: 0,
+    };
+    const alive = () => returned.filter((ref) => ref.deref()).length;
+    const sample = () => {
+      gc();
+      peak.heapUsed = Math.max(peak.heapUsed, process.memoryUsage().heapUsed);
+    };
+    let hostReads = 0;
+    const result = await runCapture({
+      projectDirectory: f.directory,
+      project,
+      flow,
+      dependencies: {
+        readHost: () => {
+          hostReads += 1;
+          // The second read follows every pass and precedes the writers.
+          if (hostReads === 2) {
+            sample();
+            peak.liveAfterPasses = alive();
+          }
+          return { load: [0, 0, 0], coreCount: 8 };
+        },
+        measureReadyUrl: async () => 1,
+        browserLauncher: async () => ({
+          version: "Heap fixture",
+          close: async () => {},
+          capture: async (tuple: BrowserTuple): Promise<TupleResult> => {
+            sample();
+            peak.liveAtLast = alive();
+            const { observations, timelines } = evidence(tuple.state.id);
+            returned.push(new WeakRef(observations), new WeakRef(timelines));
+            // Only digests are kept; the test must not retain the evidence.
+            digests.set(tuple.state.id, digest(observations, timelines));
+            return {
+              ok: true,
+              status: 200,
+              dom: "<main></main>",
+              screenshot: SHOT,
+              console: [],
+              axe: { violations: [] },
+              observations,
+              timelines,
+              mismatches: [],
+              startedAt: "2026-12-01T00:00:00.000Z",
+              endedAt: "2026-12-01T00:00:00.000Z",
+            };
+          },
+        }),
+      },
+    });
+    // The published run carries exactly what the browser returned.
+    for (const id of ["s0", `s${states - 1}`]) {
+      const tuple = join(result.runDirectory, id, "wide");
+      const read = async (name: string) =>
+        JSON.parse(await readFile(join(tuple, name), "utf8"));
+      expect(
+        digest(await read("observations.json"), await read("timelines.json")),
+      ).toBe(digests.get(id));
+    }
+    await expect(access(join(result.runDirectory, ".spill"))).rejects.toThrow();
+    return peak;
+  } finally {
+    await f.cleanup();
+  }
+}
+
+function digest(observations: unknown, timelines: unknown): string {
+  return createHash("sha1")
+    .update(JSON.stringify([observations, timelines]))
+    .digest("hex");
+}
+
+test("capture heap stays flat as states with large observations and timelines grow (10 vs 40 states)", async () => {
+  const small = await measureEvidence(10);
+  const large = await measureEvidence(40);
+  const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  const payload = JSON.stringify(Object.values(evidence("s0"))).length;
+  console.info(
+    `capture evidence heap: payload ${mb(payload)}/state; heapUsed ${mb(small.heapUsed)} → ${mb(large.heapUsed)}`,
+  );
+  // 30 more states would add ~30 payloads if every state's evidence stayed.
+  expect(large.heapUsed - small.heapUsed).toBeLessThan(3 * payload);
+  // Released structurally: at the last capture call at most one earlier
+  // state's evidence (two objects) is alive, and none once passes finish.
+  expect(large.liveAtLast).toBeLessThanOrEqual(2);
+  expect(large.liveAfterPasses).toBe(0);
 }, 240_000);

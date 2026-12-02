@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -18,6 +18,12 @@ import {
   startServer,
 } from "../capture/process.js";
 import { sourceStatus } from "../capture/resolve.js";
+import {
+  PARTIAL_REPORT,
+  recoverInterruptedRun,
+} from "../capture/run-lifecycle.js";
+import { runProgress, tupleLabel } from "../capture/run-progress.js";
+import { loadRunRecord, type RunRecord } from "../capture/run-record.js";
 import { serverFailureHint } from "../capture/server-diagnosis.js";
 import {
   type LeftoverServer,
@@ -65,10 +71,27 @@ export type DoctorStep = {
   hint?: string | undefined;
 };
 
+/** The newest check of a flow stopped before it finished. */
+export type InterruptedRun = {
+  runId: string;
+  flow: string;
+  reason: "signal" | "process-gone" | "capture-failed";
+  endedAt?: string | undefined;
+  finished: number;
+  total: number;
+  inProgress: Array<
+    import("../capture/scope.js").Coordinate & {
+      phase: import("../capture/run-progress.js").RunPhase;
+    }
+  >;
+};
+
 export type DoctorReport = {
   flow?: string | undefined;
   ok: boolean;
   steps: DoctorStep[];
+  /** Flows whose newest run was interrupted; advisory, never affects `ok`. */
+  interruptedRuns?: InterruptedRun[] | undefined;
   /** Servers an earlier, killed run left behind; present only when any were found. */
   leftovers?: LeftoverServer[] | undefined;
   failure?: RunFailureJson | undefined;
@@ -155,6 +178,7 @@ export async function runDoctor(options: {
   const steps: DoctorStep[] = [];
   let conditions: DoctorCondition[] = [];
   let leftovers: LeftoverServer[] = [];
+  let interruptedRuns: InterruptedRun[] = [];
   let failure: RunFailure | undefined;
   const inherited = options.dependencies?.inheritedEnvironment ?? process.env;
   const processDependencies = options.dependencies?.process;
@@ -191,6 +215,7 @@ export async function runDoctor(options: {
       ok: failure === undefined,
       steps: ordered,
       ...(leftovers.length === 0 ? {} : { leftovers }),
+      ...(interruptedRuns.length === 0 ? {} : { interruptedRuns }),
       ...(failure === undefined ? {} : { failure: failure.failureJson() }),
       ...(surfaces === undefined ? {} : { surfaces }),
       ...(conditions.length === 0 ? {} : { conditions }),
@@ -245,6 +270,14 @@ export async function runDoctor(options: {
     ms: config.ms,
     detail: `${validated.flows.length} flow(s) valid`,
   });
+  interruptedRuns = await findInterruptedRuns(
+    join(
+      validated.stateProjectDirectory ?? validated.projectDirectory,
+      ".idiom",
+      "reports",
+    ),
+    validated.flows.map((entry) => entry.flow.id),
+  );
 
   // A server an earlier, killed run left on the port is stopped before the
   // port step probes it.
@@ -637,4 +670,70 @@ async function storedDoctorConditions(
   } catch {
     return [];
   }
+}
+
+/**
+ * Each flow's newest run, when it was interrupted. A run left `running` by a
+ * process that is gone is sealed first, as the next check would.
+ */
+export async function findInterruptedRuns(
+  reports: string,
+  flows: readonly string[],
+): Promise<InterruptedRun[]> {
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await readdir(reports, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const newest = new Map<string, RunRecord>();
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const directory = join(reports, entry.name);
+    try {
+      await recoverInterruptedRun(directory, { diagnostic: () => undefined });
+      const record = await loadRunRecord(directory);
+      if (record?.status === undefined || !flows.includes(record.flow))
+        continue;
+      const held = newest.get(record.flow);
+      if (
+        held === undefined ||
+        (record.startedAt ?? "") > (held.startedAt ?? "") ||
+        ((record.startedAt ?? "") === (held.startedAt ?? "") &&
+          (record.runId ?? "") > (held.runId ?? ""))
+      )
+        newest.set(record.flow, record);
+    } catch {
+      // Not a lifecycle run doctor can read.
+    }
+  }
+  return flows.flatMap((flow): InterruptedRun[] => {
+    const record = newest.get(flow);
+    if (record?.status !== "interrupted") return [];
+    const progress = runProgress(record);
+    return [
+      {
+        runId: record.runId ?? "",
+        flow,
+        reason: record.interruption?.reason ?? "process-gone",
+        ...(record.endedAt === undefined ? {} : { endedAt: record.endedAt }),
+        finished: progress.finished.length,
+        total: progress.total,
+        inProgress: progress.inProgress,
+      },
+    ];
+  });
+}
+
+export function interruptedRunLine(run: InterruptedRun): string {
+  const running =
+    run.inProgress.length === 0
+      ? ""
+      : ` with ${run.inProgress
+          .slice(0, 3)
+          .map((tuple) => `${tupleLabel(tuple)} in progress (${tuple.phase})`)
+          .join(
+            ", ",
+          )}${run.inProgress.length > 3 ? ` and ${run.inProgress.length - 3} more` : ""}`;
+  return `Last check of ${run.flow} (${run.runId}) stopped (${run.reason})${running}; ${run.finished} of ${run.total} finished. Partial list: .idiom/reports/${run.runId}/${PARTIAL_REPORT}`;
 }

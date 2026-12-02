@@ -17,6 +17,7 @@ import {
 import { parseProductComparables } from "../brief/comparables.js";
 import type { BriefInstructionOutcome } from "../brief/instruction.js";
 import { sanitizeCritiqueDiagnostic } from "../critique/claude-code.js";
+import { setupRefusal } from "../errors.js";
 import {
   type GenerateFlow,
   type Generation,
@@ -57,6 +58,7 @@ export {
 
 import { type Confirmation, defaultConfirmation } from "../confirmation.js";
 import { DESIGN_QA_LINES } from "../wiring/instructions.js";
+import { validateWiringOptions } from "../wiring/plan.js";
 import { runWiring, wiringSummaryLines } from "../wiring/run.js";
 import type {
   WiringDependencies,
@@ -292,7 +294,11 @@ async function atomicReplaceConfig(
   content: string,
 ): Promise<void> {
   if ((await readFile(path, "utf8")) !== expected)
-    throw new Error(`${path} changed after confirmation`);
+    throw setupRefusal(
+      "changed-after-confirmation",
+      `${path} changed after confirmation`,
+      "rerun idiom init --flows to review the current file",
+    );
   await applyWrites(dirname(path), [{ path: basename(path), content }]);
 }
 
@@ -391,6 +397,8 @@ export async function initProject(options: {
       stdout.write(message);
     });
   const wiringOptions = options.wiring ?? {};
+  // A flag conflict is refused before anything is written.
+  validateWiringOptions(wiringOptions);
   const wire = async () => {
     result.wiring = await runWiring(
       projectDirectory,
@@ -446,10 +454,24 @@ export async function initProject(options: {
     return withViewportSuggestion(result);
   }
   if (wiringOptions.wire) {
-    const project = await inspect(projectDirectory, ".idiom/project.json");
+    let project: Entry;
+    try {
+      project = await inspect(projectDirectory, ".idiom/project.json");
+    } catch (error) {
+      // inspect's own protected-path refusal has no errno code; real I/O
+      // failures keep their stack.
+      if (!(error instanceof Error) || "code" in error) throw error;
+      throw setupRefusal(
+        "protected-path",
+        `idiom init --wire cannot read .idiom/project.json: ${error.message}`,
+        "make .idiom a regular directory, then rerun idiom init --wire",
+      );
+    }
     if (project.kind !== "file")
-      throw new Error(
-        "idiom init --wire needs an initialized project (.idiom/project.json). Run idiom init first.",
+      throw setupRefusal(
+        "no-project",
+        "idiom init --wire needs an initialized project (.idiom/project.json)",
+        "run idiom init first, then rerun idiom init --wire",
       );
     result.mode = "wire";
     await wire();
@@ -580,8 +602,10 @@ export async function initProject(options: {
       for (const directory of [".idiom", ".idiom/flows"]) {
         const entry = await lstat(join(projectDirectory, directory));
         if (!entry.isDirectory() || entry.isSymbolicLink())
-          throw new Error(
+          throw setupRefusal(
+            "protected-path",
             `${directory} must be a regular directory for flow generation`,
+            "replace it with a regular directory (not a symlink), then rerun idiom init --flows",
           );
       }
       const file = join(projectDirectory, relativePath);
@@ -644,8 +668,10 @@ export async function initProject(options: {
         ) {
           const content = await chooseContent();
           if ((await entrySnapshot(file)) !== snapshot)
-            throw new Error(
-              `${relativePath} changed after confirmation; rerun init`,
+            throw setupRefusal(
+              "changed-after-confirmation",
+              `${relativePath} changed after confirmation`,
+              "rerun idiom init --flows to review the current file",
             );
           await atomicReplaceConfig(file, existing, content);
           result.replaced.push(relativePath);

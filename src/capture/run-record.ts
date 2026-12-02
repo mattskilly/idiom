@@ -56,6 +56,29 @@ export const runRecordSchema = z
      * resumed capture can keep them. Completed tuples may still be pre-probe.
      */
     finalTuples: z.array(coordinateSchema).optional(),
+    /** Tuples whose pass had started and not ended at the last write. */
+    inProgress: z
+      .array(
+        coordinateSchema
+          .extend({
+            phase: z.enum(["capture", "probe", "design"]),
+            startedAt: z.string().datetime(),
+          })
+          .strict(),
+      )
+      .optional(),
+    /**
+     * Checkpointed tuples that still owed work at the last write: a probe
+     * round, a timeout retry or a design reference. The rest hold the
+     * evidence a complete run would publish.
+     */
+    owedTuples: z
+      .array(
+        coordinateSchema
+          .extend({ work: z.enum(["probe", "retry", "design"]) })
+          .strict(),
+      )
+      .optional(),
     interruption: z
       .object({
         reason: z.enum(["signal", "process-gone", "capture-failed"]),
@@ -242,6 +265,17 @@ export const runRecordSchema = z
     subset(record.selected, record.declared, "selected");
     subset(record.completedTuples ?? [], record.selected, "completed");
     subset(record.finalTuples ?? [], record.selected, "final");
+    subset(record.inProgress ?? [], record.selected, "in-progress");
+    subset(record.owedTuples ?? [], record.completedTuples ?? [], "owed");
+    if (
+      record.status === "complete" &&
+      ((record.inProgress?.length ?? 0) > 0 ||
+        (record.owedTuples?.length ?? 0) > 0)
+    )
+      ctx.addIssue({
+        code: "custom",
+        message: "a complete run has no work in progress or owed",
+      });
     if (
       record.status !== undefined &&
       (!record.runId ||

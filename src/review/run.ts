@@ -7,6 +7,7 @@ import type { CaptureExecutionContext } from "../capture/execution-context.js";
 import { snapshotSource } from "../capture/resolve.js";
 import type { CaptureDependencies } from "../capture/run.js";
 import { runCapture } from "../capture/run.js";
+import { grantInterruptedRun } from "../capture/run-lifecycle.js";
 import type { RunRecord } from "../capture/run-record.js";
 import type { CaptureScope } from "../capture/scope.js";
 import type { RunTimings } from "../capture/timings.js";
@@ -63,7 +64,7 @@ import {
 import { tupleDesigns } from "../design/evidence.js";
 import { appliedDecisions } from "../digest/decisions.js";
 import type { AppliedDecision } from "../digest/record.js";
-import { IdiomError } from "../errors.js";
+import { IdiomError, RunFailure } from "../errors.js";
 import { contractAuthorizer } from "../interaction-contract/authorization.js";
 import { compareInteractions } from "../interaction-contract/compare.js";
 import type { InteractionContract } from "../interaction-contract/schema.js";
@@ -180,6 +181,10 @@ export type ReviewDependencies = {
 };
 
 export type ReviewRunResult = PaintedCoverageReport & {
+  /** Set when capture was interrupted and only the finished tuples were judged. */
+  incomplete?:
+    | (import("./artifacts.js").LoadedIncomplete & { cause: string })
+    | undefined;
   interactionContract?: InteractionContract | undefined;
   receiptBaseline?: import("../baseline/schema.js").BaselineRecord | undefined;
   rulesRun: import("../checks/types.js").DeterministicCheckId[];
@@ -475,6 +480,8 @@ export async function runReview(options: {
       "--probe-budget cannot be combined with --from or --latest; it requires a fresh capture",
     );
   let runDirectory: string;
+  let interrupted: { runDirectory: string; completed: number } | undefined;
+  let interruptionCause: string | undefined;
   if (options.latest === true && options.from !== undefined)
     throw new IdiomError("--latest and --from are mutually exclusive");
   if (options.latest === true) {
@@ -515,11 +522,32 @@ export async function runReview(options: {
         ? {}
         : { leasedServer: options.leasedServer }),
       inputIdentity: options.inputIdentity,
+      onInterrupted: (run) => {
+        interrupted = run;
+      },
       dependencies: options.dependencies?.capture,
-    }).catch((error) => {
+    }).catch((error): { runDirectory: string } => {
       checkCancelled();
       if (error instanceof Error && error.name === "AbortError") throw error;
       if (sweepMode) throw new SweepCaptureError(error);
+      // Inside check's salvage scope, a run that kept some tuples is reviewed
+      // for what finished; anything earlier keeps its own failure.
+      const run = interrupted as
+        | { runDirectory: string; completed: number }
+        | undefined;
+      // A setup failure (RunFailure) keeps its own exit and hint.
+      if (
+        !(error instanceof RunFailure) &&
+        run !== undefined &&
+        run.completed > 0 &&
+        grantInterruptedRun(run.runDirectory)
+      ) {
+        const message = error instanceof Error ? error.message : String(error);
+        interruptionCause =
+          message.split("\n").find((line) => line.trim() !== "") ??
+          "capture stopped";
+        return { runDirectory: run.runDirectory };
+      }
       throw error;
     });
     runDirectory = capture.runDirectory;
@@ -1028,7 +1056,19 @@ export async function runReview(options: {
       join(runDirectory, "interaction-contract.json"),
       `${JSON.stringify(interactionContract, null, 2)}\n`,
     );
+  const incomplete =
+    loaded.incomplete === undefined
+      ? undefined
+      : {
+          ...loaded.incomplete,
+          cause:
+            interruptionCause ??
+            (loaded.incomplete.reason === "signal"
+              ? `interrupted by ${loaded.incomplete.signal ?? "a signal"}`
+              : "capture failed"),
+        };
   const reportOptions = {
+    ...(incomplete === undefined ? {} : { incomplete }),
     interactionContract,
     humanFound,
     now: options.dependencies?.now?.() ?? new Date(),
@@ -1175,6 +1215,7 @@ export async function runReview(options: {
   }
   checkCancelled();
   return {
+    ...(incomplete === undefined ? {} : { incomplete }),
     interactionContract,
     surfaceKinds,
     ...(issueRankingContext === undefined ? {} : { issueRankingContext }),

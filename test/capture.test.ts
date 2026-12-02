@@ -1069,6 +1069,122 @@ test("probe rounds merge raw identities and completed failure keys before redact
   }
 });
 
+test("a later probe round receives failure keys copied from another state's held replay", async () => {
+  const f = await productionFixture();
+  const ledger = createReplayLedger();
+  const rounds = new Map<string, number>();
+  const received: string[][] = [];
+  let keys: string[] = [];
+  const request: ActionTimeline["requests"][number] = {
+    method: "GET",
+    path: "/api/load",
+    resourceType: "fetch",
+    startTime: 0,
+    endTime: 10,
+    status: 200,
+    outcome: "ok",
+  };
+  const completedKey = failureKey("#load", [request]);
+  const actions = ["load", "next", "finish"].map((name, index) => ({
+    ...textTimeline(name),
+    stepIndex: index + 1,
+    requests: [request],
+  }));
+  try {
+    const run = await runCapture({
+      projectDirectory: f.directory,
+      project: f.project,
+      flow: flowSchema.parse({
+        ...f.flow,
+        states: ["a", "b"].map((id) => ({
+          id,
+          description: id,
+          url: "/",
+          steps: actions.map((action) => ({
+            action: "click",
+            selector: `#${action.name}`,
+          })),
+          expect: {},
+        })),
+      }),
+      dependencies: {
+        readHost: () => ({ load: [0, 0, 0], coreCount: 4 }),
+        replayLedger: {
+          ...ledger,
+          plan(partition, states) {
+            ledger.plan(partition, states);
+            keys = states[0]?.keys ?? [];
+          },
+        },
+        browserLauncher: async () => ({
+          version: "Fixture browser",
+          planProbes: true,
+          close: async () => {},
+          capture: async (tuple) => {
+            const enumerating = tuple.enumerateProbe === true;
+            const state = tuple.state.id;
+            if (!enumerating) {
+              const round = (rounds.get(state) ?? 0) + 1;
+              rounds.set(state, round);
+              if (state === "b")
+                received.push([...(tuple.failureReplays ?? [])]);
+              const partition = `${tuple.viewport.name}\0${tuple.colorScheme}`;
+              for (const [index, key] of keys.entries()) {
+                // Leave a's third step unfinished in round one: the real
+                // ledger hands it to b, after b receives a's first replay.
+                if (index === 2 && round === 1) continue;
+                if (ledger.owner(partition, key) !== state) continue;
+                const action = actions[index];
+                if (!action) throw new Error("missing replay action");
+                ledger.record(
+                  partition,
+                  key,
+                  state,
+                  [{ ...action, source: "failure-replay" }],
+                  index === 0 ? [completedKey] : [],
+                );
+              }
+            }
+            return {
+              ...textCapture("<body>ready</body>"),
+              observations: {
+                ...emptyObservations(),
+                version: 2,
+                maskMembership: [],
+                probe: {
+                  status: "ran",
+                  results: [],
+                  failureReplay: {
+                    mode: "status",
+                    status: 500,
+                    feedbackWithinMs: 2000,
+                    queued: 0,
+                    ran: 0,
+                    completed:
+                      !enumerating && state === "a" ? [completedKey] : [],
+                    notes: [],
+                  },
+                },
+              },
+              timelines: {
+                version: 1,
+                status: "ran",
+                limits: TIMELINE_LIMITS,
+                truncated: { actions: 0 },
+                actions: enumerating ? actions : [],
+              },
+            };
+          },
+        }),
+      },
+    });
+    expect(run.counts).toEqual({ total: 2, passed: 2, failed: 0 });
+    expect(received).toEqual([[], [completedKey]]);
+  } finally {
+    await rm(f.directory, { recursive: true, force: true });
+  }
+});
+
 test("setup-derived path suffixes keep their bytes and drop the query and fragment", () => {
   const navigationUrl =
     "http://127.0.0.1:3107/book/private-slug/api%2Fv1?tz=America/New_York#top";
@@ -2209,9 +2325,12 @@ test("SIGTERM during a production build cleans the process, data, output and res
       interruption: { reason: "signal", signal: "SIGTERM" },
       completedTuples: [],
     });
+    // No tuple evidence: only the record and its partial list.
     expect(
-      await readdir(join(f.directory, ".idiom", "reports", "interrupted")),
-    ).toEqual(["run.json"]);
+      (
+        await readdir(join(f.directory, ".idiom", "reports", "interrupted"))
+      ).sort(),
+    ).toEqual(["partial-report.json", "run.json"]);
   } finally {
     await rm(f.directory, { recursive: true, force: true });
   }

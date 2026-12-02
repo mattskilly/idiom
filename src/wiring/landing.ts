@@ -1,8 +1,8 @@
-import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
 import type { AutobuildFeatures } from "../autobuild/version.js";
 import { isValidAutobuildPath, structuralMask } from "../autobuild/wiring.js";
 import { markedBlock, markers, newlineOf, sectionSpan } from "./sections.js";
+import { sameToml } from "./toml.js";
 import type { Writer } from "./types.js";
 
 export const LANDING_REASON =
@@ -157,17 +157,17 @@ export function landingWriter(
     ...(paths ? { paths: [...paths] } : {}),
   };
   if (
-    !isDeepStrictEqual(rest, resultRest) ||
+    !sameToml(rest, resultRest) ||
     result[other] !== undefined ||
     !Array.isArray(resultRules) ||
-    !isDeepStrictEqual(resultRules[0], expected) ||
-    !isDeepStrictEqual(resultRules.slice(1), rules)
+    !sameToml(resultRules[0], expected) ||
+    !sameToml(resultRules.slice(1), rules)
   )
     throw new Error(
       "Merge-rule edit would change unrelated configuration; add the rule manually",
     );
   const reason = [LANDING_REASON, ...notes].join(" ");
-  if (owned && isDeepStrictEqual(original, result) && source === candidate)
+  if (owned && sameToml(original, result) && source === candidate)
     return { candidate: source, reason };
   return { candidate, reason };
 }

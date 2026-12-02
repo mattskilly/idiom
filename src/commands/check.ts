@@ -35,7 +35,7 @@ import { type CheckTiming, checkTiming } from "../capture/timings.js";
 import type { ProductionBuild } from "../capture/types.js";
 import type { PaintedCoverageReport } from "../checks/painted.js";
 import { projectChecksConfig } from "../checks/project-config.js";
-import { isDeferredFailure } from "../checks/types.js";
+import { isUnjudgedFailure } from "../checks/types.js";
 import { briefCoverageLines } from "../coverage/briefs.js";
 import { probeCoverageLines } from "../coverage/probe.js";
 import {
@@ -87,6 +87,7 @@ import { surfaceKindCountsLine } from "../surface-kind.js";
 
 export type { CheckGroup } from "../review/summary.js";
 
+import { withInterruptedRunScope } from "../capture/run-lifecycle.js";
 import { preflightRun, validateForRun } from "../preflight.js";
 import type { ReviewOutcome } from "../review/report.js";
 import {
@@ -115,6 +116,33 @@ export type CheckSummary = PaintedCoverageReport & {
   timedOutTuples?: import("../capture/scope.js").Coordinate[] | undefined;
   /** `check --changed`: tuples its run budget stopped before their state started. */
   budgetTuples?: import("../capture/scope.js").Coordinate[] | undefined;
+  /** States with capture errors or expired resource budgets: unjudged, never passing. */
+  erroredStates?:
+    | Array<
+        import("../capture/scope.js").Coordinate & {
+          message: string;
+          /** Set when the run was interrupted before this state finished. */
+          unfinished?:
+            | import("../capture/run-progress.js").UnfinishedKind
+            | undefined;
+        }
+      >
+    | undefined;
+  /** The capture was interrupted; only its finished states were judged. */
+  interruption?:
+    | {
+        reason: "signal" | "process-gone" | "capture-failed";
+        signal?: "SIGINT" | "SIGTERM" | undefined;
+        cause: string;
+        finished: number;
+        total: number;
+        inProgress: Array<
+          import("../capture/scope.js").Coordinate & {
+            phase: import("../capture/run-progress.js").RunPhase;
+          }
+        >;
+      }
+    | undefined;
   scope?: import("../capture/run-record.js").RunRecord | undefined;
   timings?: import("../capture/timings.js").RunTimings | undefined;
   /** Wall clock and per-phase breakdown; the CLI's last `Timing:` line. */
@@ -255,6 +283,12 @@ const order = sharedSeverityRank;
 export type CheckOptions = {
   ref?: string | undefined;
   /**
+   * Review the finished tuples of a capture a signal or capture failure
+   * interrupted, instead of failing: the only consumer of such a run. The
+   * CLI's check, `--changed` and `--gate`, and nightly, set it.
+   */
+  salvageInterrupted?: boolean | undefined;
+  /**
    * `--stress`: the configured profiles (every one by default); a profile
    * name runs that one. Unset, `checks.stress.gate` decides.
    */
@@ -327,6 +361,14 @@ export async function checkWithReview(
     recordAgentCheck?: boolean;
   },
 ): Promise<{ summary: CheckSummary; review: ReviewRunResult }> {
+  if (
+    options.salvageInterrupted === true &&
+    options.ref === undefined &&
+    options.executionContext === undefined
+  )
+    return withInterruptedRunScope(() =>
+      checkWithReview({ ...options, salvageInterrupted: false }),
+    );
   if (options.ref !== undefined) {
     const conflicts = [
       options.from !== undefined && "--from",
@@ -375,6 +417,7 @@ export async function checkWithReview(
     comparison,
     comparisonUnavailable,
     stress,
+    salvageInterrupted: _salvage,
     ...reviewOptions
   } = options;
   const selectors = [
@@ -509,8 +552,9 @@ export async function checkWithReview(
   );
   const captureFailures = completeness.failures;
   const ordinaryFailure = captureFailures.some(
-    (failure) => !isDeferredFailure(failure),
+    (failure) => !isUnjudgedFailure(failure),
   );
+  const erroredFailures = captureFailures.filter((failure) => failure.errored);
   const hostDeferred = (result.scope?.deferredTuples?.length ?? 0) > 0;
   const budgetTuples = result.scope?.budgetTuples ?? [];
   let baselineNotRecorded: BaselineNotRecorded | undefined;
@@ -524,6 +568,11 @@ export async function checkWithReview(
     if (hostDeferred && !ordinaryFailure)
       baselineNotApplied =
         "baseline not applied: host busy; initialization did not occur because review is deferred";
+    else if (erroredFailures.length > 0 && !ordinaryFailure)
+      baselineNotApplied =
+        result.incomplete !== undefined
+          ? "baseline not applied: the run was interrupted; initialization did not occur because review is incomplete"
+          : `baseline not applied: ${erroredFailures.length} state(s) errored; initialization did not occur because review is incomplete`;
     else
       baselineNotRecorded = baselineGapDiagnostic(
         captureFailures,
@@ -728,6 +777,29 @@ export async function checkWithReview(
     summary.verdict = "deferred";
     summary.budgetTuples = budgetTuples;
   }
+  // Capture errors and expired state budgets are unjudged. Findings elsewhere
+  // still block first and `--deferred warn` never waives these failures.
+  if (erroredFailures.length)
+    summary.erroredStates = erroredFailures.map(
+      ({ state, viewport, colorScheme, message, unfinished }) => ({
+        state,
+        viewport,
+        colorScheme,
+        message,
+        ...(unfinished === undefined ? {} : { unfinished }),
+      }),
+    );
+  if (result.incomplete !== undefined)
+    summary.interruption = {
+      reason: result.incomplete.reason,
+      ...(result.incomplete.signal === undefined
+        ? {}
+        : { signal: result.incomplete.signal }),
+      cause: result.incomplete.cause,
+      finished: result.incomplete.finished,
+      total: result.incomplete.total,
+      inProgress: result.incomplete.inProgress,
+    };
   if (captureFailures.length) summary.captureFailures = captureFailures;
   if (brokenCoverage.length) summary.brokenCoverage = brokenCoverage;
   if (baselineNotRecorded) summary.baselineNotRecorded = baselineNotRecorded;
@@ -995,13 +1067,62 @@ function renderCheckSummaryBody(
       /clean — no (?:open|new) deterministic findings/,
       "deferred — review incomplete",
     );
+  else if (summary.interruption !== undefined)
+    output = output.replace(
+      /clean — no (?:open|new) deterministic findings/,
+      `incomplete — run stopped (${summary.interruption.cause}); ${summary.interruption.finished} of ${summary.interruption.total} finished, ${summary.interruption.total - summary.interruption.finished} not judged`,
+    );
+  else if (summary.erroredStates?.length)
+    output = output.replace(
+      /clean — no (?:open|new) deterministic findings/,
+      `incomplete — ${summary.erroredStates.length} state(s) errored and were not judged`,
+    );
+  const gaps = (summary.captureFailures ?? []).filter(
+    (failure) => failure.errored !== true,
+  );
+  const errored = (summary.erroredStates ?? []).filter(
+    (tuple) => tuple.unfinished === undefined,
+  );
+  const unfinished = (summary.erroredStates ?? []).filter(
+    (tuple) =>
+      tuple.unfinished !== undefined && tuple.unfinished !== "not-started",
+  );
+  const notStarted = (summary.erroredStates ?? []).filter(
+    (tuple) => tuple.unfinished === "not-started",
+  ).length;
   output = [
     ...(summary.coverage?.runDiagnostics ?? []),
     output,
-    ...(summary.captureFailures?.length
+    ...(unfinished.length || notStarted
+      ? [
+          "Unfinished states:",
+          ...unfinished
+            .slice(0, 20)
+            .map(
+              (tuple) =>
+                `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.message}`,
+            ),
+          ...(unfinished.length > 20
+            ? [`  … and ${unfinished.length - 20} more`]
+            : []),
+          ...(notStarted
+            ? [`  ${notStarted} state(s) not started: the run stopped first`]
+            : []),
+        ]
+      : []),
+    ...(errored.length
+      ? [
+          "Errored states:",
+          ...errored.map(
+            (tuple) =>
+              `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: errored: ${tuple.message}`,
+          ),
+        ]
+      : []),
+    ...(gaps.length
       ? [
           "Coverage gaps:",
-          ...summary.captureFailures.map(
+          ...gaps.map(
             (tuple) =>
               `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.stage}: ${tuple.message}`,
           ),

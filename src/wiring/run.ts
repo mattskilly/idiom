@@ -1,6 +1,7 @@
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { defaultConfirmation } from "../confirmation.js";
+import { setupRefusal } from "../errors.js";
 import { applyWrites, unchanged } from "../skills/paths.js";
 import { CLAUDE_HOOK_REMOVAL } from "./claude-hook.js";
 import { defaultSelection, planWiring, validateWiringOptions } from "./plan.js";
@@ -51,7 +52,11 @@ export const defaultWiringSelection: SelectWiring = async ({
         id !== "advance" &&
         !(WIRING_SURFACES as readonly string[]).includes(id)
       )
-        throw new Error(`Unknown wiring selection: ${id}`);
+        throw setupRefusal(
+          "invalid-options",
+          `Unknown wiring selection: ${id}`,
+          `choose from: ${WIRING_SURFACES.join(", ")}, nightly, advance`,
+        );
     return {
       selected: ids.filter(
         (id) => id !== "nightly" && id !== "advance",
@@ -75,12 +80,16 @@ export function validateHookChoice(
       !options.skipWiring?.includes("lefthook"),
   ].filter(Boolean);
   if (options.gitHook && hooks.length === 2 && !canSelect)
-    throw new Error(
-      "Both husky and lefthook detected. Use --git-hook --skip-wiring lefthook (or husky), or choose one interactively.",
+    throw setupRefusal(
+      "invalid-options",
+      "Both husky and lefthook detected",
+      "use --git-hook --skip-wiring lefthook (or husky), or choose one interactively",
     );
   if (options.gitHook && !hooks.length)
-    throw new Error(
-      "--git-hook requires an existing, unskipped .husky/ or lefthook.yml. Install a hook manager first.",
+    throw setupRefusal(
+      "invalid-options",
+      "--git-hook requires an existing, unskipped .husky/ or lefthook.yml",
+      "install a hook manager first, then rerun",
     );
 }
 export function renderWiringPlan(plan: WiringPlan): string {
@@ -155,10 +164,16 @@ export async function runWiring(
       defaults: defaultSelection(plan.detection, options),
     });
     if (choices.nightly && !choices.selected.includes("github"))
-      throw new Error("Nightly requires GitHub wiring selection");
+      throw setupRefusal(
+        "invalid-options",
+        "Nightly requires GitHub wiring selection",
+        "select github as well, or leave nightly off",
+      );
     if (choices.advanceBaseline && !choices.selected.includes("github"))
-      throw new Error(
+      throw setupRefusal(
+        "invalid-options",
         "The baseline advance job requires GitHub wiring selection",
+        "select github as well, or leave advance off",
       );
     if (
       options.gitHook &&
@@ -166,7 +181,11 @@ export async function runWiring(
       plan.detection.signals["lefthook.yml"]?.detected &&
       !choices.selected.some((id) => id === "husky" || id === "lefthook")
     )
-      throw new Error("--git-hook requires choosing a hook manager");
+      throw setupRefusal(
+        "invalid-options",
+        "--git-hook requires choosing a hook manager",
+        "select husky or lefthook",
+      );
     plan = await planWiring(root, options, dependencies, choices);
   }
   const preview = renderWiringPlan(plan);
@@ -198,8 +217,10 @@ export async function runWiring(
     if (plan.apply) await plan.apply(plan.writes, dependencies.apply);
     else await applyWrites(root, plan.writes, dependencies.apply);
   } catch (error) {
-    throw new Error(
-      `Wiring was not applied: ${(error as Error).message}. Rerun idiom init --wire to review a fresh plan.`,
+    throw setupRefusal(
+      "wiring-not-applied",
+      `Wiring was not applied: ${(error as Error).message}`,
+      "rerun idiom init --wire to review a fresh plan",
     );
   }
   return report("applied");

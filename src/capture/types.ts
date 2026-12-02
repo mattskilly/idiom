@@ -151,7 +151,9 @@ export type TupleFailureStage =
   | "screenshot"
   | "console"
   | "state-budget"
-  | "run-budget";
+  | "run-budget"
+  /** Idiom itself threw while capturing or probing the state: unjudged. */
+  | "errored";
 
 export type TimeoutDiagnostic = {
   kind: "navigation" | "readiness";
@@ -204,6 +206,20 @@ type ParkedFailure = Omit<TupleFailure, "dom" | "screenshot"> & {
  * `axe` stays `unknown`; test it with `isSpilled` before reading.
  */
 export type RetainedResult = ParkedCapture | ParkedFailure;
+
+type ParkedEvidence<T> = T extends unknown
+  ? Omit<T, "observations" | "timelines"> & {
+      observations?: ObservationArtifact | Spilled | undefined;
+      timelines?: ActionTimelineArtifact | Spilled | undefined;
+    }
+  : never;
+
+/**
+ * A retained result whose observations and timelines may also be parked
+ * (`TupleSpill.parkEvidence`). Load them (`TupleSpill.loadEvidence`) before
+ * reading either field.
+ */
+export type ParkedResult = ParkedEvidence<RetainedResult>;
 
 export type FilmstripRequest = CaptureTupleSelection & {
   identity: import("../checks/filmstrip-schema.js").FilmstripIdentity;

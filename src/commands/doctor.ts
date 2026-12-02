@@ -1,5 +1,9 @@
 import { leftoverServerMessage } from "../capture/server-registry.js";
-import type { DoctorReport, DoctorStep } from "../doctor/run.js";
+import {
+  type DoctorReport,
+  type DoctorStep,
+  interruptedRunLine,
+} from "../doctor/run.js";
 import { renderSurfaces } from "../doctor/surfaces.js";
 
 export { type DoctorReport, runDoctor } from "../doctor/run.js";
@@ -32,6 +36,8 @@ export function renderDoctorReport(
   ];
   for (const leftover of report.leftovers ?? [])
     lines.push(leftoverServerMessage(leftover));
+  for (const run of report.interruptedRuns ?? [])
+    lines.push(interruptedRunLine(run));
   for (const step of report.steps) {
     lines.push(
       `${MARK[step.status]}  ${step.id.padEnd(width)}  ${`${step.ms}ms`.padStart(7)}  ${step.detail ?? ""}`.trimEnd(),

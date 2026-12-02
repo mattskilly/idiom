@@ -18,6 +18,8 @@ export function heavyForks(cores: number): number {
 // Admission is deliberate: every unknown file runs in the bounded heavy pool.
 // The dependency guard checks this reviewed list, including indirect launch seams.
 export const unitFiles = [
+  "test/heap-watchdog.test.ts",
+  "test/state-budget.test.ts",
   "test/stress-select.test.ts",
   "test/stress-checks.test.ts",
   "test/interaction-contract-unit.test.ts",
@@ -140,6 +142,7 @@ export const unitFiles = [
   "test/server-diagnosis.test.ts",
   "test/setup-agents.test.ts",
   "test/setup-prompt.test.ts",
+  "test/shrinkwrap.test.ts",
   "test/shell-visibility-unit.test.ts",
   "test/stability-doc.test.ts",
   "test/state-jump-unit.test.ts",
@@ -159,6 +162,7 @@ export const unitFiles = [
   "test/version.test.ts",
   "test/visible-explanations-unit.test.ts",
   "test/watch-service.test.ts",
+  "test/wiring-toml.test.ts",
 ] as const;
 
 export function suiteFor(file: string): "unit" | "heavy" {

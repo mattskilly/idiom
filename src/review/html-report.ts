@@ -1,5 +1,6 @@
 import type { RecordedIntroduction } from "../attribution/record.js";
 import { appearedLine } from "../attribution/render.js";
+import { incompleteBanner } from "../capture/run-progress.js";
 import type { ProductionBuild } from "../capture/types.js";
 import { coverageStatusText, paintedCoverageText } from "../checks/painted.js";
 import type { CheckCoverage, CheckTuple } from "../checks/types.js";
@@ -76,6 +77,10 @@ function deferredDecisionLabel(
 }
 
 export type ReviewHtmlOptions = {
+  /** Set when the run was interrupted and check reviewed what finished. */
+  incomplete?:
+    | import("../capture/run-progress.js").ReportIncomplete
+    | undefined;
   interactionContract?: InteractionContract | undefined;
   humanFound?: HumanFoundSummary | undefined;
   now?: Date | undefined;
@@ -416,8 +421,8 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
           );
           return `<section class="panel"><h3>${escapeHtml(tuple.viewport)}${axisAware ? ` / ${escapeHtml(tuple.colorScheme ?? "light")}` : ""} (${tuple.width}×${tuple.height})${tuple.combination === undefined ? "" : ` [${escapeHtml(tuple.combination)}]`}${tuple.intermediateWidth ? escapeHtml(INTERMEDIATE_WIDTH_LABEL) : ""}${escapeHtml(STRESS_LABEL(tuple))}</h3>
           ${tuple.design ? designTupleHtml(tuple, screenshot, options.screenshots) : screenshot === undefined ? (tuple.screenshotPath === undefined ? "" : `<p>${evidenceLink(tuple.screenshotPath, "Open screenshot (too large to inline in this report)")}</p>`) : `<img class="screenshot" src="${escapeHtmlAttribute(screenshot)}" alt="${escapeHtmlAttribute(`${state} at ${tuple.viewport}${axisAware ? ` in ${tuple.colorScheme}` : ""}`)}">`}
-          ${tuple.failure === undefined ? "" : `<p><strong>Capture failure:</strong> ${escapeHtml(tuple.failure.message)} (${evidenceLink(tuple.metadataPath, "metadata")})</p>`}
-          ${findings.length === 0 ? (tuple.failure?.budgetDeferred ? "<p>Review deferred: budget reached before this state.</p>" : tuple.failure?.hostDeferred ? "<p>Review deferred for this coordinate.</p>" : "<p>No findings.</p>") : findings.map((finding) => findingCard(finding, options.severityOverrides, options.page, options.screenshots, options.introductions, options.kindSeverities)).join("")}
+          ${tuple.failure === undefined ? "" : `<p><strong>${tuple.failure.unfinished ? "Not finished" : tuple.failure.errored ? "Errored" : "Capture failure"}:</strong> ${escapeHtml(tuple.failure.message)} (${evidenceLink(tuple.metadataPath, "metadata")})</p>`}
+          ${findings.length === 0 ? (tuple.failure?.budgetDeferred ? "<p>Review deferred: budget reached before this state.</p>" : tuple.failure?.hostDeferred ? "<p>Review deferred for this coordinate.</p>" : tuple.failure?.unfinished ? "<p>Not judged: the run stopped before this state finished.</p>" : tuple.failure?.errored ? "<p>Not judged: Idiom errored on this state.</p>" : "<p>No findings.</p>") : findings.map((finding) => findingCard(finding, options.severityOverrides, options.page, options.screenshots, options.introductions, options.kindSeverities)).join("")}
           </section>`;
         })
         .join("")}</section>`;
@@ -467,7 +472,16 @@ export function renderReviewHtmlReport(options: ReviewHtmlOptions): string {
       : `<section><h2>Page-review scope</h2><ul><li>Page: ${escapeHtml(options.page.url)}</li><li>Brief: ${escapeHtml(options.page.brief ?? "not supplied")}</li><li>Art direction: ${escapeHtml(options.page.direction ?? "not supplied")}</li><li>Focus areas: ${escapeHtml(options.page.focus.length === 0 ? "none" : options.page.focus.join(", "))}</li></ul><p>Only the brief is the source of truth for the offer and every statistic; claims were not fact-checked against the web.</p></section>`;
   return renderHtmlDocument({
     title: `${heading} review: ${options.flow}`,
-    body: `<header><h1>${escapeHtml(heading)} review: ${escapeHtml(options.flow)}</h1><p class="meta">${options.outcome.kind === "quick" ? "Source commit" : "Captured commit"}: ${escapeHtml(options.commit)}${options.outcome.kind === "quick" ? " (live URL capture; no Git source identity)" : ""}</p>${options.build === undefined ? "" : `<p class="meta">Production build: ${escapeHtml(options.build.id)}</p>`}${(options.reportCoverage?.runDiagnostics ?? []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<div class="summary">${badge(`${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}`)}${options.outcome.kind === "quick" || options.page !== undefined ? "" : ` ${badge(`${modelDecisionCount} unruled decision${modelDecisionCount === 1 ? "" : "s"}`)}`}${questionCount === 0 ? "" : ` ${badge(`${questionCount} design system question${questionCount === 1 ? "" : "s"}`)}`} ${badge(options.outcome.kind, options.outcome.kind === "full" ? "good" : "neutral")}</div>${humanFoundParagraph(options)}<p>${escapeHtml(outcome)}</p>${truncatedReferences}${deterministicContext}${evidenceLimits}<p class="muted">${options.outcome.kind === "quick" || options.page !== undefined ? "Each finding is reported independently." : "Findings and unruled decisions are independent. Findings are decided through idiom decide; rulings are recorded only through idiom ruling."}</p></header>${interactionContractHtml(options.interactionContract)}${repeatedSection(options)}${options.reportCoverage === undefined ? "" : renderCoverageHtml(options.reportCoverage, false)}${pageScope}${designSystemSection(options)}${unruledSection(options)}${stateSections}${acknowledgementsSection(options.acknowledgementLapses ?? [])}${suppressedSection(options.suppressed ?? [])}${deferredSection}${coverageTable(options)}${advisorySection(options.advisory)}${quickLimits}`,
+    body: `<header><h1>${escapeHtml(heading)} review: ${escapeHtml(options.flow)}</h1>${
+      options.incomplete === undefined
+        ? ""
+        : incompleteBanner(options.incomplete)
+            .map(
+              (line) =>
+                `<p class="incomplete"><strong>${escapeHtml(line)}</strong></p>`,
+            )
+            .join("")
+    }<p class="meta">${options.outcome.kind === "quick" ? "Source commit" : "Captured commit"}: ${escapeHtml(options.commit)}${options.outcome.kind === "quick" ? " (live URL capture; no Git source identity)" : ""}</p>${options.build === undefined ? "" : `<p class="meta">Production build: ${escapeHtml(options.build.id)}</p>`}${(options.reportCoverage?.runDiagnostics ?? []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<div class="summary">${badge(`${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}`)}${options.outcome.kind === "quick" || options.page !== undefined ? "" : ` ${badge(`${modelDecisionCount} unruled decision${modelDecisionCount === 1 ? "" : "s"}`)}`}${questionCount === 0 ? "" : ` ${badge(`${questionCount} design system question${questionCount === 1 ? "" : "s"}`)}`} ${badge(options.outcome.kind, options.outcome.kind === "full" ? "good" : "neutral")}</div>${humanFoundParagraph(options)}<p>${escapeHtml(outcome)}</p>${truncatedReferences}${deterministicContext}${evidenceLimits}<p class="muted">${options.outcome.kind === "quick" || options.page !== undefined ? "Each finding is reported independently." : "Findings and unruled decisions are independent. Findings are decided through idiom decide; rulings are recorded only through idiom ruling."}</p></header>${interactionContractHtml(options.interactionContract)}${repeatedSection(options)}${options.reportCoverage === undefined ? "" : renderCoverageHtml(options.reportCoverage, false)}${pageScope}${designSystemSection(options)}${unruledSection(options)}${stateSections}${acknowledgementsSection(options.acknowledgementLapses ?? [])}${suppressedSection(options.suppressed ?? [])}${deferredSection}${coverageTable(options)}${advisorySection(options.advisory)}${quickLimits}`,
     printable: true,
   });
 }

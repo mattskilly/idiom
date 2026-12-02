@@ -140,6 +140,12 @@ function unjudgedReasons(
     reasons.push(
       `deferred: ${deferredTuples || "some"} capture(s) timed out or ran past the budget and were not judged`,
     );
+  const errored = checked.reduce(
+    (sum, entry) => sum + (entry.summary.erroredStates?.length ?? 0),
+    0,
+  );
+  if (errored > 0)
+    reasons.push(`errored: ${errored} state(s) errored and were not judged`);
   for (const entry of checked)
     if (entry.summary.baselineNotRecorded)
       reasons.push(entry.summary.baselineNotRecorded.message);

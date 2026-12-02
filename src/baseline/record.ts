@@ -70,6 +70,10 @@ export type CaptureFailure = import("../capture/scope.js").Coordinate & {
   message: string;
   hostDeferred?: boolean | undefined;
   budgetDeferred?: boolean | undefined;
+  /** Idiom errored or a state resource budget expired; unjudged. */
+  errored?: boolean | undefined;
+  /** The run was interrupted before this state finished; unjudged. */
+  unfinished?: import("../capture/run-progress.js").UnfinishedKind | undefined;
 };
 
 /** Shared automatic-baseline evidence guard, in selected matrix order. */
@@ -106,6 +110,10 @@ export function captureCompleteness(
           (tuple ? "screenshot missing" : "tuple missing"),
         ...(tuple?.failure?.hostDeferred ? { hostDeferred: true } : {}),
         ...(tuple?.failure?.budgetDeferred ? { budgetDeferred: true } : {}),
+        ...(tuple?.failure?.errored ? { errored: true } : {}),
+        ...(tuple?.failure?.unfinished
+          ? { unfinished: tuple.failure.unfinished }
+          : {}),
       });
   }
   return { failures, total: new Set(keys).size };
@@ -353,7 +361,7 @@ export async function recordBaseline(options: {
         "automatic baseline needs a successful capture; fix capture failures and retry, or inspect with --all",
       );
   }
-  // A state that ran out of capture.stateMaxMinutes has no evidence either
+  // A state whose resource budget expired has no evidence either
   // way: its tuples are left out and named, and the other states record.
   const { record } = await assembleBaselineRecord(
     validated,
@@ -415,7 +423,7 @@ export async function recordBaseline(options: {
   };
 }
 
-/** The tuple failure stage of a state that ran out of capture.stateMaxMinutes. */
+/** The tuple failure stage of a state whose time or heap budget expired. */
 export const STATE_BUDGET_STAGE = "state-budget";
 /** The tuple failure stage of a state `check --changed`'s run budget never reached. */
 export const RUN_BUDGET_STAGE = "run-budget";

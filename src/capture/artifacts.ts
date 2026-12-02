@@ -28,6 +28,7 @@ import { axeJson, isSpilled, payloadBytes, writePayload } from "./spill.js";
 import { stagingDirectoryPrefix } from "./staging.js";
 import type {
   MetadataUrl,
+  ParkedResult,
   ProductionBuild,
   RetainedResult,
   SelectedColorScheme,
@@ -36,7 +37,12 @@ import type {
   TupleResult,
 } from "./types.js";
 
-export type ArtifactTuple = {
+/**
+ * One captured tuple. Capture retains tuples whose evidence may be parked
+ * (`ArtifactTuple<ParkedResult>`); writers that read evidence take the
+ * in-memory default.
+ */
+export type ArtifactTuple<R extends ParkedResult = RetainedResult> = {
   /** Every design reference that applied to this tuple, in declaration order. */
   designs?: CapturedDesign[] | undefined;
   /** Why a state's declared references did not apply to this tuple. */
@@ -50,7 +56,7 @@ export type ArtifactTuple = {
   colorSchemeAxis?: boolean | undefined;
   metadataUrl?: MetadataUrl | undefined;
   resolutionFailure?: string | undefined;
-  result?: RetainedResult | undefined;
+  result?: R | undefined;
   runtimeVersion?: string | undefined;
   /** Labels of combinations collapsed into this one as layout-identical. */
   equivalentCombinations?: string[] | undefined;
@@ -171,7 +177,7 @@ function consoleJsonl(result: Pick<TupleResult, "console">): string {
 }
 
 function failure(
-  tuple: ArtifactTuple,
+  tuple: ArtifactTuple<ParkedResult>,
 ): { stage: string; message: string } | undefined {
   const designFailure = tuple.designs?.find(
     (design) => design.failure !== undefined,
@@ -193,7 +199,7 @@ function failure(
   return undefined;
 }
 
-function passed(tuple: ArtifactTuple): boolean {
+function passed(tuple: ArtifactTuple<ParkedResult>): boolean {
   return (
     (tuple.designs ?? []).every((design) => design.failure === undefined) &&
     tuple.resolutionFailure === undefined &&
@@ -490,7 +496,7 @@ export async function writeTupleArtifacts(options: {
 
 async function existingArtifactLinks(
   stagingDirectory: string,
-  tuple: ArtifactTuple,
+  tuple: ArtifactTuple<ParkedResult>,
 ): Promise<string[]> {
   const base = tupleRelativeDirectory(tuple);
   const names = [
@@ -575,7 +581,7 @@ function combinationLines(summary: CombinationSummary): string[] {
 export async function writeBaselineReport(options: {
   stagingDirectory: string;
   flow: Flow;
-  tuples: ArtifactTuple[];
+  tuples: ArtifactTuple<ParkedResult>[];
   build?: ProductionBuild | undefined;
   combinations?: CombinationSummary | undefined;
 }): Promise<{ passed: number; failed: number; total: number }> {

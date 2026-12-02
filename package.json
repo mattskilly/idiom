@@ -1,6 +1,6 @@
 {
   "name": "@mattskilly/idiom",
-  "version": "0.26.0",
+  "version": "0.26.1",
   "description": "Design acceptance for AI-built software.",
   "type": "module",
   "license": "Apache-2.0",
@@ -36,7 +36,8 @@
     "server.json",
     "skills/",
     "plugin.json",
-    ".agents/plugins/marketplace.json"
+    ".agents/plugins/marketplace.json",
+    "npm-shrinkwrap.json"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -44,7 +45,7 @@
     "contract:update": "IDIOM_UPDATE_CONTRACT=1 vitest run test/interface-contract.test.ts",
     "lint": "biome check .",
     "build": "node scripts/check-plugins.mjs && tsup --config tsup.config.ts",
-    "build:release": "node scripts/check-plugins.mjs && tsup --config tsup.config.ts --out-dir dist",
+    "build:release": "node scripts/check-plugins.mjs && node scripts/shrinkwrap.mjs --check && tsup --config tsup.config.ts --out-dir dist",
     "build:site": "node scripts/build-site.mjs",
     "build:hosted-runner": "node scripts/hosted/build-runner.mjs",
     "measure:hosted-review": "node scripts/hosted/measure.mjs",
@@ -52,23 +53,24 @@
     "check:pipelines": "node scripts/check-pipelines.mjs",
     "generate:skill": "node scripts/generate-skill.mjs",
     "bench": "node bench/run.mjs",
-    "check:plugins": "node scripts/check-plugins.mjs"
+    "check:plugins": "node scripts/check-plugins.mjs",
+    "shrinkwrap": "node scripts/shrinkwrap.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.117.1",
-    "@axe-core/playwright": "^4.13.0",
+    "@anthropic-ai/sdk": "0.117.1",
+    "@axe-core/playwright": "4.13.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "commander": "^15.0.0",
+    "commander": "15.0.0",
     "ipaddr.js": "2.5.0",
-    "pixelmatch": "^7.2.0",
+    "pixelmatch": "7.2.0",
     "playwright": "1.62.1",
-    "pngjs": "^7.0.0",
-    "postcss": "^8.5.26",
-    "smol-toml": "^1.8.0",
+    "pngjs": "7.0.0",
+    "postcss": "8.5.26",
+    "smol-toml": "1.8.0",
     "tailwindcss-v3": "npm:tailwindcss@3.4.17",
-    "typescript": "^5.6.0",
-    "zod": "^4.4.3",
-    "yaml": "^2.9.1"
+    "typescript": "5.9.3",
+    "zod": "4.4.3",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
@@ -84,6 +86,7 @@
     "botid": "1.5.11",
     "electron": "42.5.0",
     "marked": "^18.1.2",
+    "smol-toml-next": "npm:smol-toml@1.9.1",
     "tsup": "^8.0.0",
     "vitest": "^3.0.0"
   },

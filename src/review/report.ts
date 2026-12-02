@@ -6,6 +6,10 @@ import {
 } from "../attribution/record.js";
 import { appearedLine } from "../attribution/render.js";
 import { tupleCoordinateKey } from "../baseline/coordinate.js";
+import {
+  incompleteBanner,
+  type ReportIncomplete,
+} from "../capture/run-progress.js";
 import type { ProductionBuild } from "../capture/types.js";
 import { coverageStatusText, paintedCoverageText } from "../checks/painted.js";
 import type { CheckCoverage, CheckTuple } from "../checks/types.js";
@@ -391,6 +395,8 @@ export function renderReport(options: {
   surfaceKinds?: StateSurfaceKind[] | undefined;
   /** Findings whose severity a declared surface kind moved. */
   kindSeverities?: KindSeverity[] | undefined;
+  /** Set when the run was interrupted and check reviewed what finished. */
+  incomplete?: ReportIncomplete | undefined;
 }): string {
   const axisAware = options.tuples.some((tuple) => tuple.colorSchemeAxis);
   const truncatedReferencesLines =
@@ -422,6 +428,9 @@ export function renderReport(options: {
   const lines = [
     `# ${heading} review: ${options.flow}`,
     "",
+    ...(options.incomplete === undefined
+      ? []
+      : [...incompleteBanner(options.incomplete).map(text), ""]),
     ...(options.interactionContract
       ? [interactionContractMarkdown(options.interactionContract), ""]
       : []),
@@ -611,7 +620,7 @@ export function renderReport(options: {
         );
       if (tuple.failure !== undefined)
         lines.push(
-          `Capture failure: ${text(tuple.failure.message)} ([metadata](${tuple.metadataPath}))`,
+          `${tuple.failure.unfinished ? "Not finished" : tuple.failure.errored ? "Errored" : "Capture failure"}: ${text(tuple.failure.message)} ([metadata](${tuple.metadataPath}))`,
           "",
         );
       const findings = rankedFindings.filter(
@@ -627,7 +636,11 @@ export function renderReport(options: {
             ? "Review deferred: budget reached before this state."
             : tuple.failure?.hostDeferred
               ? "Review deferred for this coordinate."
-              : "No findings.",
+              : tuple.failure?.unfinished
+                ? "Not judged: the run stopped before this state finished."
+                : tuple.failure?.errored
+                  ? "Not judged: Idiom errored on this state."
+                  : "No findings.",
           "",
         );
         continue;

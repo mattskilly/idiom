@@ -61,6 +61,10 @@ export type GateReceiptOptions = {
 };
 export function gateReceipt(o: GateReceiptOptions): ReceiptRecord {
   const deferred = o.checked.some((e) => e.summary.verdict === "deferred");
+  // Errored states are unjudged after blockers, whatever --deferred says.
+  const errored = o.checked.some(
+    (e) => (e.summary.erroredStates?.length ?? 0) > 0,
+  );
   const blockers = blockingFindings(o.gated, o);
   const pending = o.gatedDecisions.length;
   const allPending = mergePending(
@@ -77,7 +81,7 @@ export function gateReceipt(o: GateReceiptOptions): ReceiptRecord {
       ? 3
       : blockers.length
         ? 1
-        : verdictBinds
+        : errored || verdictBinds
           ? 3
           : pending && o.failOn !== "never"
             ? 4
@@ -87,9 +91,9 @@ export function gateReceipt(o: GateReceiptOptions): ReceiptRecord {
       ? "failed"
       : exitCode === 4
         ? "decision-needed"
-        : deferred
+        : deferred && !errored
           ? "deferred"
-          : o.verdict
+          : errored || o.verdict
             ? "not-judged"
             : "passed";
   const notes = [

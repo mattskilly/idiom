@@ -22,9 +22,16 @@ import {
 } from "../src/commands/init.js";
 import { CLAUDE_HOOK_COMMAND } from "../src/wiring/claude-hook.js";
 import { DESIGN_QA_BODY } from "../src/wiring/instructions.js";
-import { planWiring } from "../src/wiring/plan.js";
-import { renderWiringPlan, runWiring } from "../src/wiring/run.js";
-import type { WiringDependencies } from "../src/wiring/types.js";
+import { planWiring, validateWiringOptions } from "../src/wiring/plan.js";
+import {
+  renderWiringPlan,
+  runWiring,
+  validateHookChoice,
+} from "../src/wiring/run.js";
+import type {
+  WiringDependencies,
+  WiringDetection,
+} from "../src/wiring/types.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -249,6 +256,49 @@ test("each surface can be skipped individually and stays byte-identical", async 
   ).rejects.toThrow(/Unknown wiring surface "bogus"/);
 });
 
+test("user-caused wiring refusals are RunFailures with a hint, not stack traces", () => {
+  const refusals: Array<() => void> = [
+    () => validateWiringOptions({ nightly: true, skipWiring: ["github"] }),
+    () =>
+      validateWiringOptions({ advanceBaseline: true, skipWiring: ["github"] }),
+    () =>
+      validateWiringOptions({
+        designReview: true,
+        skipWiring: ["autobuild-landing"],
+      }),
+    () =>
+      validateHookChoice(
+        {
+          signals: {
+            ".husky": { detected: true },
+            "lefthook.yml": { detected: true },
+          },
+        } as unknown as WiringDetection,
+        { gitHook: true },
+        false,
+      ),
+    () =>
+      validateHookChoice(
+        { signals: {} } as unknown as WiringDetection,
+        { gitHook: true },
+        false,
+      ),
+  ];
+  for (const refuse of refusals) {
+    let caught: unknown;
+    try {
+      refuse();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      name: "RunFailure",
+      cause: "invalid-options",
+      hint: expect.stringMatching(/\S/),
+    });
+  }
+});
+
 test("two hook managers need a choice; never both silently", async () => {
   const root = await project();
   await mkdir(join(root, ".husky"));
@@ -324,7 +374,10 @@ test("a file changed after the preview is never overwritten", async () => {
     },
     () => {},
   );
-  await expect(report).rejects.toThrow(/Rerun idiom init --wire/);
+  await expect(report).rejects.toMatchObject({
+    cause: "wiring-not-applied",
+    hint: expect.stringMatching(/^rerun idiom init --wire/),
+  });
   expect(await readFile(join(root, "CLAUDE.md"), "utf8")).toBe(
     "edited meanwhile\n",
   );
@@ -391,7 +444,11 @@ test("init --wire needs an initialized project and touches only wiring", async (
       wiringDependencies: seams,
       write: () => {},
     }),
-  ).rejects.toThrow(/Run idiom init first/);
+  ).rejects.toMatchObject({
+    name: "RunFailure",
+    cause: "no-project",
+    hint: expect.stringMatching(/^run idiom init first/),
+  });
   await initProject({
     project: root,
     yes: true,

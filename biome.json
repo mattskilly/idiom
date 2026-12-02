@@ -17,6 +17,7 @@
       "plugins/**",
       "bench/**",
       "!bench/starter/package-lock.json",
+      "!npm-shrinkwrap.json",
       "*.json",
       "site/*.ts",
       "site/hosted.css"

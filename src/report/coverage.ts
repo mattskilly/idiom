@@ -7,7 +7,12 @@ import {
 import type { RunRecord } from "../capture/run-record.js";
 import type { Coordinate } from "../capture/scope.js";
 import type { CaptureTupleSelection } from "../capture/types.js";
-import type { CheckTuple } from "../checks/types.js";
+import type {
+  CheckTuple,
+  ObservationArtifact,
+  ProbeArtifact,
+  ProbeResult,
+} from "../checks/types.js";
 import {
   type AssumedContent,
   assumedContentLines,
@@ -139,6 +144,52 @@ type CoverageTuple = Pick<
   | "timelines"
   | "screenshotGeometry"
 >;
+
+/**
+ * The part of a tuple's observations `buildReviewCoverage` reads when called
+ * without `interaction`, `stateCoverage` or `briefs` (capture's call): what
+ * the readers below, `computeProbeCoverage`, `computeDisclosureCoverage`,
+ * `computeEmptyContainerCoverage`, `computeAssumedContent` and
+ * `runDiagnosticLines` read, with the heavy arrays cut to the lengths they
+ * test. Capture folds one slice per tuple instead of holding every tuple's
+ * observations. A new reader of another field must keep it here.
+ */
+export function coverageObservations(
+  observations: ObservationArtifact | undefined,
+): ObservationArtifact | undefined {
+  if (observations?.version !== 2) return observations;
+  const probe = observations.probe;
+  return {
+    version: 2,
+    screenshot: observations.screenshot,
+    components: observations.components,
+    disclosures: observations.disclosures,
+    repeatedContainers: observations.repeatedContainers,
+    assumedContent: observations.assumedContent,
+    // Read only as `elements.length > 0`.
+    elements: observations.elements?.slice(0, 1),
+    ...(probe === undefined
+      ? {}
+      : {
+          probe: {
+            status: probe.status,
+            stateReachTimeout: probe.stateReachTimeout,
+            results: probe.results.map(
+              (result) =>
+                ({
+                  status: result.status,
+                  skipped: result.skipped,
+                  reusedFrom: result.reusedFrom,
+                  dismissal: result.dismissal,
+                  selector: result.selector,
+                  // Read only as `effects.length > 0`.
+                  effects: result.effects.slice(0, 1),
+                }) as ProbeResult,
+            ),
+          } as ProbeArtifact,
+        }),
+  } as ObservationArtifact;
+}
 
 function tupleSucceeded(tuple: CoverageTuple): boolean {
   return tuple.failure === undefined && tuple.mismatches.length === 0;

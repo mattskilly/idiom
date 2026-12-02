@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
@@ -9,9 +10,14 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { IdiomError } from "../errors.js";
 import { captureTupleKey } from "./resolve.js";
+import {
+  inProgressSentence,
+  partialReport,
+  type RunPhase,
+} from "./run-progress.js";
 import {
   loadRunRecord,
   type RunRecord,
@@ -72,6 +78,15 @@ export async function installArtifactTree(
   }
 }
 
+/** Beside run.json while a run is unfinished; completion removes it. */
+export const PARTIAL_REPORT = "partial-report.json";
+type Coordinate = RunRecord["selected"][number];
+const bare = (tuple: Coordinate): Coordinate => ({
+  state: tuple.state,
+  viewport: tuple.viewport,
+  colorScheme: tuple.colorScheme,
+});
+
 /** Serializes filesystem commits; sealing never waits for abandoned browser work. */
 export class RunLifecycle {
   private pending: Promise<unknown> = Promise.resolve();
@@ -79,11 +94,69 @@ export class RunLifecycle {
   constructor(
     readonly directory: string,
     private record: RunRecord,
-  ) {}
+  ) {
+    this.record.inProgress ??= [];
+    this.record.owedTuples ??= [];
+  }
+  /** Whether this run is sealed `interrupted` on disk. */
+  get interrupted(): boolean {
+    return this.record.status === "interrupted";
+  }
+  get completedCount(): number {
+    return this.record.completedTuples?.length ?? 0;
+  }
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
     const next = this.pending.then(work);
     this.pending = next.catch(() => undefined);
     return next;
+  }
+  /**
+   * Persist the record, then the partial list derived from it. A death that
+   * runs no handler (a heap abort) leaves both current to the last write.
+   */
+  private async write(): Promise<void> {
+    await atomicJson(
+      join(this.directory, "run.json"),
+      runRecordSchema.parse(this.record),
+    );
+    await atomicJson(
+      join(this.directory, PARTIAL_REPORT),
+      partialReport(this.record),
+    );
+  }
+  /** A tuple's pass starts: the record names it until a later write after `end`. */
+  begin(coordinate: Coordinate, phase: RunPhase): Promise<void> {
+    if (this.sealed) return Promise.resolve();
+    const key = captureTupleKey(coordinate);
+    const startedAt = new Date().toISOString();
+    return this.enqueue(async () => {
+      if (this.sealed) return;
+      const running = (this.record.inProgress ?? []).filter(
+        (tuple) => captureTupleKey(tuple) !== key,
+      );
+      running.push({ ...bare(coordinate), phase, startedAt });
+      const order = new Map(
+        this.record.selected.map((tuple, index) => [
+          captureTupleKey(tuple),
+          index,
+        ]),
+      );
+      this.record.inProgress = running.sort(
+        (a, b) =>
+          (order.get(captureTupleKey(a)) ?? 0) -
+          (order.get(captureTupleKey(b)) ?? 0),
+      );
+      this.record.updatedAt = startedAt;
+      await this.write();
+    });
+  }
+  /** The pass ended normally; the next write persists the removal. */
+  end(coordinate: Coordinate): void {
+    if (this.sealed) return;
+    const key = captureTupleKey(coordinate);
+    this.record.inProgress = (this.record.inProgress ?? []).filter(
+      (tuple) => captureTupleKey(tuple) !== key,
+    );
   }
   checkpoint(
     coordinate: RunRecord["selected"][number],
@@ -93,7 +166,11 @@ export class RunLifecycle {
       | undefined
       | (() => RunRecord["timings"]["tuples"][number] | undefined),
     commit: () => Promise<void>,
-    options: { final?: boolean } = {},
+    options: {
+      final?: boolean;
+      /** Work this tuple still owes after this checkpoint. */
+      owed?: "probe" | "retry" | "design";
+    } = {},
   ): Promise<void> {
     if (this.sealed) return Promise.resolve();
     return this.enqueue(async () => {
@@ -113,15 +190,19 @@ export class RunLifecycle {
       // Only a tuple's last checkpoint holds its final evidence.
       if (options.final === true)
         this.record.finalTuples = inSelectedOrder(this.record.finalTuples);
+      const owed = options.final === true ? undefined : options.owed;
+      this.record.owedTuples = [
+        ...(this.record.owedTuples ?? []).filter(
+          (tuple) => captureTupleKey(tuple) !== key,
+        ),
+        ...(owed === undefined ? [] : [{ ...bare(coordinate), work: owed }]),
+      ];
       if (settled)
         this.record.timings.tuples = this.record.timings.tuples.map((tuple) =>
           captureTupleKey(tuple) === key ? settled : tuple,
         );
       this.record.updatedAt = new Date().toISOString();
-      await atomicJson(
-        join(this.directory, "run.json"),
-        runRecordSchema.parse(this.record),
-      );
+      await this.write();
     });
   }
   complete(
@@ -156,6 +237,7 @@ export class RunLifecycle {
       await atomicJson(join(this.directory, "run.json"), complete);
       this.record = complete;
       this.sealed = true;
+      await rm(join(this.directory, PARTIAL_REPORT), { force: true });
       return complete;
     });
   }
@@ -189,10 +271,10 @@ export class RunLifecycle {
         endedAt,
         interruption,
       });
-      await atomicJson(join(this.directory, "run.json"), this.record);
+      await this.write();
       if (interruption.reason === "signal")
         diagnostic(
-          `Interrupted: run ${this.record.runId} kept ${this.record.completedTuples?.length ?? 0} of ${this.record.selected.length} tuples (unverified).`,
+          `Interrupted: run ${this.record.runId} kept ${this.record.completedTuples?.length ?? 0} of ${this.record.selected.length} tuples (unverified).${inProgressSentence(this.record)}`,
         );
     });
   }
@@ -284,18 +366,20 @@ export async function recoverInterruptedRun(
     )
       return;
     const endedAt = new Date().toISOString();
+    const interrupted = runRecordSchema.parse({
+      ...latest,
+      status: "interrupted",
+      updatedAt: endedAt,
+      endedAt,
+      interruption: { reason: "process-gone" },
+    });
+    await atomicJson(join(directory, "run.json"), interrupted);
     await atomicJson(
-      join(directory, "run.json"),
-      runRecordSchema.parse({
-        ...latest,
-        status: "interrupted",
-        updatedAt: endedAt,
-        endedAt,
-        interruption: { reason: "process-gone" },
-      }),
-    );
+      join(directory, PARTIAL_REPORT),
+      partialReport(interrupted),
+    ).catch(() => undefined);
     (deps.diagnostic ?? stderr)(
-      `Run ${latest.runId ?? basename(directory)} was interrupted (process gone) after ${latest.completedTuples?.length ?? 0} of ${latest.selected.length} tuples.`,
+      `Run ${latest.runId ?? basename(directory)} was interrupted (process gone) after ${latest.completedTuples?.length ?? 0} of ${latest.selected.length} tuples.${inProgressSentence(latest)}`,
     );
   } finally {
     await releaseLock(lock);
@@ -350,9 +434,31 @@ export async function isCompleteRun(directory: string): Promise<boolean> {
     await recoverInterruptedRun(directory).catch(() => undefined);
   return status === undefined || status === "complete";
 }
+/**
+ * The one consumer of an interrupted run: `check`, reviewing the tuples that
+ * finished. It grants the run's directory inside its own async scope; every
+ * other reader stays outside the scope and keeps refusing the run.
+ */
+const salvageScope = new AsyncLocalStorage<{ directory?: string }>();
+export function withInterruptedRunScope<T>(work: () => Promise<T>): Promise<T> {
+  return salvageScope.run({}, work);
+}
+/** Grant the current scope one interrupted run; false outside a scope. */
+export function grantInterruptedRun(directory: string): boolean {
+  const store = salvageScope.getStore();
+  if (store === undefined) return false;
+  store.directory = resolve(directory);
+  return true;
+}
+export function interruptedRunGranted(directory: string): boolean {
+  const granted = salvageScope.getStore()?.directory;
+  return granted !== undefined && granted === resolve(directory);
+}
 export async function assertCompleteRun(directory: string): Promise<void> {
   await recoverInterruptedRun(directory);
   const record = await loadRunRecord(directory);
+  if (record?.status === "interrupted" && interruptedRunGranted(directory))
+    return;
   if (record?.status && record.status !== "complete")
     throw new IdiomError(
       `Run ${record.runId ?? basename(directory)} is ${record.status}; retained evidence is unverified. Rerun capture for a complete run.`,

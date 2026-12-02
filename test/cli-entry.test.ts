@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { RUN_FAILURE_EXIT_CODE } from "../src/errors.js";
 import { INTERFACE_VERSION } from "../src/interface/version.js";
 import { projectSchema } from "../src/schemas/project.js";
 import {
@@ -187,3 +188,44 @@ test("linked init --yes writes the project scaffold", async () => {
     await rm(project, { recursive: true, force: true });
   }
 }, 60_000);
+
+test.each([
+  {
+    args: ["init", "--wire", "--yes"],
+    headline: "needs an initialized project",
+    fix: "Fix: run idiom init first",
+  },
+  {
+    args: [
+      "init",
+      "--yes",
+      "--design-review",
+      "--skip-wiring",
+      "autobuild-landing",
+    ],
+    headline: "--design-review conflicts with --skip-wiring autobuild-landing",
+    fix: "Fix: ",
+  },
+])(
+  "$args.1 refusal prints a Fix line, not a stack trace",
+  async ({ args, headline, fix }) => {
+    const project = await mkdtemp(join(tmpdir(), "idiom-cli-entry-refusal-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: project });
+      const result = await invoke(builtEntry, args, true, project);
+      expect(result.code).toBe(RUN_FAILURE_EXIT_CODE);
+      const lines = result.stderr.split("\n");
+      expect(lines.some((line) => line.includes(headline))).toBe(true);
+      expect(lines.some((line) => line.startsWith(fix))).toBe(true);
+      expect(result.stderr).not.toMatch(/^\s+at /m);
+      expect(result.stderr).not.toContain("Node.js v");
+      for (const path of [".idiom", "AGENTS.md"])
+        await expect(stat(join(project, path))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);

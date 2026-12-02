@@ -565,3 +565,66 @@ test("contract conditions deduplicate and require the complete affected coordina
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("an errored state exits 3 after blocking findings, even ungated and under --deferred warn", () => {
+  const errored = {
+    flow: "other",
+    summary: {
+      flow: "other",
+      findings: [],
+      blocking: 0,
+      erroredStates: [
+        {
+          state: "s1",
+          viewport: "wide",
+          colorScheme: "light",
+          message: "probe exploded",
+        },
+      ],
+    } as unknown as CheckSummary,
+  };
+  const clean = {
+    flow: "site",
+    summary: {
+      flow: "site",
+      findings: [],
+      blocking: 0,
+    } as unknown as CheckSummary,
+  };
+  const lines: string[] = [];
+  const exit = (gated: (typeof clean)[]) => () =>
+    gateExit({
+      verdict: undefined,
+      gated,
+      checked: [clean, errored],
+      gatedDecisions: [],
+      decisionIds: new Set(),
+      failOn: "major",
+      deferred: "warn",
+      writeErr: (line) => lines.push(line),
+    });
+  expect(exit([clean])).toThrow(DeferredCheck);
+  expect(lines.join("\n")).toContain(
+    "1 state(s) errored and were not judged (other/s1/wide: probe exploded)",
+  );
+  const blocked = {
+    ...clean,
+    summary: {
+      ...clean.summary,
+      findings: [
+        {
+          id: "finding-1",
+          fingerprint: "fp",
+          severity: "blocker",
+          category: "contrast",
+          rule: "contrast",
+          where: "s0/wide/light",
+          problem: "x",
+          fix: ["y"],
+        },
+      ],
+      blocking: 1,
+    } as unknown as CheckSummary,
+  };
+  expect(exit([blocked])).toThrow(IdiomError);
+});

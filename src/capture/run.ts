@@ -2,6 +2,7 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   writeFile,
@@ -21,6 +22,7 @@ import {
 } from "../findings/settings.js";
 import {
   buildReviewCoverage,
+  coverageObservations,
   renderCoverageMarkdown,
 } from "../report/coverage.js";
 import { type Flow, isPublishedFlow, isWebFlow } from "../schemas/flow.js";
@@ -55,6 +57,7 @@ import { createElectronLauncher } from "./electron.js";
 import type { CaptureExecutionContext } from "./execution-context.js";
 import { mergeExplanations } from "./explanations.js";
 import { failureKey } from "./failure.js";
+import { type HeapReader, heapWatchdog } from "./heap-watchdog.js";
 import {
   type HostRecord,
   measureReadyUrl,
@@ -128,7 +131,7 @@ import {
   reapLeftoverServers,
 } from "./server-registry.js";
 import { isSpilled, payloadBytes, type Spilled, TupleSpill } from "./spill.js";
-import { type StateBudgetExpired, StateBudgets } from "./state-budget.js";
+import { StateBudgets, type StateExpiry } from "./state-budget.js";
 import { mergeTimelines, withTimelineIds } from "./timeline.js";
 import { type ControlTiming, skipped, slowestControls } from "./timings.js";
 import type {
@@ -140,6 +143,7 @@ import type {
   ElectronLauncher,
   ElectronSession,
   MetadataUrl,
+  ParkedResult,
   ProbeProgress,
   ProductionBuild,
   RetainedResult,
@@ -159,6 +163,8 @@ const PROBE_MIN_ROUND_MS = 10_000;
 export type CaptureDependencies = CaptureLifetime & {
   browserLauncher?: BrowserLauncher | undefined;
   readHost?: typeof readHost | undefined;
+  /** Injectable V8 heap sample; monitoring remains best effort. */
+  readHeap?: HeapReader | undefined;
   measureReadyUrl?: typeof measureReadyUrl | undefined;
   attemptTimeouts?: Partial<import("./types.js").AttemptTimeouts> | undefined;
   onProbeProgress?: ((event: ProbeProgress) => void) | undefined;
@@ -525,7 +531,10 @@ function mapCsp(
  */
 export function devServerRecord(
   tuples: ReadonlyArray<
-    Pick<ArtifactTuple, "state" | "viewport" | "colorScheme" | "result">
+    Pick<
+      ArtifactTuple<ParkedResult>,
+      "state" | "viewport" | "colorScheme" | "result"
+    >
   >,
   selected: readonly Coordinate[],
 ): { devServer?: NonNullable<RunRecord["devServer"]> } {
@@ -739,11 +748,8 @@ function formatBudget(ms: number): string {
   return rest === 0 ? `${minutes}m` : `${minutes}m${rest}s`;
 }
 
-/** A state that ran out of capture.stateMaxMinutes: one failure for its tuples. */
-function stateBudgetFailure(
-  expired: StateBudgetExpired,
-  at: string,
-): TupleFailure {
+/** A state resource budget expired: one failure for all its tuples. */
+function stateBudgetFailure(expired: StateExpiry, at: string): TupleFailure {
   return {
     ok: false,
     stage: "state-budget",
@@ -753,6 +759,43 @@ function stateBudgetFailure(
     startedAt: at,
     endedAt: at,
   };
+}
+
+/** Longest errored-state message kept; call logs can run far longer. */
+const ERRORED_MESSAGE_MAX = 2000;
+
+/**
+ * Idiom threw while capturing or probing one state: one failure for that
+ * tuple, so the rest of the run is still judged.
+ */
+export function erroredFailure(
+  error: unknown,
+  at: string,
+  origins?: { bound: string; configured: string },
+): TupleFailure {
+  let message = (error instanceof Error ? error.message : String(error)).trim();
+  if (origins !== undefined)
+    message = replaceOrigin(message, origins.bound, origins.configured);
+  if (message === "") message = "no message";
+  if (message.length > ERRORED_MESSAGE_MAX)
+    message = `${message.slice(0, ERRORED_MESSAGE_MAX)}…`;
+  return {
+    ok: false,
+    stage: "errored",
+    message,
+    console: [],
+    mismatches: [],
+    startedAt: at,
+    endedAt: at,
+  };
+}
+
+/**
+ * Errors that end the run rather than one state: aborts, and Idiom's own
+ * deliberate refusals (setup failures, a secret found before publication).
+ */
+function fatalCaptureError(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || error instanceof IdiomError;
 }
 
 type CaptureOptions = {
@@ -795,6 +838,13 @@ type CaptureOptions = {
   resume?: ResumeCapture | undefined;
   /** Worst-case profiles captured as extra tuples (`idiom check --stress`). */
   stress?: readonly StressProfile[] | undefined;
+  /**
+   * Called once the run is sealed `interrupted`, before the failure is
+   * rethrown: `check` may review the tuples that finished.
+   */
+  onInterrupted?:
+    | ((run: { runDirectory: string; completed: number }) => void)
+    | undefined;
   dependencies?: CaptureDependencies | undefined;
 };
 
@@ -1023,6 +1073,11 @@ async function captureOwned(
               },
           options.dependencies?.onLifecycleDiagnostic,
         );
+        if (workspace.lifecycle?.interrupted)
+          options.onInterrupted?.({
+            runDirectory: workspace.finalDirectory,
+            completed: workspace.lifecycle.completedCount,
+          });
       } catch (error) {
         // The capture's own failure wins and would drop this one silently,
         // leaving run.json "running" with no word why.
@@ -1109,13 +1164,12 @@ async function captureOwned(
   let completed: CaptureRunResult | undefined;
   let failure: unknown;
   let stateBudgets = new StateBudgets(undefined);
+  let watchdog: ReturnType<typeof heapWatchdog> | undefined;
   /** Settled tuples' heavy payloads, parked under staging until publication. */
   const spill = new TupleSpill(resolve(workspace.stagingDirectory, ".spill"));
-  /** The run's signal, plus the state's own budget when one is set. */
+  /** State cancellation never transfers ownership of the whole run. */
   const stateSignal = (state: string) =>
-    stateBudgets.enabled
-      ? AbortSignal.any([owner.signal, stateBudgets.signal(state)])
-      : owner.signal;
+    AbortSignal.any([owner.signal, stateBudgets.signal(state)]);
   try {
     if (registry !== undefined) {
       owner.stage("leftover servers");
@@ -1144,6 +1198,7 @@ async function captureOwned(
       options.project.capture.stateMaxMinutes,
       clock,
     );
+    watchdog = heapWatchdog(stateBudgets, options.dependencies?.readHeap);
     /** Each tuple's step times, summed across passes and checkpoints. */
     const tupleSteps = new Map<string, TupleSteps>();
     const addStep = (where: Coordinate, step: keyof TupleSteps, ms: number) => {
@@ -1166,7 +1221,7 @@ async function captureOwned(
      */
     const parkSettled = async (
       tuple: ArtifactTuple,
-      retained: ArtifactTuple = tuple,
+      retained: ArtifactTuple<ParkedResult> = tuple,
     ) => {
       const result = tuple.result;
       if (result === undefined) return;
@@ -1192,13 +1247,47 @@ async function captureOwned(
         retained.result =
           retained.result === result
             ? parked
-            : ({ ...retained.result, ...handles } as RetainedResult);
+            : ({ ...retained.result, ...handles } as ParkedResult);
     };
+    const evidenceKey = (tuple: ArtifactTuple<ParkedResult>) =>
+      captureTupleKey({
+        state: tuple.state.id,
+        viewport: tuple.viewport.name,
+        colorScheme: tuple.colorScheme ?? project.capture.colorScheme,
+      });
+    /**
+     * Park a retained tuple's observations and timelines on disk (overwriting
+     * an earlier park), so capture holds about one state's evidence at a time.
+     * The raw evidence is parked between passes: probe rounds, held replays
+     * and ledger merges compare raw identities.
+     */
+    const parkEvidence = async (tuple: ArtifactTuple<ParkedResult>) => {
+      const result = tuple.result;
+      if (result === undefined) return;
+      // Park a copy: the browser's own result object is never rewritten.
+      const parked = { ...result } as ParkedResult;
+      await spill.parkEvidence(evidenceKey(tuple), parked);
+      tuple.result = parked;
+    };
+    /** A copy of a retained tuple with its evidence in memory. */
+    const loaded = async (
+      tuple: ArtifactTuple<ParkedResult>,
+    ): Promise<ArtifactTuple> =>
+      tuple.result === undefined
+        ? (tuple as ArtifactTuple)
+        : { ...tuple, result: await spill.loadResult(tuple.result) };
     const checkpoint = async (
       tuple: ArtifactTuple,
       timing?: RunRecord["timings"]["tuples"][number],
       representativeScreenshot?: Buffer,
       final = false,
+      /**
+       * Drop the tuple's earlier-pass evidence first (all but these files),
+       * so a terminal failure never publishes beside stale captures.
+       */
+      clearEvidence?: { keep: readonly string[] },
+      /** Work the tuple still owes; a death before it ends leaves it unjudged. */
+      owed?: "probe" | "retry" | "design",
     ) => {
       const where: Coordinate = {
         state: tuple.state.id,
@@ -1265,12 +1354,26 @@ async function captureOwned(
             addStep(where, "artifacts", scanning - writing);
             await scanner.scan(directory, effectiveEnvironments);
             addStep(where, "secretScan", clock() - scanning);
+            if (clearEvidence !== undefined) {
+              const published = join(
+                workspace.finalDirectory,
+                tupleRelativeDirectory(copy),
+              );
+              const keep = new Set(["metadata.json", ...clearEvidence.keep]);
+              const entries = await readdir(published).catch(() => []);
+              for (const entry of entries)
+                if (!keep.has(entry))
+                  await rm(join(published, entry), {
+                    recursive: true,
+                    force: true,
+                  });
+            }
             await installArtifactTree(directory, workspace.finalDirectory);
           } finally {
             await rm(directory, { recursive: true, force: true });
           }
         },
-        { final },
+        { final, ...(owed === undefined ? {} : { owed }) },
       );
     };
     if (
@@ -1295,7 +1398,8 @@ async function captureOwned(
     });
     assertNotInterrupted();
     effectiveEnvironments.push(...setup.effectiveEnvironments);
-    const tuples: ArtifactTuple[] = [];
+    /** Every tuple's retained result, its evidence parked (`loaded` reads it). */
+    const tuples: ArtifactTuple<ParkedResult>[] = [];
     /** Tuples the run budget stopped before their state started. */
     const unreached = new Map<string, Coordinate>();
     let combinations: CombinationSummary | undefined;
@@ -1568,7 +1672,7 @@ async function captureOwned(
           combinationsReport(combinations),
         );
       }
-      const capturedByKey = new Map<string, ArtifactTuple>();
+      const capturedByKey = new Map<string, ArtifactTuple<ParkedResult>>();
       const probeLedger = createProbeLedger();
       // A resumed capture's ledger already knows the kept states' probes.
       const carriedByKey = new Map(
@@ -1621,11 +1725,22 @@ async function captureOwned(
           : stateBudgets.expired(selected.state.id);
       };
       type LaneResult = {
-        artifact: ArtifactTuple;
+        /** Evidence parked once settled; load it before reading. */
+        artifact: ArtifactTuple<ParkedResult>;
         timing: RunRecord["timings"]["tuples"][number];
         executed: boolean;
         controls: ControlTiming[];
+        /** What planning reads of the settled evidence, kept from settle. */
+        facts: LaneFacts;
       };
+      type LaneFacts = {
+        nonHtml: boolean;
+        candidates?: import("./probe.js").ProbeCandidate[] | undefined;
+        heldSteps: number[];
+        /** Failure replays already completed, passed to the next probe round. */
+        failureReplays?: string[] | undefined;
+      };
+      const noFacts = (): LaneFacts => ({ nonHtml: false, heldSteps: [] });
       const session = browser;
       // Filled by position, so the run reads as if captured in order.
       const laneResults: Array<LaneResult | undefined> = [];
@@ -1634,6 +1749,11 @@ async function captureOwned(
         import("./types.js").TimeoutDiagnostic
       >();
       const terminalProbe = new Set<number>();
+      const probeOwedStates = new Set(
+        selectedTuples
+          .filter((selected) => probeKeys.has(tupleId(selected)))
+          .map((selected) => selected.state.id),
+      );
       /** A fixture-hook stress tuple navigates with the hook's parameter. */
       const stressUrl = (tag: SelectedViewport["stress"], url: string) => {
         const param = options.project.checks.stress?.fixture?.param;
@@ -1649,7 +1769,6 @@ async function captureOwned(
       ) => {
         const probePass = phase === "probe";
         const priorAttempt = laneResults[index];
-        const previous = probePass ? priorAttempt : undefined;
         const firstTimeout = rawTimeouts.get(index);
         rawTimeouts.delete(index);
         let executed = false;
@@ -1742,11 +1861,9 @@ async function captureOwned(
               ? {
                   probe: true,
                   probeLedger,
-                  failureReplays:
-                    previous?.artifact.result?.observations?.version === 2
-                      ? previous.artifact.result.observations.probe
-                          ?.failureReplay?.completed
-                      : undefined,
+                  failureReplays: probePass
+                    ? priorAttempt?.facts.failureReplays
+                    : undefined,
                   enumerateProbe: session.planProbes && !probePass,
                   // Held replays run only in the probe pass.
                   ...(probePass && replayLedger ? { replayLedger } : {}),
@@ -1766,6 +1883,16 @@ async function captureOwned(
             ...(isPublishedFlow(options.flow) ? { published: true } : {}),
           });
           owner.check();
+          // A probe round merges into the settled evidence: load it only now,
+          // after dispatch, so loading never reorders the lanes' captures.
+          // Any other pass reads only the prior attempt's timing and filmstrips.
+          const previous =
+            probePass && priorAttempt !== undefined
+              ? {
+                  ...priorAttempt,
+                  artifact: await loaded(priorAttempt.artifact),
+                }
+              : undefined;
           if (!captured.ok && captured.timeout)
             rawTimeouts.set(index, captured.timeout);
           if (retry && firstTimeout)
@@ -1936,6 +2063,24 @@ async function captureOwned(
             );
           }
           if (!result.ok) collapsed.delete(tupleId(selected));
+          const steps =
+            "health" in resolution.value.state
+              ? resolution.value.state.steps
+              : [];
+          const facts: LaneFacts = {
+            nonHtml:
+              classifyDocument(result.observations?.document.contentType) ===
+              "non-html",
+            candidates:
+              result.observations?.version === 2
+                ? result.observations.probe?.candidates
+                : undefined,
+            heldSteps: heldStepIndexes(result.timelines?.actions ?? [], steps),
+            failureReplays:
+              result.observations?.version === 2
+                ? result.observations.probe?.failureReplay?.completed
+                : undefined,
+          };
           const artifact: ArtifactTuple = {
             ...(collapsed.has(tupleId(selected))
               ? { layoutRepresentative: collapse?.sameAs.state }
@@ -1955,7 +2100,7 @@ async function captureOwned(
             result,
           };
           capturedByKey.set(tupleId(selected), artifact);
-          laneResults[index] = { artifact, timing, executed, controls };
+          laneResults[index] = { artifact, timing, executed, controls, facts };
         } else {
           laneResults[index] = {
             timing: {
@@ -1979,11 +2124,13 @@ async function captureOwned(
             },
             executed: false,
             controls: [],
+            facts: noFacts(),
           };
         }
         const settled = laneResults[index];
         if (settled) {
-          const artifact = settled.artifact;
+          // Settled just now: the evidence is still in memory.
+          const artifact = settled.artifact as ArtifactTuple;
           const sanitized =
             artifact.result && resolution.ok
               ? {
@@ -2019,24 +2166,71 @@ async function captureOwned(
                   await payloadBytes(representative.result.screenshot),
                 )
               : undefined,
+            false,
+            undefined,
+            owedAfterPass(selected, index, sanitized),
           );
+          await parkEvidence(settled.artifact);
         }
         assertNotInterrupted();
       };
-      /** Replace a tuple's evidence with its state's budget failure. */
-      const recordBudgetFailure = async (
+      /**
+       * What a tuple still owes after a capture or probe pass. Every tuple of
+       * a state that owes a probe owes it until the probe phase ends: a state
+       * budget spent in probe fails all of them.
+       */
+      const owedAfterPass = (
         selected: (typeof selectedTuples)[number],
         index: number,
-        expired: StateBudgetExpired | "run-budget",
+        artifact: ArtifactTuple,
+      ): "probe" | "retry" | "design" | undefined => {
+        if (rawTimeouts.has(index)) return "retry";
+        if (
+          session.planProbes &&
+          artifact.result?.ok === true &&
+          classifyDocument(
+            artifact.result.observations?.document.contentType,
+          ) !== "non-html" &&
+          probeOwedStates.has(selected.state.id)
+        )
+          return "probe";
+        return selected.state.design === undefined ? undefined : "design";
+      };
+      /** Replace a tuple's evidence with its state's budget failure. */
+      const recordBudgetFailure = (
+        selected: (typeof selectedTuples)[number],
+        index: number,
+        expired: StateExpiry | "run-budget",
+      ) => {
+        const at = now().toISOString();
+        if (expired === "run-budget")
+          unreached.set(
+            captureTupleKey(coordinate(selected)),
+            coordinate(selected),
+          );
+        return recordTupleFailure(
+          selected,
+          index,
+          expired === "run-budget"
+            ? runBudgetFailure(at, options.runBudget?.budget.ms ?? 0)
+            : stateBudgetFailure(expired, at),
+        );
+      };
+      /** Replace a tuple's evidence with a terminal failure; later passes skip it. */
+      const recordTupleFailure = async (
+        selected: (typeof selectedTuples)[number],
+        index: number,
+        failure: TupleFailure,
       ) => {
         const prior = laneResults[index];
-        const stage = expired === "run-budget" ? "run-budget" : "state-budget";
         if (
           prior?.artifact.result?.ok === false &&
-          prior.artifact.result.stage === stage
+          prior.artifact.result.stage === failure.stage
         )
           return;
         terminalProbe.add(index);
+        if (failure.stage === "errored" || failure.stage === "state-budget")
+          rawTimeouts.delete(index);
         collapsed.delete(tupleId(selected));
         const resolution = resolutionByState.get(selected.state.id);
         const artifact: ArtifactTuple = {
@@ -2056,19 +2250,8 @@ async function captureOwned(
                       },
               }
             : {}),
-          result:
-            expired === "run-budget"
-              ? runBudgetFailure(
-                  now().toISOString(),
-                  options.runBudget?.budget.ms ?? 0,
-                )
-              : stateBudgetFailure(expired, now().toISOString()),
+          result: failure,
         };
-        if (expired === "run-budget")
-          unreached.set(
-            captureTupleKey(coordinate(selected)),
-            coordinate(selected),
-          );
         await prior?.artifact.result?.filmstrips?.dispose();
         const timing = prior?.timing ?? {
           ...coordinate(selected),
@@ -2087,8 +2270,18 @@ async function captureOwned(
           timing,
           executed: false,
           controls: [],
+          facts: noFacts(),
         };
-        await checkpoint(artifact, timing);
+        // A collapsed tuple still reads its representative's screenshot.
+        const represents = [...collapsed.values()].some(
+          (entry) =>
+            entry.sameAs.state === selected.state.id &&
+            entry.viewport === selected.viewport.name &&
+            entry.colorScheme === selected.colorScheme,
+        );
+        await checkpoint(artifact, timing, undefined, false, {
+          keep: represents ? ["screenshot.png"] : [],
+        });
       };
       /**
        * One tuple's capture or probe pass, charged to its state's budget. A
@@ -2101,6 +2294,13 @@ async function captureOwned(
         retry = false,
       ) => {
         const state = selected.state.id;
+        const settled = laneResults[index]?.artifact.result;
+        // An errored tuple is final: no probe round or retry runs it again.
+        if (
+          settled?.ok === false &&
+          (settled.stage === "errored" || settled.stage === "state-budget")
+        )
+          return;
         if (phase === "capture" && !retry && runBudgetStops(state)) {
           await recordBudgetFailure(selected, index, "run-budget");
           return;
@@ -2112,17 +2312,35 @@ async function captureOwned(
           return;
         }
         const end = stateBudgets.begin(state, phase);
+        const where = coordinate(selected);
+        await workspace.lifecycle?.begin(where, phase);
+        let thrown: { error: unknown } | undefined;
         try {
           await captureTupleOnce(selected, index, phase, retry);
         } catch (error) {
-          if (owner.signal.aborted || stateBudgets.expired(state) === undefined)
-            throw error;
+          // A run-fatal pass stays in progress: the interruption names it.
+          if (fatalCaptureError(error, owner.signal)) throw error;
+          thrown = { error };
         } finally {
           end();
         }
+        if (!owner.signal.aborted) workspace.lifecycle?.end(where);
         const expired = stateBudgets.expired(state);
         if (expired !== undefined)
           await recordBudgetFailure(selected, index, expired);
+        else if (thrown !== undefined) {
+          // One state's throw stays that state's: it is recorded as errored
+          // and the run goes on to judge the others.
+          if (phase === "probe") probeBudgets.get(tupleId(selected))?.finish(0);
+          await recordTupleFailure(
+            selected,
+            index,
+            erroredFailure(thrown.error, now().toISOString(), {
+              bound: boundOrigin,
+              configured: configuredOrigin,
+            }),
+          );
+        }
       };
       await runCaptureLanes({
         tuples: selectedTuples,
@@ -2177,16 +2395,12 @@ async function captureOwned(
           const index = indexByKey.get(tupleId(selected));
           if (carried === undefined && !probeKeys.has(tupleId(selected)))
             continue;
-          const observation =
-            index === undefined
-              ? undefined
-              : laneResults[index]?.artifact.result?.observations;
           const candidates =
             carried !== undefined
               ? carried.probe.candidates
-              : observation?.version === 2
-                ? observation.probe?.candidates
-                : undefined;
+              : index === undefined
+                ? undefined
+                : laneResults[index]?.facts.candidates;
           if (!candidates) continue;
           const partition = `${selected.viewport.name}\0${selected.colorScheme}`;
           const states = partitions.get(partition) ?? [];
@@ -2218,10 +2432,7 @@ async function captureOwned(
           if (
             !probeKeys.has(tupleId(selected)) ||
             !laneResults[index]?.artifact.result?.ok ||
-            classifyDocument(
-              laneResults[index]?.artifact.result?.observations?.document
-                .contentType,
-            ) === "non-html"
+            laneResults[index]?.facts.nonHtml
           )
             continue;
           const partition = `${selected.viewport.name}\0${selected.colorScheme}`;
@@ -2243,13 +2454,12 @@ async function captureOwned(
           if (!resolution?.ok) continue;
           const state = resolution.value.state;
           const steps = "health" in state ? state.steps : [];
-          const held = heldStepIndexes(
-            laneResults[index]?.artifact.result?.timelines?.actions ?? [],
-            steps,
-          ).map((stepIndex) => ({
-            stepIndex,
-            key: replayKey(resolution.value.navigationUrl, steps, stepIndex),
-          }));
+          const held = (laneResults[index]?.facts.heldSteps ?? []).map(
+            (stepIndex) => ({
+              stepIndex,
+              key: replayKey(resolution.value.navigationUrl, steps, stepIndex),
+            }),
+          );
           replayKeysOf.set(index, held);
           const states = replayPartitions.get(partition) ?? [];
           states.push({
@@ -2260,19 +2470,47 @@ async function captureOwned(
         }
         for (const [partition, states] of replayPartitions)
           replayLedger?.plan(partition, states);
-        /** Copy finished web-step replays into every other holder. */
-        const fillAll = () => {
+        /** Held keys whose other-state replay each holder has been offered. */
+        const offered = new Map<number, Set<string>>();
+        /** Held keys another state recorded that `index` was not yet offered. */
+        const unoffered = (index: number) => {
+          const selected = selectedTuples[index];
+          const held = replayKeysOf.get(index) ?? [];
+          if (!replayLedger || !selected) return [];
+          const partition = `${selected.viewport.name}\0${selected.colorScheme}`;
+          const done = offered.get(index);
+          return held.filter(({ key }) => {
+            const entry = replayLedger.lookup(partition, key);
+            return (
+              entry !== undefined &&
+              entry.state !== selected.state.id &&
+              !done?.has(key)
+            );
+          });
+        };
+        /**
+         * Copy finished web-step replays into every other holder. A holder
+         * is loaded only when another state recorded a key it was not yet
+         * offered, and parked again only when the copy changed it.
+         */
+        const fillAll = async () => {
           if (!replayLedger) return;
           for (const [index, held] of replayKeysOf) {
             const selected = selectedTuples[index];
-            const result = laneResults[index]?.artifact.result;
-            if (!selected || !result || held.length === 0) continue;
+            const entry = laneResults[index];
+            if (!selected || !entry?.artifact.result || held.length === 0)
+              continue;
             const resolution = resolutionByState.get(selected.state.id);
             if (!resolution?.ok) continue;
+            const offer = unoffered(index);
+            if (offer.length === 0) continue;
+            const result = (await loaded(entry.artifact)).result;
+            if (result === undefined) continue;
             const probe =
               result.observations?.version === 2
                 ? result.observations.probe
                 : undefined;
+            const before = result.timelines;
             result.timelines = fillReplays({
               ledger: replayLedger,
               partition: `${selected.viewport.name}\0${selected.colorScheme}`,
@@ -2295,6 +2533,16 @@ async function captureOwned(
               // Keep copied evidence raw as well: later probe rounds compare
               // selectors, names and completed failure keys against the browser.
             });
+            const done = offered.get(index) ?? new Set<string>();
+            for (const { key } of offer) done.add(key);
+            offered.set(index, done);
+            // fillReplays changes the probe summary only when it copies.
+            if (result.timelines === before) continue;
+            // The next round dispatches from these facts before loading
+            // evidence, so include failure replays copied from other states.
+            entry.facts.failureReplays = probe?.failureReplay?.completed;
+            entry.artifact.result = result;
+            await parkEvidence(entry.artifact);
           }
         };
         // The flow's probe time is sized from the wall clock: rounds continue
@@ -2360,10 +2608,7 @@ async function captureOwned(
               !probeKeys.has(tupleId(selected)) ||
               terminalProbe.has(index) ||
               !laneResults[index]?.artifact.result?.ok ||
-              classifyDocument(
-                laneResults[index]?.artifact.result?.observations?.document
-                  .contentType,
-              ) === "non-html"
+              laneResults[index]?.facts.nonHtml
             )
               return [];
             const partition = `${selected.viewport.name}\0${selected.colorScheme}`;
@@ -2423,7 +2668,7 @@ async function captureOwned(
               ?.delete(selected.state.id);
           }
           // After the round's barrier: other states' web-step replays.
-          fillAll();
+          await fillAll();
           // Work stealing: whatever an assigned state left unprobed goes back
           // to the flow queue for another state that shows it.
           let requeued = 0;
@@ -2451,22 +2696,26 @@ async function captureOwned(
           probeLedger.exhaust(partition, exhausted);
           replayLedger?.exhaust(partition, exhausted);
         }
-        fillAll();
-        // A holder that got neither its own replay nor a copy says why.
-        for (const [index, held] of replayKeysOf) {
-          const selected = selectedTuples[index];
-          const result = laneResults[index]?.artifact.result;
+        await fillAll();
+        // Each tuple only reads the ledgers here, so one load and one park
+        // per tuple: held-replay notes, then the planned-probe merge.
+        for (const [index, selected] of selectedTuples.entries()) {
+          const entry = laneResults[index];
+          const held = replayKeysOf.get(index);
+          const merging = probeKeys.has(tupleId(selected));
           if (
-            !replayLedger ||
-            !selected ||
-            !result ||
-            result.observations?.version !== 2
+            !entry?.artifact.result ||
+            (!merging && (held === undefined || !replayLedger))
           )
             continue;
+          const result = (await loaded(entry.artifact)).result;
+          const observation = result?.observations;
+          if (result === undefined || observation?.version !== 2) continue;
           const partition = `${selected.viewport.name}\0${selected.colorScheme}`;
-          for (const { key, stepIndex } of held) {
+          // A holder that got neither its own replay nor a copy says why.
+          for (const { key, stepIndex } of replayLedger ? (held ?? []) : []) {
             if (
-              replayLedger.lookup(partition, key) ||
+              replayLedger?.lookup(partition, key) ||
               result.timelines?.actions.some(
                 (action) =>
                   action.held?.of === "web-step" &&
@@ -2474,8 +2723,8 @@ async function captureOwned(
               )
             )
               continue;
-            const reason = replayLedger.finalReason(partition, key);
-            const probe = result.observations.probe;
+            const reason = replayLedger?.finalReason(partition, key);
+            const probe = observation.probe;
             if (!reason || !probe) continue;
             probe.heldReplay ??= {
               delayMs: project.checks.loading.delayMs,
@@ -2487,29 +2736,27 @@ async function captureOwned(
             if (!probe.heldReplay.notes.includes(note))
               probe.heldReplay.notes.push(note);
           }
-        }
-        // Merge only after every assigned state finishes, regardless of order.
-        for (const [index, selected] of selectedTuples.entries()) {
-          if (!probeKeys.has(tupleId(selected))) continue;
-          const observation = laneResults[index]?.artifact.result?.observations;
-          if (observation?.version !== 2 || !observation.probe) continue;
-          const partition = `${selected.viewport.name}\0${selected.colorScheme}`;
-          const candidates =
-            partitions
-              .get(partition)
-              ?.find((entry) => entry.state === selected.state.id)
-              ?.candidates ?? [];
-          mergePlannedProbe({
-            ledger: probeLedger,
-            partition,
-            state: selected.state.id,
-            candidates,
-            artifact: observation.probe,
-          });
-          observation.explanations = mergeExplanations(
-            observation.explanations,
-            observation.probe.explanations,
-          );
+          // Merge only after every assigned state finishes, regardless of order.
+          if (merging && observation.probe) {
+            const candidates =
+              partitions
+                .get(partition)
+                ?.find((entry) => entry.state === selected.state.id)
+                ?.candidates ?? [];
+            mergePlannedProbe({
+              ledger: probeLedger,
+              partition,
+              state: selected.state.id,
+              candidates,
+              artifact: observation.probe,
+            });
+            observation.explanations = mergeExplanations(
+              observation.explanations,
+              observation.probe.explanations,
+            );
+          }
+          entry.artifact.result = result;
+          await parkEvidence(entry.artifact);
         }
       }
       // Every tuple of a state that ran out of its budget fails with it: its
@@ -2540,9 +2787,11 @@ async function captureOwned(
         if (entry.artifact.result && resolution?.ok) {
           // All planning, probe rounds and ledger merges use raw identities.
           // Normalize the completed evidence once, before checks and writers.
+          const raw = (await loaded(entry.artifact)).result;
+          if (raw === undefined) throw new IdiomError("lost tuple evidence");
           const result = canonicalizeOrigin(
             sanitizeDerivedResult(
-              entry.artifact.result,
+              raw,
               resolution.value.navigationUrl,
               resolution.value.metadataUrl,
               resolution.value.sanitizationAliases,
@@ -2551,6 +2800,8 @@ async function captureOwned(
             configuredOrigin,
           );
           entry.artifact.result = result;
+          // The sanitized evidence replaces the raw evidence on disk.
+          await parkEvidence(entry.artifact);
           const controlText = derivedTextTransform(
             resolution.value.navigationUrl,
             resolution.value.metadataUrl,
@@ -2619,29 +2870,59 @@ async function captureOwned(
       );
       effectiveEnvironments.push(electron.effectiveEnvironment);
       for (const selected of selectedTuples) {
+        owner.check();
+        const state = selected.state.id;
         owner.coordinate(selected, "Electron launch");
+        const where = coordinate(selected);
+        await workspace.lifecycle?.begin(where, "capture");
         const captureStarted = clock();
-        const captured = await electron.capture({
-          signal: owner.signal,
-          onActivity: owner.stage,
-          shell: options.flow.shell,
-          invariants: effectiveInvariants(
-            options.flow,
-            selected.state,
-            options.project.checks.invariants,
-          ),
-          briefSelectors: briefSelectorsFor(
-            briefChecks,
-            options.flow.id,
-            selected.state.id,
-          ),
-          project: options.project,
-          state:
-            selected.state as import("../schemas/flow.js").ElectronFlowState,
-          viewport: selected.viewport,
-          colorScheme: selected.colorScheme,
-          tokens,
-        });
+        let captured: import("./types.js").ElectronCaptureResult | undefined;
+        if (stateBudgets.expired(state) === undefined) {
+          const end = stateBudgets.begin(state, "capture");
+          try {
+            captured = await electron.capture({
+              signal: stateSignal(state),
+              onActivity: (activity) => {
+                owner.stage(activity);
+                stateBudgets.step(state, activity);
+              },
+              shell: options.flow.shell,
+              invariants: effectiveInvariants(
+                options.flow,
+                selected.state,
+                options.project.checks.invariants,
+              ),
+              briefSelectors: briefSelectorsFor(
+                briefChecks,
+                options.flow.id,
+                selected.state.id,
+              ),
+              project: options.project,
+              state:
+                selected.state as import("../schemas/flow.js").ElectronFlowState,
+              viewport: selected.viewport,
+              colorScheme: selected.colorScheme,
+              tokens,
+            });
+          } catch (error) {
+            // Electron may throw cancellation or return it as a typed failure.
+            // Setup/refusal and owner interruption keep their run-fatal meaning.
+            if (
+              fatalCaptureError(error, owner.signal) ||
+              stateBudgets.expired(state) === undefined
+            )
+              throw error;
+          } finally {
+            end();
+          }
+        }
+        owner.check();
+        const expired = stateBudgets.expired(state);
+        if (expired !== undefined) await captured?.result.filmstrips?.dispose();
+        const result =
+          expired !== undefined
+            ? stateBudgetFailure(expired, now().toISOString())
+            : captured?.result;
         timings.tuples.push({
           ...coordinate(selected),
           total: {
@@ -2657,16 +2938,117 @@ async function captureOwned(
           viewport: selected.viewport,
           colorScheme: selected.colorScheme,
           colorSchemeAxis: selected.colorSchemeAxis,
-          result: captured.result,
-          runtimeVersion: captured.version,
+          result,
+          runtimeVersion: captured?.version,
         };
         tuples.push(settled);
         await parkSettled(settled);
-        await checkpoint(settled, timings.tuples[timings.tuples.length - 1]);
+        workspace.lifecycle?.end(coordinate(selected));
+        await checkpoint(
+          settled,
+          timings.tuples[timings.tuples.length - 1],
+          undefined,
+          false,
+          undefined,
+          (selected.state as { design?: unknown }).design === undefined
+            ? undefined
+            : "design",
+        );
+        await parkEvidence(settled);
         assertNotInterrupted();
       }
     }
-    const notReached = (tuple: ArtifactTuple) =>
+    const invalidated = new WeakSet<ArtifactTuple<ParkedResult>>();
+    /** Invalidate every local pass/viewport; resume composition handles carried tuples. */
+    const invalidateExpired = async () => {
+      const affected = new Set(
+        tuples
+          .filter((tuple) => stateBudgets.expired(tuple.state.id) !== undefined)
+          .map((tuple) => tuple.state.id),
+      );
+      if (affected.size === 0) return;
+      const timingFor = (tuple: ArtifactTuple<ParkedResult>) =>
+        timings.tuples.find(
+          (entry) =>
+            entry.state === tuple.state.id &&
+            entry.viewport === tuple.viewport.name &&
+            entry.colorScheme === tuple.colorScheme,
+        );
+      // Repair healthy collapsed tuples on disk before removing images they
+      // previously borrowed. Their own parked screenshots remain available.
+      for (const tuple of tuples) {
+        if (
+          !affected.has(tuple.state.id) &&
+          tuple.layoutRepresentative !== undefined &&
+          affected.has(tuple.layoutRepresentative)
+        ) {
+          tuple.layoutRepresentative = undefined;
+          const final =
+            tuple.state.design === undefined ||
+            tuple.designs !== undefined ||
+            tuple.designNotApplicable !== undefined;
+          await checkpoint(
+            await loaded(tuple),
+            timingFor(tuple),
+            undefined,
+            final,
+            undefined,
+            final ? undefined : "design",
+          );
+        }
+      }
+      if (combinations !== undefined) {
+        combinations.collapsed = combinations.collapsed.filter(
+          (entry) =>
+            !affected.has(entry.state) && !affected.has(entry.sameAs.state),
+        );
+        combinations.captured =
+          selectedTuples.filter(
+            (selected) => stateCombination(selected.state) !== undefined,
+          ).length - combinations.collapsed.length;
+        for (const tuple of tuples) {
+          const equivalent = combinations.collapsed
+            .filter(
+              (entry) =>
+                entry.sameAs.state === tuple.state.id &&
+                entry.viewport === tuple.viewport.name &&
+                entry.colorScheme === tuple.colorScheme,
+            )
+            .map((entry) => entry.combination);
+          tuple.equivalentCombinations = equivalent.length
+            ? equivalent
+            : undefined;
+        }
+        await workspace.lifecycle?.writeRunFile(
+          "combinations.json",
+          combinationsReport(combinations),
+        );
+      }
+      for (const tuple of tuples) {
+        const expired = stateBudgets.expired(tuple.state.id);
+        if (expired === undefined || invalidated.has(tuple)) continue;
+        await tuple.result?.filmstrips?.dispose();
+        for (const design of tuple.designs ?? [])
+          await design.result?.filmstrips?.dispose();
+        tuple.result = stateBudgetFailure(expired, now().toISOString());
+        tuple.designs = undefined;
+        tuple.designNotApplicable = undefined;
+        tuple.layoutRepresentative = undefined;
+        tuple.equivalentCombinations = undefined;
+        await checkpoint(
+          await loaded(tuple),
+          timingFor(tuple),
+          undefined,
+          true,
+          {
+            keep: [],
+          },
+        );
+        invalidated.add(tuple);
+      }
+    };
+    await invalidateExpired();
+    const notReached = (tuple: ArtifactTuple<ParkedResult>) =>
       unreached.has(
         captureTupleKey({
           state: tuple.state.id,
@@ -2675,9 +3057,13 @@ async function captureOwned(
         }),
       );
     // A tuple's evidence is final here unless a design reference follows.
-    for (const tuple of tuples)
+    for (const tuple of tuples) {
+      const final =
+        stateBudgets.expired(tuple.state.id) !== undefined ||
+        tuple.state.design === undefined ||
+        notReached(tuple);
       await checkpoint(
-        tuple,
+        await loaded(tuple),
         timings.tuples.find(
           (entry) =>
             entry.state === tuple.state.id &&
@@ -2685,8 +3071,11 @@ async function captureOwned(
             entry.colorScheme === tuple.colorScheme,
         ),
         undefined,
-        tuple.state.design === undefined || notReached(tuple),
+        final,
+        undefined,
+        final ? undefined : "design",
       );
+    }
 
     if (captureStarted !== undefined)
       timings.capture = {
@@ -2709,17 +3098,10 @@ async function captureOwned(
             entry.viewport === tuple.viewport.name &&
             entry.colorScheme === tuple.colorScheme,
         );
-      const budgetFailure = () => {
-        const expired = stateBudgets.expired(tuple.state.id);
-        if (expired === undefined) return false;
-        tuple.result = stateBudgetFailure(expired, now().toISOString());
-        tuple.designs = undefined;
-        tuple.designNotApplicable = undefined;
-        tuple.layoutRepresentative = undefined;
-        return true;
-      };
+      const budgetFailure = () =>
+        stateBudgets.expired(tuple.state.id) !== undefined;
       if (budgetFailure()) {
-        await checkpoint(tuple, designTiming(), undefined, true);
+        await invalidateExpired();
         continue;
       }
       owner.coordinate(
@@ -2731,6 +3113,12 @@ async function captureOwned(
       );
       const started = clock();
       const endDesign = stateBudgets.begin(tuple.state.id, "design reference");
+      const designCoordinate = {
+        state: tuple.state.id,
+        viewport: tuple.viewport.name,
+        colorScheme: tuple.colorScheme ?? options.project.capture.colorScheme,
+      };
+      await workspace.lifecycle?.begin(designCoordinate, "design");
       const planned = await captureDesigns({
         state: tuple.state,
         directory: options.projectDirectory,
@@ -2750,7 +3138,10 @@ async function captureOwned(
         },
         figma,
         signal: stateSignal(tuple.state.id),
-        onActivity: owner.stage,
+        onActivity: (activity) => {
+          owner.stage(activity);
+          stateBudgets.step(tuple.state.id, activity);
+        },
       })
         .catch((error: unknown) => {
           if (
@@ -2761,18 +3152,22 @@ async function captureOwned(
           return undefined;
         })
         .finally(endDesign);
+      workspace.lifecycle?.end(designCoordinate);
       const timing = designTiming();
       if (timing) timing.total.ms += Math.max(0, clock() - started);
       // An abort that reached here is this state's budget (see the catch).
       const failed = budgetFailure();
       if (failed || planned === undefined) {
-        await checkpoint(tuple, timing, undefined, true);
+        for (const design of planned?.designs ?? [])
+          await design.result?.filmstrips?.dispose();
+        await invalidateExpired();
         continue;
       }
       tuple.designs = planned.designs;
       tuple.designNotApplicable = planned.notApplicable;
-      await checkpoint(tuple, timing, undefined, true);
+      await checkpoint(await loaded(tuple), timing, undefined, true);
     }
+    await invalidateExpired();
     const hostEnd = (options.dependencies?.readHost ?? readHost)();
     if (isWebFlow(options.flow)) readyEndMs = await sampleReady();
     const host: HostRecord = {
@@ -2838,15 +3233,38 @@ async function captureOwned(
       ].sort();
     owner.stage("artifact writing");
     const fallbackTimestamp = now().toISOString();
+    /** What coverage reads of each tuple, sliced while its evidence is loaded. */
+    const coverageTuples: Parameters<typeof buildReviewCoverage>[0]["tuples"] =
+      [];
     for (const tuple of tuples) {
       owner.check();
+      // One tuple's evidence in memory at a time.
+      const full = await loaded(tuple);
       await writeTupleArtifacts({
         stagingDirectory: workspace.stagingDirectory,
-        tuple,
+        tuple: full,
         source,
         browserVersion,
         fallbackTimestamp,
         build,
+      });
+      coverageTuples.push({
+        state: tuple.state.id,
+        viewport: tuple.viewport.name,
+        colorScheme: tuple.colorScheme,
+        mismatches: tuple.result?.mismatches ?? [],
+        observations: coverageObservations(full.result?.observations),
+        screenshotGeometry: tuple.result?.screenshotGeometry,
+        failure: tuple.resolutionFailure
+          ? { stage: "url-resolution", message: tuple.resolutionFailure }
+          : tuple.result?.ok === false
+            ? {
+                stage: tuple.result.stage,
+                message: tuple.result.message,
+                timeout: tuple.result.timeout,
+              }
+            : undefined,
+        layoutRepresentative: tuple.layoutRepresentative,
       });
     }
     if (combinations !== undefined)
@@ -2927,24 +3345,7 @@ async function captureOwned(
     const coverage = buildReviewCoverage({
       flow: options.flow,
       project: options.project,
-      tuples: tuples.map((tuple) => ({
-        state: tuple.state.id,
-        viewport: tuple.viewport.name,
-        colorScheme: tuple.colorScheme,
-        mismatches: tuple.result?.mismatches ?? [],
-        observations: tuple.result?.observations,
-        screenshotGeometry: tuple.result?.screenshotGeometry,
-        failure: tuple.resolutionFailure
-          ? { stage: "url-resolution", message: tuple.resolutionFailure }
-          : tuple.result?.ok === false
-            ? {
-                stage: tuple.result.stage,
-                message: tuple.result.message,
-                timeout: tuple.result.timeout,
-              }
-            : undefined,
-        layoutRepresentative: tuple.layoutRepresentative,
-      })),
+      tuples: coverageTuples,
       commit: source.commit,
       record: scope,
     });
@@ -2983,6 +3384,7 @@ async function captureOwned(
   } catch (error) {
     failure = asCaptureError(error);
   } finally {
+    watchdog?.dispose();
     stateBudgets.dispose();
     await spill.dispose().catch(() => undefined);
     try {

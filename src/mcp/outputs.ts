@@ -313,6 +313,26 @@ const doctorOutput = doctorJsonContract
         }),
       )
       .optional(),
+    interruptedRuns: z
+      .array(
+        z.looseObject({
+          runId: z.string(),
+          flow: z.string(),
+          reason: z.enum(["signal", "process-gone", "capture-failed"]),
+          endedAt: z.string().optional(),
+          finished: z.number().int().nonnegative(),
+          total: z.number().int().nonnegative(),
+          inProgress: z.array(
+            z.looseObject({
+              state: z.string(),
+              viewport: z.string(),
+              colorScheme: z.enum(["light", "dark"]),
+              phase: z.enum(["capture", "probe", "design"]),
+            }),
+          ),
+        }),
+      )
+      .optional(),
     update: updateNoticeContract.optional(),
   })
   .describe(

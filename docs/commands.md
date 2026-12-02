@@ -443,7 +443,10 @@ blocking the other surfaces. Skipping a surface leaves it byte-identical; it
 does not remove earlier wiring. Surfaces Idiom already manages (a marked hook,
 landing rule or nightly schedule) stay selected on reruns; deselect them at the
 prompt to stop updating them. If a file changes between the preview and the
-confirmation, nothing is written; rerun `idiom init --wire`.
+confirmation, nothing is written; rerun `idiom init --wire`. These refusals,
+like `idiom init --wire` without an initialized project or conflicting wiring
+flags, print the cause and a `Fix:` line and exit 2 (see
+[Exit codes and setup failures](#exit-codes-and-setup-failures)).
 
 To remove wiring by hand, delete each marker pair and the lines between them.
 Delete `.github/workflows/idiom.yml`, `.cursor/rules/idiom.mdc` or a created
@@ -748,6 +751,8 @@ Electron flows launch the app directly, so every server step is skipped for them
 
 After the steps, doctor lists every open [unattended condition](#unattended-runs-never-fail-quietly) that nightly, the gate or the verify step recorded: `Open conditions (N):`, each with its one line, its ticket, and `seen <runs>× since <first>, last <last> by <mode>`, or `No open conditions from unattended runs.` The headline then reads `ok; N open condition(s)`. Conditions are informational here: they never change `ok` or doctor's exit code, and `--json` adds them as `conditions: [{ key, cause, line, mode, firstSeen, lastSeen, runs, ticket?, verdict?, advisory? }]` only when any are open. An [advisory](#unattended-runs-never-fail-quietly) condition (low probe coverage, an edited vendored file) ends its line with `(advisory)`.
 
+When a flow's newest run was interrupted, doctor prints one line for it, for example `Last check of booking (<runId>) stopped (process-gone) with payment/desktop in progress (probe); 11 of 14 finished. Partial list: .idiom/reports/<runId>/partial-report.json`, and `--json` adds `interruptedRuns: [{ runId, flow, reason, endedAt, finished, total, inProgress }]`. It is advisory: it never changes `ok` or the exit code.
+
 Doctor also compares the vendored Idiom files with what Idiom installed, live: the skills under `.agents/skills/` (against their pristine copies and every released copy), the Claude Code plugin's hook files (against this CLI's packaged copy, when the installed plugin is the same version) and the Idiom-marked pre-push block. Each edited file is a `vendored` condition that says `found now by doctor` instead of a run count. An edit already on the base, or committed by a person, is not listed. Customising a skill is supported, and `idiom upgrade` still three-way merges it; the condition only says that it happened.
 
 Doctor exits `0` when every step passes or warns, and `2` with the failing step's one-line cause when one fails. It captures nothing and writes nothing to the project. The MCP tool is `idiom_doctor`. [Troubleshooting](troubleshooting.md) covers each failure with its cause and fix.
@@ -828,7 +833,7 @@ Every command that captures uses the same exit codes:
 | `0` | the run completed and the gate passed |
 | `1` | the findings gate failed (`--fail-on`), or another error occurred (usage, I/O) |
 | `2` | the run could not happen: a refused precondition, a server that did not start, or a capture that could not start |
-| `3` | `check` deferred review: the host was busy and selected tuples still timed out after retry (additive at interface version 1); or `check --gate` could not judge the change (`unjudged`: no usable baseline and no base capture, or a [check setting this change loosened](#gate-conditions); `not covered`: no captured state renders the changed surface) |
+| `3` | `check` deferred review: the host was busy and selected tuples still timed out after retry (additive at interface version 1); `check` could not judge a state because Idiom itself errored on it (`erroredStates`; after blocking findings, never waived by `--deferred warn`); or `check --gate` could not judge the change (`unjudged`: no usable baseline and no base capture, or a [check setting this change loosened](#gate-conditions); `not covered`: no captured state renders the changed surface) |
 | `4` | `check --gate` has unresolved explicit decision questions and no ordinary eligible failure (additive at interface version 1) |
 
 For an executed `check --gate --json`, `decisionNeeded` lists explicit reference
@@ -836,7 +841,7 @@ conflicts and stored ruling questions; `decisionQuestion` is the complete number
 ready-to-answer text with evidence paths, citations and quoted `idiom decide`
 examples. Each checked flow retains the same fields. Ordinary defects still fail.
 Run failures take precedence (2), then default host deferral (3), then ordinary
-eligible findings (1), then unjudged / not covered (3), then unanswered
+eligible findings (1), then errored states (3), then unjudged / not covered (3), then unanswered
 questions (4), then success (0). Questions raised by unjudged or not-covered
 flows stay in `decisionNeeded` but never exit 4.
 `--deferred warn` continues that evaluation, except for a loosened config, which exits 3 under `--deferred warn` too ([Gate conditions](#gate-conditions)). `--fail-on never` disables severity
@@ -859,6 +864,7 @@ Fix: add DATABASE_URL to server.env in .idiom/project.json
 The first line is one of:
 
 - `config invalid: …` (cause `invalid-config`, or `no-project` when no `.idiom/project.json` is found)
+- `idiom init --wire needs an initialized project (.idiom/project.json)` (`no-project`)
 - `finding-name registry refused: …` (`finding-name-registry`)
 - `baseline refused: tree dirty: <up to 5 paths>[ (+N more)] (commit or stash, or pass --all)` (`tree-dirty`); its `Fix:` line is `commit or stash the listed paths, or, for files the app does not consume, add ["<path>", …] to baselines.ignoreDirty in .idiom/project.json[, or pass --all …]`, suggesting the listed paths (paths with glob characters are left out)
 - `baseline refused: …` for a project outside a Git worktree (`not-a-git-worktree`)
@@ -1026,6 +1032,10 @@ Reports, finding/ruling names, decisions, agent records and baseline JSON/pixels
 Temporal findings include an optional `filmstrip` path in `--json`, including baseline comparisons and grouped representatives. `screenshot` still names static evidence. Markdown reports link the contact sheet, and HTML reports show it inline with horizontal scrolling, including deferred findings. Stored reports embed the PNG and need no browser session to regenerate. See [filmstrip configuration](configuration.md#capture-settings) for explicit action requests and offsets.
 
 `idiom check` protects the flow against regressions by default. On the first check without a reachable baseline it records the already captured clean HEAD, announces the acceptance, and passes: existing defects become pre-existing. Commit the generated `.idiom/baselines/<flow>.json` (and the pixel directory for a published flow). Later checks report **New**, **Fixed**, and **Pre-existing** findings with the baseline SHA, and gate only new live deterministic occurrences. The capture runs once; repeated checks never advance the baseline automatically. If some tuples failed, the first check records no baseline: it reports the findings for the successful tuples, lists the failed ones as coverage gaps (`captureFailures` and `baselineNotRecorded` in `--json`), prints `Baseline not recorded: 3 of 120 tuples failed (<list>). Findings for the other 117 are above.` on stderr and exits 1, even with `--fail-on never`. A capture interrupted by `Ctrl-C`, `SIGTERM` or a hard kill keeps the tuples it finished in a visible, unverified run; see [troubleshooting](troubleshooting.md#a-run-was-interrupted).
+
+**An interrupted check still reports.** When `idiom check` (plain, `--changed`, `--gate`) or `idiom nightly` is stopped part-way by `Ctrl-C`, `SIGTERM`, a fatal browser error or `capture.maxMinutes`, and at least one state was captured, it reviews the states that finished and writes the normal report, headed `Incomplete run: <cause>. N of M finished. In progress: <state>/<viewport> (<phase>).` The other states are listed under `Unfinished states:`, each in progress, "captured, probe incomplete" (its capture finished but its probe evidence was not final), "captured, incomplete" (a retry or design reference was still owed) or not started. They are unjudged like [errored states](#reading-check-results): the run exits 3, or 1 when a finished state has a blocking finding, and `--deferred warn` does not waive it. `--json` adds `incomplete: true`, `interruption` (`interruptions` with each `flow` under `--changed` and `--gate`) and `unfinished` on each such `erroredStates` item. With probing on, a state counts as finished only once the probe phase ends, so a run stopped before then judges only the states that owed no probe. After a signal, `--changed`, `--gate` and `nightly` start no further flow. A second `Ctrl-C` during that review ends the process; the run's `partial-report.json` is already on disk. Only check reads an interrupted run this way: `--from`, `--latest`, `report`, baselines and MCP keep refusing it.
+
+A death no handler sees (the process runs out of memory, `SIGKILL`) writes no report, but the run keeps a current account of itself: `run.json` names the state(s) in progress (`inProgress`, written as each pass starts) and the checkpointed tuples that still owed a probe, retry or design reference (`owedTuples`), and `partial-report.json` beside it lists the finished, captured-but-incomplete, in-progress and not-started tuples at every checkpoint (`incomplete: true`). A completed run removes it. The next command that touches the run marks it interrupted and names the state that was in progress, and so does [`idiom doctor`](#doctor).
 
 Initialize on the branch state you want to preserve. A dirty or historical capture cannot initialize a HEAD baseline: commit or stash, capture clean HEAD and retry, or use `--all` to inspect every open finding.
 

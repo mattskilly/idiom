@@ -60,6 +60,9 @@ var init_version = __esm({
 });
 
 // src/errors.ts
+function setupRefusal(cause, headline, hint) {
+  return new RunFailure({ stage: "preflight", cause, headline, hint });
+}
 var DecisionNeeded, DeferredCheck, IdiomError, RUN_FAILURE_EXIT_CODE, RunFailure, UnattendedFailure;
 var init_errors = __esm({
   "src/errors.ts"() {
@@ -990,12 +993,12 @@ var init_lib = __esm({
     });
     STALE_LOCK_MS = 5e3;
     sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
-    pause = (ms2, signals) => new Promise((resolve106) => {
+    pause = (ms2, signals) => new Promise((resolve107) => {
       const timer = setTimeout(done, ms2);
       function done() {
         clearTimeout(timer);
         for (const each of signals) each?.removeEventListener("abort", done);
-        resolve106();
+        resolve107();
       }
       for (const each of signals) each?.addEventListener("abort", done);
     });
@@ -3172,7 +3175,9 @@ var init_project = __esm({
         /**
          * Optional per-state limit: a state whose own work (time with any of
          * its tuples in flight) exceeds it fails alone, as `state-budget`
-         * tuple failures, and the rest of the run continues. Off by default.
+         * tuple failures normalized as errored/unjudged (exit 3, unwaivable),
+         * and the rest of the run continues. Baselines exclude it; resume
+         * recaptures it. Off by default; automatic heap protection is separate.
          */
         stateMaxMinutes: z10.number().finite().positive().optional(),
         /**
@@ -3541,13 +3546,13 @@ function heldDragIssues(flow) {
 function resolveFromStates(states) {
   const byId = new Map(states.map((state) => [state.id, state]));
   const resolved = /* @__PURE__ */ new Map();
-  const resolve106 = (state, visiting) => {
+  const resolve107 = (state, visiting) => {
     const done = resolved.get(state.id);
     if (done !== void 0) return done;
     const parent = state.from === void 0 ? void 0 : byId.get(state.from);
     if (parent === void 0 || visiting.has(parent.id)) return state;
     visiting.add(state.id);
-    const base = resolve106(parent, visiting);
+    const base = resolve107(parent, visiting);
     visiting.delete(state.id);
     if (base.url === void 0 && base.urlFrom === void 0) return state;
     const { url: _url, urlFrom: _urlFrom, ...own } = state;
@@ -3576,7 +3581,7 @@ function resolveFromStates(states) {
     resolved.set(state.id, flattened);
     return flattened;
   };
-  return states.map((state) => resolve106(state, /* @__PURE__ */ new Set()));
+  return states.map((state) => resolve107(state, /* @__PURE__ */ new Set()));
 }
 function routeStateId(route) {
   const slug7 = route.replace(/^\/+|\/+$/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
@@ -8326,6 +8331,114 @@ var init_rules2 = __esm({
   }
 });
 
+// src/capture/run-progress.ts
+function runProgress(record5) {
+  const final = new Set(record5.finalTuples?.map(captureTupleKey));
+  const completed = new Set(record5.completedTuples?.map(captureTupleKey));
+  const owed = new Map(
+    record5.owedTuples?.map((tuple) => [captureTupleKey(tuple), tuple.work])
+  );
+  const running = new Map(
+    record5.inProgress?.map((tuple) => [captureTupleKey(tuple), tuple.phase])
+  );
+  const tracksOwed = record5.owedTuples !== void 0;
+  const progress = {
+    total: record5.selected.length,
+    finished: [],
+    inProgress: [],
+    unfinished: []
+  };
+  for (const tuple of record5.selected) {
+    const key5 = captureTupleKey(tuple);
+    const phase = running.get(key5);
+    if (phase !== void 0)
+      progress.inProgress.push({ ...bare(tuple), phase });
+    const work = owed.get(key5);
+    if (final.has(key5) || tracksOwed && completed.has(key5) && !work) {
+      progress.finished.push(bare(tuple));
+      continue;
+    }
+    const kind = completed.has(key5) ? work === "probe" ? "captured-probe-incomplete" : "captured-incomplete" : phase !== void 0 ? "in-progress" : "not-started";
+    progress.unfinished.push({
+      ...bare(tuple),
+      kind,
+      ...phase === void 0 ? {} : { phase }
+    });
+  }
+  return progress;
+}
+function unfinishedMessage(kind, phase) {
+  switch (kind) {
+    case "captured-probe-incomplete":
+      return "captured, probe incomplete: the run stopped before this state's probe evidence was final";
+    case "captured-incomplete":
+      return "captured, incomplete: the run stopped before its retry or design reference finished";
+    case "in-progress":
+      return `in progress (${phase ?? "capture"}) when the run stopped`;
+    case "not-started":
+      return "not started: the run stopped first";
+  }
+}
+function partialReport(record5) {
+  const progress = runProgress(record5);
+  const of = (kind) => progress.unfinished.filter((tuple) => tuple.kind === kind).map((tuple) => bare(tuple));
+  return {
+    version: 1,
+    incomplete: true,
+    runId: record5.runId,
+    flow: record5.flow,
+    status: record5.status,
+    updatedAt: record5.updatedAt,
+    total: progress.total,
+    finished: progress.finished,
+    capturedProbeIncomplete: of("captured-probe-incomplete"),
+    capturedIncomplete: of("captured-incomplete"),
+    inProgress: progress.inProgress,
+    notStarted: of("not-started")
+  };
+}
+function tupleLabel(tuple) {
+  return `${tuple.state}/${tuple.viewport}${tuple.colorScheme === "dark" ? "/dark" : ""}`;
+}
+function inProgressSentence(record5) {
+  const running = record5.inProgress ?? [];
+  if (running.length === 0) return "";
+  const named2 = running.slice(0, 5).map((tuple) => `${tupleLabel(tuple)} (${tuple.phase})`);
+  const more = running.length > 5 ? `, +${running.length - 5} more` : "";
+  return ` In progress: ${named2.join(", ")}${more}.`;
+}
+function incompleteBanner(incomplete) {
+  const running = incomplete.inProgress.slice(0, 5).map((tuple) => `${tupleLabel(tuple)} (${tuple.phase})`);
+  const more = incomplete.inProgress.length > 5 ? `, +${incomplete.inProgress.length - 5} more` : "";
+  const counts = [
+    ["captured-probe-incomplete", "captured, probe incomplete"],
+    ["captured-incomplete", "captured, incomplete"],
+    ["in-progress", "in progress"],
+    ["not-started", "not started"]
+  ].map(
+    ([kind, label9]) => [
+      incomplete.unfinished.filter((tuple) => tuple.kind === kind).length,
+      label9
+    ]
+  ).filter(([count8]) => count8 > 0).map(([count8, label9]) => `${count8} ${label9}`);
+  return [
+    `Incomplete run: ${incomplete.cause}. ${incomplete.finished} of ${incomplete.total} finished.${running.length === 0 ? "" : ` In progress: ${running.join(", ")}${more}.`}`,
+    ...counts.length === 0 ? [] : [`Not judged: ${counts.join(", ")}.`]
+  ];
+}
+var bare;
+var init_run_progress = __esm({
+  "src/capture/run-progress.ts"() {
+    "use strict";
+    init_resolve();
+    bare = (tuple) => ({
+      state: tuple.state,
+      viewport: tuple.viewport,
+      colorScheme: tuple.colorScheme
+    });
+  }
+});
+
 // src/capture/host-pressure.ts
 import { cpus, loadavg } from "os";
 function readHost() {
@@ -8428,6 +8541,21 @@ var init_run_record = __esm({
        * resumed capture can keep them. Completed tuples may still be pre-probe.
        */
       finalTuples: z17.array(coordinateSchema2).optional(),
+      /** Tuples whose pass had started and not ended at the last write. */
+      inProgress: z17.array(
+        coordinateSchema2.extend({
+          phase: z17.enum(["capture", "probe", "design"]),
+          startedAt: z17.string().datetime()
+        }).strict()
+      ).optional(),
+      /**
+       * Checkpointed tuples that still owed work at the last write: a probe
+       * round, a timeout retry or a design reference. The rest hold the
+       * evidence a complete run would publish.
+       */
+      owedTuples: z17.array(
+        coordinateSchema2.extend({ work: z17.enum(["probe", "retry", "design"]) }).strict()
+      ).optional(),
       interruption: z17.object({
         reason: z17.enum(["signal", "process-gone", "capture-failed"]),
         signal: z17.enum(["SIGINT", "SIGTERM"]).optional(),
@@ -8557,6 +8685,13 @@ var init_run_record = __esm({
       subset(record5.selected, record5.declared, "selected");
       subset(record5.completedTuples ?? [], record5.selected, "completed");
       subset(record5.finalTuples ?? [], record5.selected, "final");
+      subset(record5.inProgress ?? [], record5.selected, "in-progress");
+      subset(record5.owedTuples ?? [], record5.completedTuples ?? [], "owed");
+      if (record5.status === "complete" && ((record5.inProgress?.length ?? 0) > 0 || (record5.owedTuples?.length ?? 0) > 0))
+        ctx.addIssue({
+          code: "custom",
+          message: "a complete run has no work in progress or owed"
+        });
       if (record5.status !== void 0 && (!record5.runId || !record5.owner || !record5.startedAt || !record5.updatedAt || !record5.completedTuples))
         ctx.addIssue({ code: "custom", message: "missing lifecycle fields" });
       if (record5.status === "complete" && record5.completedTuples?.length !== record5.selected.length)
@@ -8863,16 +8998,21 @@ var init_server_registry = __esm({
 // src/capture/run-lifecycle.ts
 var run_lifecycle_exports = {};
 __export(run_lifecycle_exports, {
+  PARTIAL_REPORT: () => PARTIAL_REPORT,
   RunLifecycle: () => RunLifecycle,
   assertCompleteRun: () => assertCompleteRun,
   atomicJson: () => atomicJson,
   completeRunNames: () => completeRunNames,
   currentRunOwner: () => currentRunOwner,
+  grantInterruptedRun: () => grantInterruptedRun,
   installArtifactTree: () => installArtifactTree,
+  interruptedRunGranted: () => interruptedRunGranted,
   isCompleteRun: () => isCompleteRun,
   recoverInterruptedRun: () => recoverInterruptedRun,
-  runOwnerGone: () => runOwnerGone
+  runOwnerGone: () => runOwnerGone,
+  withInterruptedRunScope: () => withInterruptedRunScope
 });
+import { AsyncLocalStorage } from "async_hooks";
 import { randomUUID as randomUUID3 } from "crypto";
 import {
   copyFile,
@@ -8883,7 +9023,7 @@ import {
   rm as rm4,
   writeFile as writeFile4
 } from "fs/promises";
-import { basename as basename3, dirname as dirname9, join as join9, relative as relative8 } from "path";
+import { basename as basename3, dirname as dirname9, join as join9, relative as relative8, resolve as resolve9 } from "path";
 async function currentRunOwner() {
   const identity9 = await inspectProcess(process.pid);
   return { pid: process.pid, ...identity9 ? { start: identity9.start } : {} };
@@ -8984,18 +9124,20 @@ async function recoverInterruptedRun(directory, deps = {}) {
     if (latest?.status !== "running" || !latest.owner || !await runOwnerGone(latest.owner, deps))
       return;
     const endedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const interrupted = runRecordSchema.parse({
+      ...latest,
+      status: "interrupted",
+      updatedAt: endedAt,
+      endedAt,
+      interruption: { reason: "process-gone" }
+    });
+    await atomicJson(join9(directory, "run.json"), interrupted);
     await atomicJson(
-      join9(directory, "run.json"),
-      runRecordSchema.parse({
-        ...latest,
-        status: "interrupted",
-        updatedAt: endedAt,
-        endedAt,
-        interruption: { reason: "process-gone" }
-      })
-    );
+      join9(directory, PARTIAL_REPORT),
+      partialReport(interrupted)
+    ).catch(() => void 0);
     (deps.diagnostic ?? stderr)(
-      `Run ${latest.runId ?? basename3(directory)} was interrupted (process gone) after ${latest.completedTuples?.length ?? 0} of ${latest.selected.length} tuples.`
+      `Run ${latest.runId ?? basename3(directory)} was interrupted (process gone) after ${latest.completedTuples?.length ?? 0} of ${latest.selected.length} tuples.${inProgressSentence(latest)}`
     );
   } finally {
     await releaseLock(lock);
@@ -9031,9 +9173,24 @@ async function isCompleteRun(directory) {
     await recoverInterruptedRun(directory).catch(() => void 0);
   return status2 === void 0 || status2 === "complete";
 }
+function withInterruptedRunScope(work) {
+  return salvageScope.run({}, work);
+}
+function grantInterruptedRun(directory) {
+  const store = salvageScope.getStore();
+  if (store === void 0) return false;
+  store.directory = resolve9(directory);
+  return true;
+}
+function interruptedRunGranted(directory) {
+  const granted = salvageScope.getStore()?.directory;
+  return granted !== void 0 && granted === resolve9(directory);
+}
 async function assertCompleteRun(directory) {
   await recoverInterruptedRun(directory);
   const record5 = await loadRunRecord(directory);
+  if (record5?.status === "interrupted" && interruptedRunGranted(directory))
+    return;
   if (record5?.status && record5.status !== "complete")
     throw new IdiomError(
       `Run ${record5.runId ?? basename3(directory)} is ${record5.status}; retained evidence is unverified. Rerun capture for a complete run.`
@@ -9053,29 +9210,91 @@ async function completeRunNames(root2) {
       names2.push(entry2.name);
   return names2.sort().reverse();
 }
-var stderr, RunLifecycle;
+var stderr, PARTIAL_REPORT, bare2, RunLifecycle, salvageScope;
 var init_run_lifecycle = __esm({
   "src/capture/run-lifecycle.ts"() {
     "use strict";
     init_errors();
     init_resolve();
+    init_run_progress();
     init_run_record();
     init_server_registry();
     stderr = (message4) => process.stderr.write(`${message4}
 `);
+    PARTIAL_REPORT = "partial-report.json";
+    bare2 = (tuple) => ({
+      state: tuple.state,
+      viewport: tuple.viewport,
+      colorScheme: tuple.colorScheme
+    });
     RunLifecycle = class {
       constructor(directory, record5) {
         this.directory = directory;
         this.record = record5;
+        this.record.inProgress ??= [];
+        this.record.owedTuples ??= [];
       }
       directory;
       record;
       pending = Promise.resolve();
       sealed = false;
+      /** Whether this run is sealed `interrupted` on disk. */
+      get interrupted() {
+        return this.record.status === "interrupted";
+      }
+      get completedCount() {
+        return this.record.completedTuples?.length ?? 0;
+      }
       enqueue(work) {
         const next = this.pending.then(work);
         this.pending = next.catch(() => void 0);
         return next;
+      }
+      /**
+       * Persist the record, then the partial list derived from it. A death that
+       * runs no handler (a heap abort) leaves both current to the last write.
+       */
+      async write() {
+        await atomicJson(
+          join9(this.directory, "run.json"),
+          runRecordSchema.parse(this.record)
+        );
+        await atomicJson(
+          join9(this.directory, PARTIAL_REPORT),
+          partialReport(this.record)
+        );
+      }
+      /** A tuple's pass starts: the record names it until a later write after `end`. */
+      begin(coordinate7, phase) {
+        if (this.sealed) return Promise.resolve();
+        const key5 = captureTupleKey(coordinate7);
+        const startedAt2 = (/* @__PURE__ */ new Date()).toISOString();
+        return this.enqueue(async () => {
+          if (this.sealed) return;
+          const running = (this.record.inProgress ?? []).filter(
+            (tuple) => captureTupleKey(tuple) !== key5
+          );
+          running.push({ ...bare2(coordinate7), phase, startedAt: startedAt2 });
+          const order2 = new Map(
+            this.record.selected.map((tuple, index) => [
+              captureTupleKey(tuple),
+              index
+            ])
+          );
+          this.record.inProgress = running.sort(
+            (a, b) => (order2.get(captureTupleKey(a)) ?? 0) - (order2.get(captureTupleKey(b)) ?? 0)
+          );
+          this.record.updatedAt = startedAt2;
+          await this.write();
+        });
+      }
+      /** The pass ended normally; the next write persists the removal. */
+      end(coordinate7) {
+        if (this.sealed) return;
+        const key5 = captureTupleKey(coordinate7);
+        this.record.inProgress = (this.record.inProgress ?? []).filter(
+          (tuple) => captureTupleKey(tuple) !== key5
+        );
       }
       checkpoint(coordinate7, timing, commit, options = {}) {
         if (this.sealed) return Promise.resolve();
@@ -9095,15 +9314,19 @@ var init_run_lifecycle = __esm({
           );
           if (options.final === true)
             this.record.finalTuples = inSelectedOrder(this.record.finalTuples);
+          const owed = options.final === true ? void 0 : options.owed;
+          this.record.owedTuples = [
+            ...(this.record.owedTuples ?? []).filter(
+              (tuple) => captureTupleKey(tuple) !== key5
+            ),
+            ...owed === void 0 ? [] : [{ ...bare2(coordinate7), work: owed }]
+          ];
           if (settled)
             this.record.timings.tuples = this.record.timings.tuples.map(
               (tuple) => captureTupleKey(tuple) === key5 ? settled : tuple
             );
           this.record.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-          await atomicJson(
-            join9(this.directory, "run.json"),
-            runRecordSchema.parse(this.record)
-          );
+          await this.write();
         });
       }
       complete(record5, install, signal) {
@@ -9134,6 +9357,7 @@ var init_run_lifecycle = __esm({
           await atomicJson(join9(this.directory, "run.json"), complete);
           this.record = complete;
           this.sealed = true;
+          await rm4(join9(this.directory, PARTIAL_REPORT), { force: true });
           return complete;
         });
       }
@@ -9161,20 +9385,21 @@ var init_run_lifecycle = __esm({
             endedAt,
             interruption
           });
-          await atomicJson(join9(this.directory, "run.json"), this.record);
+          await this.write();
           if (interruption.reason === "signal")
             diagnostic(
-              `Interrupted: run ${this.record.runId} kept ${this.record.completedTuples?.length ?? 0} of ${this.record.selected.length} tuples (unverified).`
+              `Interrupted: run ${this.record.runId} kept ${this.record.completedTuples?.length ?? 0} of ${this.record.selected.length} tuples (unverified).${inProgressSentence(this.record)}`
             );
         });
       }
     };
+    salvageScope = new AsyncLocalStorage();
   }
 });
 
 // src/records/unknown.ts
-import { AsyncLocalStorage } from "async_hooks";
-import { resolve as resolve9 } from "path";
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "async_hooks";
+import { resolve as resolve10 } from "path";
 function unknownRecordNote(family, count8, types) {
   const listed3 = [...new Set(types)].sort().join(", ");
   return `Skipped ${count8} ${family} record${count8 === 1 ? "" : "s"} written by a newer Idiom (types: ${listed3}). Upgrade to use them.`;
@@ -9182,7 +9407,7 @@ function unknownRecordNote(family, count8, types) {
 function noteUnknownRecord(record5) {
   const scope = scopes.getStore();
   if (scope) {
-    scope.set(`${resolve9(record5.path)}:${record5.line}`, {
+    scope.set(`${resolve10(record5.path)}:${record5.line}`, {
       family: record5.family,
       type: record5.type
     });
@@ -9212,14 +9437,14 @@ var init_unknown = __esm({
   "src/records/unknown.ts"() {
     "use strict";
     families = ["decision", "learned"];
-    scopes = new AsyncLocalStorage();
+    scopes = new AsyncLocalStorage2();
     notedWithoutScope = /* @__PURE__ */ new Set();
   }
 });
 
 // src/decisions/actor.ts
 import { readdir as readdir5, readFile as readFile11, stat as stat3 } from "fs/promises";
-import { dirname as dirname10, join as join10, resolve as resolve10 } from "path";
+import { dirname as dirname10, join as join10, resolve as resolve11 } from "path";
 import { z as z18 } from "zod";
 async function resolveActor(options = {}) {
   if (options.source === "mcp") return { actor: "agent", agent: "mcp" };
@@ -9230,8 +9455,8 @@ async function resolveActor(options = {}) {
   const build = nonblank2(env.AB_BUILD);
   if (build) return { actor: "agent", agent: `autobuild:${build}` };
   const autobuild = !!(nonblank2(env.AB_PHASE) || nonblank2(env.AB_SESSION));
-  const project = options.projectDirectory && resolve10(options.projectDirectory);
-  const start = resolve10(options.cwd ?? process.cwd());
+  const project = options.projectDirectory && resolve11(options.projectDirectory);
+  const start = resolve11(options.cwd ?? process.cwd());
   const paths = /* @__PURE__ */ new Set();
   let directory = start;
   while (true) {
@@ -10122,7 +10347,7 @@ var init_mentions = __esm({
 // src/verify/baseline.ts
 import { execFile as execFile6 } from "child_process";
 import { access as access3, readFile as readFile13 } from "fs/promises";
-import { dirname as dirname11, isAbsolute as isAbsolute5, join as join12, relative as relative9, resolve as resolve11, sep as sep6 } from "path";
+import { dirname as dirname11, isAbsolute as isAbsolute5, join as join12, relative as relative9, resolve as resolve12, sep as sep6 } from "path";
 import { promisify as promisify4 } from "util";
 async function primaryCheckout(projectDirectory) {
   try {
@@ -10137,8 +10362,8 @@ async function primaryCheckout(projectDirectory) {
         encoding: "utf8"
       })
     ]);
-    const common3 = resolve11(commonOutput.trim());
-    const worktrees = worktreeOutput.split("\0").filter((line4) => line4.startsWith("worktree ")).map((line4) => resolve11(line4.slice("worktree ".length)));
+    const common3 = resolve12(commonOutput.trim());
+    const worktrees = worktreeOutput.split("\0").filter((line4) => line4.startsWith("worktree ")).map((line4) => resolve12(line4.slice("worktree ".length)));
     const topologyCandidate = common3.endsWith(`${sep6}.git`) ? dirname11(common3) : worktrees[0];
     return topologyCandidate !== void 0 && worktrees.includes(topologyCandidate) ? topologyCandidate : worktrees[0];
   } catch (error) {
@@ -10202,7 +10427,7 @@ async function runsBelow(root2) {
   return (await completeRunNames(root2)).sort().map((name) => join12(root2, name));
 }
 async function validateBaseline(runDirectory, findings) {
-  const resolved = resolve11(runDirectory);
+  const resolved = resolve12(runDirectory);
   await assertCompleteRun(resolved);
   if (findings.length === 0) return resolved;
   const stored = await findingsAt(resolved);
@@ -10219,9 +10444,9 @@ async function resolveBaseline(options) {
     throw new IdiomError(
       "no embedded finding identities select a baseline; provide --against <capture>"
     );
-  const currentRoot = resolve11(options.projectDirectory, ".idiom", "reports");
+  const currentRoot = resolve12(options.projectDirectory, ".idiom", "reports");
   if (options.against !== void 0) {
-    const projectRelative2 = resolve11(options.projectDirectory, options.against);
+    const projectRelative2 = resolve12(options.projectDirectory, options.against);
     const directoryLike = isAbsolute5(options.against) || options.against.includes("/") || options.against.includes("\\") || await exists3(projectRelative2);
     if (directoryLike)
       return {
@@ -10234,14 +10459,14 @@ async function resolveBaseline(options) {
   );
   const roots = [
     currentRoot,
-    ...primary === void 0 || resolve11(primary) === resolve11(options.projectDirectory) ? [] : [resolve11(primary, ".idiom", "reports")]
+    ...primary === void 0 || resolve12(primary) === resolve12(options.projectDirectory) ? [] : [resolve12(primary, ".idiom", "reports")]
   ];
   if (options.against !== void 0) {
     if (!SAFE_RUN_ID.test(options.against) || options.against === "." || options.against === "..")
       throw new IdiomError(
         "--against run ID must be path-safe, or provide an explicit capture directory"
       );
-    const candidates = roots.map((root2) => resolve11(root2, options.against)).filter((candidate2, index, all) => all.indexOf(candidate2) === index).filter((candidate2) => {
+    const candidates = roots.map((root2) => resolve12(root2, options.against)).filter((candidate2, index, all) => all.indexOf(candidate2) === index).filter((candidate2) => {
       const escaped = relative9(
         roots.find((root2) => candidate2.startsWith(root2)) ?? "",
         candidate2
@@ -10271,7 +10496,7 @@ async function resolveBaseline(options) {
         matches4.push(run2);
     }
   }
-  const unique7 = [...new Set(matches4.map((match) => resolve11(match)))];
+  const unique7 = [...new Set(matches4.map((match) => resolve12(match)))];
   if (unique7.length !== 1)
     throw new IdiomError(
       `found ${unique7.length} baseline captures matching every embedded finding across ${roots.join(", ")}; retain or copy the original capture and pass its directory with --against`
@@ -10459,7 +10684,7 @@ var init_spec = __esm({
 
 // src/review/names.ts
 import { mkdir as mkdir4, readdir as readdir6, readFile as readFile15, rename as rename5, writeFile as writeFile5 } from "fs/promises";
-import { join as join13, relative as relative10, resolve as resolve12 } from "path";
+import { join as join13, relative as relative10, resolve as resolve13 } from "path";
 import { z as z22 } from "zod";
 function findingNameConflictFailure(error) {
   return new RunFailure({
@@ -10744,9 +10969,9 @@ function observe(lineages, observation) {
 async function primaryFor(projectDirectory, gitTopology) {
   try {
     const value2 = await (gitTopology ?? primaryCheckout)(projectDirectory);
-    if (value2 === void 0 || resolve12(value2) === resolve12(projectDirectory))
+    if (value2 === void 0 || resolve13(value2) === resolve13(projectDirectory))
       return void 0;
-    return resolve12(value2);
+    return resolve13(value2);
   } catch {
     return void 0;
   }
@@ -10782,7 +11007,7 @@ async function readRegistries(path, primary) {
   return { present: present4, merged: merged2, skipped: skipped4, primaryPath };
 }
 async function preflightFindingNameRegistry(options) {
-  const projectDirectory = resolve12(options.projectDirectory);
+  const projectDirectory = resolve13(options.projectDirectory);
   try {
     await loadFindingNames({
       projectDirectory,
@@ -10838,7 +11063,7 @@ function claimsByNameOnly(lineages, observation) {
   );
 }
 async function loadFindingNames(options) {
-  const projectDirectory = resolve12(options.projectDirectory);
+  const projectDirectory = resolve13(options.projectDirectory);
   const path = join13(projectDirectory, ".idiom", "finding-names.json");
   const primary = await resolveIsolation(
     projectDirectory,
@@ -10871,7 +11096,7 @@ async function loadFindingNames(options) {
   );
   const ownReports = join13(projectDirectory, ".idiom", "reports");
   const ownTickets = join13(projectDirectory, ".autobuild", "tickets");
-  const currentRun = options.currentRunDirectory === void 0 ? void 0 : resolve12(options.currentRunDirectory);
+  const currentRun = options.currentRunDirectory === void 0 ? void 0 : resolve13(options.currentRunDirectory);
   const hasLocalRegistry = present4.some((item) => item.path === path);
   const shown2 = (file) => relative10(projectDirectory, file) || ".";
   const strictly = (lineages2, observations, kind) => {
@@ -10905,7 +11130,7 @@ async function loadFindingNames(options) {
         if (!(error instanceof IdiomError) || error instanceof RunFailure)
           throw error;
         staleReports2.push({
-          runDirectory: resolve12(run2.runDirectory),
+          runDirectory: resolve13(run2.runDirectory),
           source: observation.source,
           reason: error.message
         });
@@ -10917,7 +11142,7 @@ async function loadFindingNames(options) {
   const ownTicketEvidence = await ticketObservations(ownTickets);
   const ownRuns = await reportRunObservations(ownReports);
   const ownDecisions = await decisionObservations(projectDirectory);
-  const isCurrent = (run2) => resolve12(run2.runDirectory) === currentRun;
+  const isCurrent = (run2) => resolve13(run2.runDirectory) === currentRun;
   const foldOwn = (staleLast) => {
     const lineages2 = registryLineages();
     const staleReports2 = [];
@@ -10955,11 +11180,11 @@ async function loadFindingNames(options) {
   const { lineages, staleReports } = own;
   const inheritedReports = unique([
     ...primary === void 0 ? [] : [join13(primary, ".idiom", "reports")],
-    ...(options.additionalReportRoots ?? []).map((root2) => resolve12(root2))
+    ...(options.additionalReportRoots ?? []).map((root2) => resolve13(root2))
   ]).filter((root2) => root2 !== ownReports);
   const inheritedTickets = unique([
     ...primary === void 0 ? [] : [join13(primary, ".autobuild", "tickets")],
-    ...(options.additionalTrackerRoots ?? []).map((root2) => resolve12(root2))
+    ...(options.additionalTrackerRoots ?? []).map((root2) => resolve13(root2))
   ]).filter((root2) => root2 !== ownTickets);
   let skippedRecords = 0;
   const inherited = [
@@ -11237,7 +11462,7 @@ var init_names = __esm({
 
 // src/rulings/names.ts
 import { mkdir as mkdir5, readFile as readFile16, rename as rename6, writeFile as writeFile6 } from "fs/promises";
-import { join as join14, resolve as resolve13 } from "path";
+import { join as join14, resolve as resolve14 } from "path";
 import { z as z23 } from "zod";
 async function readRegistry2(path) {
   let source;
@@ -11294,15 +11519,15 @@ function merge(local, primary, primaryPath) {
   });
 }
 async function loadRulingNames(options) {
-  const projectDirectory = resolve13(options.projectDirectory);
+  const projectDirectory = resolve14(options.projectDirectory);
   const path = join14(projectDirectory, ".idiom", "ruling-names.json");
   let primaryDirectory;
   try {
     const candidate2 = await (options.gitTopology ?? primaryCheckout)(
       projectDirectory
     );
-    if (candidate2 !== void 0 && resolve13(candidate2) !== projectDirectory)
-      primaryDirectory = resolve13(candidate2);
+    if (candidate2 !== void 0 && resolve14(candidate2) !== projectDirectory)
+      primaryDirectory = resolve14(candidate2);
   } catch {
     primaryDirectory = void 0;
   }
@@ -12386,7 +12611,7 @@ var init_deadline = __esm({
       }
       async run(work) {
         this.check();
-        return new Promise((resolve106, reject) => {
+        return new Promise((resolve107, reject) => {
           const abort = () => {
             this.signal.removeEventListener("abort", abort);
             reject(this.signal.reason);
@@ -12398,7 +12623,7 @@ var init_deadline = __esm({
           }).then(
             (value2) => {
               this.check();
-              resolve106(value2);
+              resolve107(value2);
             },
             (error) => {
               this.check();
@@ -12738,7 +12963,7 @@ var init_server_log = __esm({
 import { spawn as spawn2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
 import { lstat as lstat5, mkdir as mkdir7, mkdtemp, realpath as realpath5, rename as rename8, rm as rm6 } from "fs/promises";
-import { dirname as dirname13, isAbsolute as isAbsolute6, join as join17, relative as relative13, resolve as resolve14, sep as sep8 } from "path";
+import { dirname as dirname13, isAbsolute as isAbsolute6, join as join17, relative as relative13, resolve as resolve15, sep as sep8 } from "path";
 import { setTimeout as delay2 } from "timers/promises";
 function serverRegistryFor(dependencies) {
   const registry = dependencies?.serverRegistry;
@@ -12773,7 +12998,7 @@ function expandEnvironment(values, dataDirectory) {
 }
 function commandCwd(projectDirectory, cwd) {
   if (cwd === void 0) return projectDirectory;
-  return isAbsolute6(cwd) ? resolve14(cwd) : resolve14(projectDirectory, cwd);
+  return isAbsolute6(cwd) ? resolve15(cwd) : resolve15(projectDirectory, cwd);
 }
 async function runOwnedCommand(options) {
   await runToClose({
@@ -13114,7 +13339,7 @@ async function prepareProduction(options) {
       `production capture requires server.production; ${productionConfigExample}`
     );
   const root2 = await realpath5(options.projectDirectory);
-  const output2 = resolve14(root2, production.distDir ?? ".next");
+  const output2 = resolve15(root2, production.distDir ?? ".next");
   const contained7 = relative13(root2, output2);
   if (!contained7 || contained7 === ".." || contained7.startsWith(`..${sep8}`) || isAbsolute6(contained7)) {
     throw new IdiomError(
@@ -13632,13 +13857,13 @@ async function projectPrefix(repository, projectDirectory) {
   return relative15(root2, project).split(sep9).join("/");
 }
 function designContextPaths(design, prefix2) {
-  const resolve106 = (file) => {
+  const resolve107 = (file) => {
     const normalized2 = file.replaceAll("\\", "/");
     return posix2.normalize(prefix2 ? `${prefix2}/${normalized2}` : normalized2);
   };
   return {
-    design: resolve106(design.designFile),
-    product: resolve106(design.productFile)
+    design: resolve107(design.designFile),
+    product: resolve107(design.productFile)
   };
 }
 var defaultDesignContext;
@@ -14034,9 +14259,9 @@ var init_schema3 = __esm({
 // src/baseline/store.ts
 import { randomUUID as randomUUID5 } from "crypto";
 import { mkdir as mkdir9, readFile as readFile22, rename as rename10, rm as rm8, writeFile as writeFile9 } from "fs/promises";
-import { dirname as dirname15, join as join21, resolve as resolve15 } from "path";
+import { dirname as dirname15, join as join21, resolve as resolve16 } from "path";
 function baselineDirectory(projectDirectory, project) {
-  return resolve15(
+  return resolve16(
     projectDirectory,
     project.baselines?.directory ?? ".idiom/baselines"
   );
@@ -16234,6 +16459,123 @@ var init_artifact_schema = __esm({
   }
 });
 
+// src/checks/types.ts
+function isDeferredFailure(failure4) {
+  return failure4?.hostDeferred === true || failure4?.budgetDeferred === true;
+}
+function isUnjudgedFailure(failure4) {
+  return isDeferredFailure(failure4) || failure4?.errored === true;
+}
+var deterministicCheckIds, ERRORED_STAGE;
+var init_types = __esm({
+  "src/checks/types.ts"() {
+    "use strict";
+    deterministicCheckIds = [
+      "overflow-clip",
+      "responsive-break",
+      "contrast",
+      "a11y-label",
+      "target-size",
+      "heading-structure",
+      "token-drift",
+      "console-error",
+      "automation-sniffing",
+      "missing-state",
+      "spacing-rhythm",
+      "unexplained-control",
+      "text-centering",
+      "adjacent-gap",
+      "dead-affordance",
+      "dead-control",
+      "duplicate-entry",
+      "component-size",
+      "copy-lint",
+      "glyph-icon",
+      "error-text",
+      "native-control",
+      "layout-invariants",
+      "group-invariants",
+      "selected-state",
+      "dialog-shell",
+      "disguised-control",
+      "fresh-state",
+      "mirrored-control",
+      "motion",
+      "element-overlap",
+      "clipped-text",
+      "field-group",
+      "scale-conformance",
+      "control-anatomy",
+      "luminance-parity",
+      "frame",
+      "primary-region",
+      "alarm-at-rest",
+      "cross-surface-naming",
+      "published-budget",
+      "empty-state",
+      "progress-affordance",
+      "page-content",
+      "band-edges",
+      "word-break",
+      "shell-visibility",
+      "compound-control",
+      "sibling-chrome",
+      "touch-reachability",
+      "liveness",
+      "media-fill",
+      "visual-blank",
+      "loading-stuck",
+      "collection-actions",
+      "font-loading",
+      "broken-link",
+      "focus-visible",
+      "line-length",
+      "orphan-word",
+      "image-distortion",
+      "broken-image",
+      "layout-shift",
+      "interaction-shift",
+      "design-drift",
+      "loading-state-missing",
+      "double-submit",
+      "error-state-missing",
+      "retry-blocked",
+      "nested-border",
+      "parent-selection",
+      "selection-outline",
+      "disabled-highlight",
+      "brief-mismatch",
+      "popover-dismissal",
+      "focus-return",
+      "spacing-target",
+      "detached-flyout",
+      "disclosure-affordance",
+      "opener-cannot-close",
+      "icon-meaning",
+      "empty-frame",
+      "repeated-row-ornament",
+      "glyph-over-icon",
+      "native-scrollbar",
+      "browser-default-style",
+      "unused-token",
+      "hidden-at-rest",
+      "edge-text",
+      "cramped-padding",
+      "heading-rhythm",
+      "type-legibility",
+      "numeric-align",
+      "ragged-row",
+      "text-occlusion",
+      "state-jump",
+      "control-gap",
+      "negative-spacing",
+      "toolbar-layout",
+      "invented-content"
+    ];
+    ERRORED_STAGE = "errored";
+  }
+});
+
 // src/design/image-diff.ts
 function normalise(png, scale) {
   const width = Math.max(1, Math.round(png.width / scale));
@@ -17050,7 +17392,7 @@ var init_match = __esm({
 // src/design/types.ts
 import { z as z35 } from "zod";
 var matchMethodSchema, matchesSchema, rectSchema2, designRegionsSchema, designImageMediaTypeSchema, elementArtifacts, elementOnlyArtifacts, figmaProvenanceSchema, designDescriptorSchema;
-var init_types = __esm({
+var init_types2 = __esm({
   "src/design/types.ts"() {
     "use strict";
     init_finding();
@@ -17227,7 +17569,7 @@ var init_types = __esm({
 // src/design/artifacts.ts
 import { createHash as createHash7 } from "crypto";
 import { mkdir as mkdir10, readFile as readFile23, realpath as realpath8, writeFile as writeFile10 } from "fs/promises";
-import { isAbsolute as isAbsolute7, join as join22, relative as relative16, resolve as resolve16, sep as sep10 } from "path";
+import { isAbsolute as isAbsolute7, join as join22, relative as relative16, resolve as resolve17, sep as sep10 } from "path";
 import { PNG } from "pngjs";
 async function writeDesignArtifacts(options) {
   const { design } = options, base = `${options.base.split(sep10).join("/")}/design${options.subdirectory ? `/${options.subdirectory}` : ""}`;
@@ -17337,7 +17679,7 @@ async function loadDesignArtifacts(runDirectory, raw, tuple) {
       throw new Error("design coordinate disagrees with app tuple");
     const base = `${relative16(
       runDirectory,
-      resolve16(runDirectory, tuple.metadataPath, "..")
+      resolve17(runDirectory, tuple.metadataPath, "..")
     ).split(sep10).join("/")}/design/`;
     const root2 = await realpath8(runDirectory);
     const missing2 = [];
@@ -17347,7 +17689,7 @@ async function loadDesignArtifacts(runDirectory, raw, tuple) {
         throw new Error("design artifact is outside its owning tuple");
       let physical;
       try {
-        physical = await realpath8(resolve16(runDirectory, path));
+        physical = await realpath8(resolve17(runDirectory, path));
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
         missing2.push(path);
@@ -17434,7 +17776,7 @@ var init_artifacts = __esm({
     init_artifact_schema();
     init_image_diff();
     init_match();
-    init_types();
+    init_types2();
     json = (value2) => `${JSON.stringify(value2, null, 2)}
 `;
   }
@@ -17671,7 +18013,7 @@ __export(artifacts_exports, {
   storedRunsNewestFirst: () => storedRunsNewestFirst
 });
 import { access as access5, readdir as readdir8, readFile as readFile25 } from "fs/promises";
-import { isAbsolute as isAbsolute8, join as join23, relative as relative17, resolve as resolve17, sep as sep11 } from "path";
+import { isAbsolute as isAbsolute8, join as join23, relative as relative17, resolve as resolve18, sep as sep11 } from "path";
 import { z as z36 } from "zod";
 function validBuild(value2) {
   if (value2 === null || typeof value2 !== "object") return false;
@@ -17819,15 +18161,15 @@ function resolveStoredRun(projectDirectory, runId) {
       "--from must be a simple run ID beneath .idiom/reports"
     );
   }
-  const reports2 = resolve17(projectDirectory, ".idiom", "reports");
-  const run2 = resolve17(reports2, runId);
+  const reports2 = resolve18(projectDirectory, ".idiom", "reports");
+  const run2 = resolve18(reports2, runId);
   if (relative17(reports2, run2).startsWith("..") || isAbsolute8(relative17(reports2, run2))) {
     throw new IdiomError("--from must remain beneath .idiom/reports");
   }
   return run2;
 }
 async function findLatestCapture(options) {
-  const reports2 = resolve17(options.projectDirectory, ".idiom", "reports");
+  const reports2 = resolve18(options.projectDirectory, ".idiom", "reports");
   const runs = await storedRunsNewestFirst(reports2);
   for (const run2 of runs) {
     if (!isSimpleRunId(run2)) continue;
@@ -17859,7 +18201,7 @@ async function storedRunsNewestFirst(reports2) {
   );
 }
 async function findNewestCapture(options) {
-  const reports2 = resolve17(options.projectDirectory, ".idiom", "reports");
+  const reports2 = resolve18(options.projectDirectory, ".idiom", "reports");
   for (const run2 of await storedRunsNewestFirst(reports2)) {
     const directory = join23(reports2, run2);
     let recorded;
@@ -17931,7 +18273,7 @@ function stressTag(runRecord, viewport) {
   return stress === void 0 ? {} : { stress: { ...stress } };
 }
 async function loadCaptureRun(options) {
-  const runDirectory = resolve17(options.runDirectory);
+  const runDirectory = resolve18(options.runDirectory);
   await assertCompleteRun(runDirectory);
   let stateEntries;
   try {
@@ -17944,6 +18286,9 @@ async function loadCaptureRun(options) {
   const runRecord = await loadRunRecord(runDirectory);
   if (runRecord && runRecord.flow !== options.expectedFlow)
     throw new IdiomError("run.json flow disagrees with requested flow");
+  const salvage = runRecord?.status === "interrupted" && interruptedRunGranted(runDirectory) ? { record: runRecord, progress: runProgress(runRecord) } : void 0;
+  const finishedKeys = new Set(salvage?.progress.finished.map(captureTupleKey));
+  const demoted = /* @__PURE__ */ new Set();
   const combinationsPath = join23(runDirectory, "combinations.json");
   let collapsedTupleKeys = [];
   let combinations;
@@ -17986,7 +18331,18 @@ async function loadCaptureRun(options) {
       }
     }
   }
-  if (tupleDirectories.length === 0) {
+  if (salvage !== void 0) {
+    const kept = tupleDirectories.filter((directory) => {
+      const [state, viewport, scheme] = relative17(runDirectory, directory).split(
+        sep11
+      );
+      return salvage.record.selected.some(
+        (tuple) => tuple.state === state && tuple.viewport === viewport && (scheme === void 0 || tuple.colorScheme === scheme) && finishedKeys.has(captureTupleKey(tuple))
+      );
+    });
+    tupleDirectories.splice(0, tupleDirectories.length, ...kept);
+  }
+  if (tupleDirectories.length === 0 && salvage === void 0) {
     if (!await exists5(join23(runDirectory, "baseline.md"))) {
       throw new IdiomError(
         `capture run has no tuple metadata: ${runDirectory}`
@@ -18024,198 +18380,252 @@ async function loadCaptureRun(options) {
     viewport: record5.viewport.name,
     colorScheme: record5.colorScheme ?? options.legacyColorScheme ?? "light"
   });
+  if (salvage !== void 0) {
+    for (const entry2 of records)
+      if (entry2.record.layoutRepresentative !== void 0 && !finishedKeys.has(
+        recordKey(entry2.record, entry2.record.layoutRepresentative)
+      ))
+        demoted.add(recordKey(entry2.record));
+  }
   const recordsByKey = new Map(
-    records.map((entry2) => [recordKey(entry2.record), entry2])
+    records.filter((entry2) => !demoted.has(recordKey(entry2.record))).map((entry2) => [recordKey(entry2.record), entry2])
   );
   for (const { directory, metadataPath, record: record5 } of records) {
-    if (runRecord) {
-      const viewport = runRecord.viewports.find(
-        (v) => v.name === record5.viewport.name
-      );
-      if (record5.source.commit !== runRecord.source.commit || record5.source.dirty !== runRecord.source.dirty || !runRecord.selected.some(
-        (tuple2) => captureTupleKey(tuple2) === recordKey(record5)
-      ) || viewport?.width !== record5.viewport.width || viewport.height !== record5.viewport.height)
-        throw new IdiomError(
-          `run.json disagrees with capture metadata in ${metadataPath}`
+    if (demoted.has(recordKey(record5))) continue;
+    try {
+      if (runRecord) {
+        const viewport = runRecord.viewports.find(
+          (v) => v.name === record5.viewport.name
         );
-    }
-    if (record5.flow.id !== options.expectedFlow) {
-      throw new IdiomError(
-        `stored capture flow ${JSON.stringify(record5.flow.id)} does not match requested flow ${JSON.stringify(options.expectedFlow)}`
-      );
-    }
-    if (storedCommit !== void 0 && storedCommit !== record5.source.commit) {
-      throw new IdiomError("stored capture tuples disagree on source commit");
-    }
-    if (!first && (build?.kind !== record5.build?.kind || build?.id !== record5.build?.id))
-      throw new IdiomError(
-        "stored capture tuples disagree on production build"
-      );
-    first = false;
-    build = record5.build;
-    storedCommit = record5.source.commit;
-    const artifactNames = [
-      "metadata.json",
-      "screenshot.png",
-      "dom.html",
-      "console.jsonl",
-      "axe.json",
-      "observations.json"
-    ];
-    const present4 = {};
-    for (const name of artifactNames) {
-      const path = join23(directory, name);
-      if (await exists5(path)) present4[name] = path;
-    }
-    if (record5.layoutRepresentative !== void 0) {
-      const entry2 = combinations?.collapsed.find(
-        (entry3) => captureTupleKey(entry3) === recordKey(record5)
-      );
-      const representative = recordsByKey.get(
-        recordKey(record5, record5.layoutRepresentative)
-      );
-      if (combinations?.evidence !== "per-combination" || entry2?.sameAs.state !== record5.layoutRepresentative || representative === void 0 || representative.record.layoutRepresentative !== void 0)
+        if (record5.source.commit !== runRecord.source.commit || record5.source.dirty !== runRecord.source.dirty || !runRecord.selected.some(
+          (tuple2) => captureTupleKey(tuple2) === recordKey(record5)
+        ) || viewport?.width !== record5.viewport.width || viewport.height !== record5.viewport.height)
+          throw new IdiomError(
+            `run.json disagrees with capture metadata in ${metadataPath}`
+          );
+      }
+      if (record5.flow.id !== options.expectedFlow) {
         throw new IdiomError(
-          `invalid layout representative in ${metadataPath}`
-        );
-      const screenshot2 = join23(representative.directory, "screenshot.png");
-      if (await exists5(screenshot2)) present4["screenshot.png"] = screenshot2;
-    }
-    if (record5.failure === null) {
-      const missing2 = artifactNames.filter(
-        (name) => present4[name] === void 0
-      );
-      if (missing2.length > 0) {
-        const coordinate7 = `${record5.state.id}/${record5.viewport.name}${record5.colorSchemeAxis ? `/${record5.colorScheme}` : ""}`;
-        throw new IdiomError(
-          `successful capture tuple ${coordinate7} is stale or corrupt; missing ${missing2.join(", ")}; recapture the flow`
+          `stored capture flow ${JSON.stringify(record5.flow.id)} does not match requested flow ${JSON.stringify(options.expectedFlow)}`
         );
       }
-    }
-    const timelinesCandidate = join23(directory, "timelines.json");
-    if (await exists5(timelinesCandidate))
-      present4["timelines.json"] = timelinesCandidate;
-    const filmstripPath = join23(directory, "filmstrips.json");
-    let filmstrips;
-    if (await exists5(filmstripPath)) {
-      const parsed2 = filmstripManifestSchema.safeParse(
-        await parseJson2(filmstripPath)
-      );
-      if (!parsed2.success)
+      if (storedCommit !== void 0 && storedCommit !== record5.source.commit) {
+        throw new IdiomError("stored capture tuples disagree on source commit");
+      }
+      if (!first && (build?.kind !== record5.build?.kind || build?.id !== record5.build?.id))
         throw new IdiomError(
-          `invalid filmstrips in ${filmstripPath}: ${parsed2.error.message}; recapture the flow`
+          "stored capture tuples disagree on production build"
         );
-      filmstrips = parsed2.data;
-      present4["filmstrips.json"] = filmstripPath;
-      for (const action of filmstrips.actions)
-        for (const frame2 of action.frames)
-          if (frame2.path) {
-            const path = join23(directory, frame2.path);
-            if (!await exists5(path))
-              throw new IdiomError(
-                `missing filmstrip frame ${path}; recapture the flow`
-              );
-            await assertEvidencePaths(runDirectory, [
-              reportPath(runDirectory, path)
-            ]);
-            present4[frame2.path] = path;
+      first = false;
+      build = record5.build;
+      storedCommit = record5.source.commit;
+      const artifactNames = [
+        "metadata.json",
+        "screenshot.png",
+        "dom.html",
+        "console.jsonl",
+        "axe.json",
+        "observations.json"
+      ];
+      const present4 = {};
+      for (const name of artifactNames) {
+        const path = join23(directory, name);
+        if (await exists5(path)) present4[name] = path;
+      }
+      if (record5.layoutRepresentative !== void 0) {
+        const entry2 = combinations?.collapsed.find(
+          (entry3) => captureTupleKey(entry3) === recordKey(record5)
+        );
+        const representative = recordsByKey.get(
+          recordKey(record5, record5.layoutRepresentative)
+        );
+        if (combinations?.evidence !== "per-combination" || entry2?.sameAs.state !== record5.layoutRepresentative || representative === void 0 || representative.record.layoutRepresentative !== void 0)
+          throw new IdiomError(
+            `invalid layout representative in ${metadataPath}`
+          );
+        const screenshot2 = join23(representative.directory, "screenshot.png");
+        if (await exists5(screenshot2)) present4["screenshot.png"] = screenshot2;
+      }
+      if (record5.failure === null) {
+        const missing2 = artifactNames.filter(
+          (name) => present4[name] === void 0
+        );
+        if (missing2.length > 0) {
+          const coordinate7 = `${record5.state.id}/${record5.viewport.name}${record5.colorSchemeAxis ? `/${record5.colorScheme}` : ""}`;
+          throw new IdiomError(
+            `successful capture tuple ${coordinate7} is stale or corrupt; missing ${missing2.join(", ")}; recapture the flow`
+          );
+        }
+      }
+      const timelinesCandidate = join23(directory, "timelines.json");
+      if (await exists5(timelinesCandidate))
+        present4["timelines.json"] = timelinesCandidate;
+      const filmstripPath = join23(directory, "filmstrips.json");
+      let filmstrips;
+      if (await exists5(filmstripPath)) {
+        const parsed2 = filmstripManifestSchema.safeParse(
+          await parseJson2(filmstripPath)
+        );
+        if (!parsed2.success)
+          throw new IdiomError(
+            `invalid filmstrips in ${filmstripPath}: ${parsed2.error.message}; recapture the flow`
+          );
+        filmstrips = parsed2.data;
+        present4["filmstrips.json"] = filmstripPath;
+        for (const action of filmstrips.actions)
+          for (const frame2 of action.frames)
+            if (frame2.path) {
+              const path = join23(directory, frame2.path);
+              if (!await exists5(path))
+                throw new IdiomError(
+                  `missing filmstrip frame ${path}; recapture the flow`
+                );
+              await assertEvidencePaths(runDirectory, [
+                reportPath(runDirectory, path)
+              ]);
+              present4[frame2.path] = path;
+            }
+      }
+      const consolePath = present4["console.jsonl"];
+      const axePath = present4["axe.json"];
+      const observationsPath = present4["observations.json"];
+      const timelinesPath = present4["timelines.json"];
+      const expectedStatus = options.expectedStatusByState?.get(
+        record5.state.id
+      );
+      const url = documentUrl(record5.url);
+      tuples.push({
+        ...runRecord?.captureSettingsIdentity ? { captureSettingsIdentity: runRecord.captureSettingsIdentity } : {},
+        ...record5.layoutRepresentative === void 0 ? {} : { layoutRepresentative: record5.layoutRepresentative },
+        ...record5.combination === void 0 ? {} : {
+          combination: record5.combination.label,
+          combinationBase: record5.combination.base,
+          combinationOptions: { ...record5.combination.options }
+        },
+        ...record5.state.from?.[0] === void 0 ? {} : { from: record5.state.from[0] },
+        flow: record5.flow.id,
+        state: record5.state.id,
+        ...record5.state.formerIds === void 0 ? {} : { formerStates: [...record5.state.formerIds] },
+        ...record5.state.siblingGroup !== void 0 ? { siblings: `sibling:${record5.state.siblingGroup}` } : record5.state.group !== void 0 ? { siblings: `group:${record5.flow.id}:${record5.state.group}` } : {},
+        viewport: record5.viewport.name,
+        colorScheme: record5.colorScheme ?? options.legacyColorScheme ?? "light",
+        colorSchemeAxis: record5.colorSchemeAxis ?? false,
+        ...runRecord?.viewports.find(
+          (viewport) => viewport.name === record5.viewport.name
+        )?.intermediate === true ? { intermediateWidth: true } : {},
+        ...stressTag(runRecord, record5.viewport.name),
+        width: record5.viewport.width,
+        height: record5.viewport.height,
+        metadataPath: reportPath(runDirectory, metadataPath),
+        ...present4["screenshot.png"] === void 0 ? {} : {
+          screenshotPath: reportPath(
+            runDirectory,
+            present4["screenshot.png"]
+          )
+        },
+        artifactPaths: Object.values(present4).map((path) => reportPath(runDirectory, path)).sort(),
+        filmstrips,
+        commit: record5.source.commit,
+        createdAt: record5.timestamps.startedAt,
+        ...observationsPath === void 0 ? {} : {
+          observations: parseObservations(
+            await parseJson2(observationsPath),
+            observationsPath
+          )
+        },
+        ...timelinesPath === void 0 ? {} : {
+          timelines: parseTimelines(
+            await parseJson2(timelinesPath),
+            timelinesPath
+          )
+        },
+        ...axePath === void 0 ? {} : { axe: parseAxe(await parseJson2(axePath), axePath) },
+        console: consolePath === void 0 ? [] : parseConsole(await readFile25(consolePath, "utf8"), consolePath),
+        consoleAvailable: consolePath !== void 0,
+        ...serverLog === void 0 ? {} : { serverLog },
+        ...typeof record5.documentUrl === "string" ? { documentUrl: record5.documentUrl } : {},
+        ...record5.consoleProvenance === true ? { consoleProvenance: true } : {},
+        ...typeof record5.status === "number" && expectedStatus !== void 0 && url !== void 0 ? {
+          documentResponse: {
+            url,
+            actualStatus: record5.status,
+            expectedStatus,
+            ...typeof record5.documentUrl === "string" ? { finalUrl: record5.documentUrl } : {}
           }
-    }
-    const consolePath = present4["console.jsonl"];
-    const axePath = present4["axe.json"];
-    const observationsPath = present4["observations.json"];
-    const timelinesPath = present4["timelines.json"];
-    const expectedStatus = options.expectedStatusByState?.get(record5.state.id);
-    const url = documentUrl(record5.url);
-    tuples.push({
-      ...runRecord?.captureSettingsIdentity ? { captureSettingsIdentity: runRecord.captureSettingsIdentity } : {},
-      ...record5.layoutRepresentative === void 0 ? {} : { layoutRepresentative: record5.layoutRepresentative },
-      ...record5.combination === void 0 ? {} : {
-        combination: record5.combination.label,
-        combinationBase: record5.combination.base,
-        combinationOptions: { ...record5.combination.options }
-      },
-      ...record5.state.from?.[0] === void 0 ? {} : { from: record5.state.from[0] },
-      flow: record5.flow.id,
-      state: record5.state.id,
-      ...record5.state.formerIds === void 0 ? {} : { formerStates: [...record5.state.formerIds] },
-      ...record5.state.siblingGroup !== void 0 ? { siblings: `sibling:${record5.state.siblingGroup}` } : record5.state.group !== void 0 ? { siblings: `group:${record5.flow.id}:${record5.state.group}` } : {},
-      viewport: record5.viewport.name,
-      colorScheme: record5.colorScheme ?? options.legacyColorScheme ?? "light",
-      colorSchemeAxis: record5.colorSchemeAxis ?? false,
-      ...runRecord?.viewports.find(
-        (viewport) => viewport.name === record5.viewport.name
-      )?.intermediate === true ? { intermediateWidth: true } : {},
-      ...stressTag(runRecord, record5.viewport.name),
-      width: record5.viewport.width,
-      height: record5.viewport.height,
-      metadataPath: reportPath(runDirectory, metadataPath),
-      ...present4["screenshot.png"] === void 0 ? {} : {
-        screenshotPath: reportPath(runDirectory, present4["screenshot.png"])
-      },
-      artifactPaths: Object.values(present4).map((path) => reportPath(runDirectory, path)).sort(),
-      filmstrips,
-      commit: record5.source.commit,
-      createdAt: record5.timestamps.startedAt,
-      ...observationsPath === void 0 ? {} : {
-        observations: parseObservations(
-          await parseJson2(observationsPath),
-          observationsPath
-        )
-      },
-      ...timelinesPath === void 0 ? {} : {
-        timelines: parseTimelines(
-          await parseJson2(timelinesPath),
-          timelinesPath
-        )
-      },
-      ...axePath === void 0 ? {} : { axe: parseAxe(await parseJson2(axePath), axePath) },
-      console: consolePath === void 0 ? [] : parseConsole(await readFile25(consolePath, "utf8"), consolePath),
-      consoleAvailable: consolePath !== void 0,
-      ...serverLog === void 0 ? {} : { serverLog },
-      ...typeof record5.documentUrl === "string" ? { documentUrl: record5.documentUrl } : {},
-      ...record5.consoleProvenance === true ? { consoleProvenance: true } : {},
-      ...typeof record5.status === "number" && expectedStatus !== void 0 && url !== void 0 ? {
-        documentResponse: {
-          url,
-          actualStatus: record5.status,
-          expectedStatus,
-          ...typeof record5.documentUrl === "string" ? { finalUrl: record5.documentUrl } : {}
+        } : {},
+        mismatches: record5.expectations.mismatches,
+        ...record5.screenshot === void 0 ? {} : {
+          screenshotGeometry: record5.screenshot
+        },
+        ...record5.failure === null ? {} : {
+          failure: {
+            stage: record5.failure.stage,
+            message: record5.failure.message,
+            ...record5.failure.timeout ? { timeout: record5.failure.timeout } : {}
+          }
+        },
+        ...record5.platform === void 0 || record5.browserVersion === void 0 ? {} : {
+          platform: {
+            ...record5.platform,
+            browserVersion: record5.browserVersion
+          }
         }
-      } : {},
-      mismatches: record5.expectations.mismatches,
-      ...record5.screenshot === void 0 ? {} : {
-        screenshotGeometry: record5.screenshot
-      },
-      ...record5.failure === null ? {} : {
-        failure: {
-          stage: record5.failure.stage,
-          message: record5.failure.message,
-          ...record5.failure.timeout ? { timeout: record5.failure.timeout } : {}
-        }
-      },
-      ...record5.platform === void 0 || record5.browserVersion === void 0 ? {} : {
-        platform: {
-          ...record5.platform,
-          browserVersion: record5.browserVersion
-        }
-      }
-    });
-    const tuple = tuples.at(-1);
-    if (tuple && Array.isArray(record5.designs) && record5.designs.length) {
-      tuple.designs = [];
-      for (const raw of record5.designs)
-        tuple.designs.push(await loadDesignArtifacts(runDirectory, raw, tuple));
-      tuple.design = tuple.designs[0];
-    } else if (record5.design !== void 0 && tuple)
-      tuple.design = await loadDesignArtifacts(
-        runDirectory,
-        record5.design,
-        tuple
+      });
+      const tuple = tuples.at(-1);
+      if (tuple && Array.isArray(record5.designs) && record5.designs.length) {
+        tuple.designs = [];
+        for (const raw of record5.designs)
+          tuple.designs.push(
+            await loadDesignArtifacts(runDirectory, raw, tuple)
+          );
+        tuple.design = tuple.designs[0];
+      } else if (record5.design !== void 0 && tuple)
+        tuple.design = await loadDesignArtifacts(
+          runDirectory,
+          record5.design,
+          tuple
+        );
+      if (tuple && typeof record5.designNotApplicable === "string")
+        tuple.designNotApplicable = record5.designNotApplicable;
+    } catch (error) {
+      if (salvage === void 0 || !(error instanceof IdiomError)) throw error;
+      const key5 = recordKey(record5);
+      demoted.add(key5);
+      const at2 = tuples.findIndex(
+        (tuple) => captureTupleKey({
+          state: tuple.state,
+          viewport: tuple.viewport,
+          colorScheme: tuple.colorScheme ?? options.legacyColorScheme ?? "light"
+        }) === key5
       );
-    if (tuple && typeof record5.designNotApplicable === "string")
-      tuple.designNotApplicable = record5.designNotApplicable;
+      if (at2 >= 0) tuples.splice(at2, 1);
+    }
   }
+  const unfinished = salvage === void 0 ? [] : salvage.record.selected.flatMap((tuple) => {
+    const key5 = captureTupleKey(tuple);
+    const listed3 = salvage.progress.unfinished.find(
+      (entry2) => captureTupleKey(entry2) === key5
+    );
+    if (listed3 !== void 0) return [listed3];
+    const loadedTuple = tuples.some(
+      (loaded) => captureTupleKey({
+        state: loaded.state,
+        viewport: loaded.viewport,
+        colorScheme: loaded.colorScheme ?? options.legacyColorScheme ?? "light"
+      }) === key5
+    );
+    return loadedTuple || !finishedKeys.has(key5) ? [] : [
+      {
+        state: tuple.state,
+        viewport: tuple.viewport,
+        colorScheme: tuple.colorScheme,
+        kind: "captured-incomplete"
+      }
+    ];
+  });
+  if (salvage !== void 0)
+    for (const entry2 of unfinished)
+      tuples.push(await unfinishedTuple(runDirectory, salvage.record, entry2));
   const capturedKeys = new Set(
     tuples.map(
       (tuple) => captureTupleKey({
@@ -18226,6 +18636,10 @@ async function loadCaptureRun(options) {
     )
   );
   for (const entry2 of combinations?.collapsed ?? []) {
+    if (salvage !== void 0 && (!recordsByKey.has(captureTupleKey(entry2)) || demoted.has(captureTupleKey(entry2)) || !finishedKeys.has(
+      captureTupleKey({ ...entry2, state: entry2.sameAs.state })
+    )))
+      continue;
     const representative = tuples.find(
       (tuple) => tuple.state === entry2.sameAs.state && tuple.viewport === entry2.viewport && tuple.colorScheme === entry2.colorScheme
     );
@@ -18276,6 +18690,8 @@ async function loadCaptureRun(options) {
       })
     ))
       tuple.failure = { ...tuple.failure, budgetDeferred: true };
+    if (tuple.failure?.stage === ERRORED_STAGE || tuple.failure?.stage === "state-budget")
+      tuple.failure = { ...tuple.failure, errored: true };
   }
   return {
     tuples,
@@ -18284,13 +18700,65 @@ async function loadCaptureRun(options) {
     commit: storedCommit ?? runRecord?.source.commit ?? "",
     record: runRecord,
     ...build === void 0 ? {} : { build },
-    runId: runDirectory.split(sep11).at(-1) ?? "run"
+    runId: runDirectory.split(sep11).at(-1) ?? "run",
+    ...salvage === void 0 ? {} : {
+      incomplete: {
+        reason: salvage.record.interruption?.reason ?? "capture-failed",
+        ...salvage.record.interruption?.signal === void 0 ? {} : { signal: salvage.record.interruption.signal },
+        finished: salvage.progress.total - unfinished.length,
+        total: salvage.progress.total,
+        inProgress: salvage.progress.inProgress,
+        unfinished
+      }
+    }
+  };
+}
+async function unfinishedTuple(runDirectory, record5, entry2) {
+  const viewport = record5.viewports.find((v) => v.name === entry2.viewport);
+  const schemes2 = new Set(
+    record5.selected.filter(
+      (tuple) => tuple.state === entry2.state && tuple.viewport === entry2.viewport
+    ).map((tuple) => tuple.colorScheme)
+  );
+  const directory = join23(
+    runDirectory,
+    entry2.state,
+    entry2.viewport,
+    ...schemes2.size > 1 ? [entry2.colorScheme] : []
+  );
+  const metadataPath = join23(directory, "metadata.json");
+  return {
+    ...record5.captureSettingsIdentity ? { captureSettingsIdentity: record5.captureSettingsIdentity } : {},
+    flow: record5.flow,
+    state: entry2.state,
+    viewport: entry2.viewport,
+    colorScheme: entry2.colorScheme,
+    colorSchemeAxis: schemes2.size > 1,
+    ...viewport?.intermediate === true ? { intermediateWidth: true } : {},
+    ...stressTag(record5, entry2.viewport),
+    width: viewport?.width ?? 0,
+    height: viewport?.height ?? 0,
+    metadataPath: reportPath(
+      runDirectory,
+      await exists5(metadataPath) ? metadataPath : join23(runDirectory, "run.json")
+    ),
+    artifactPaths: [],
+    commit: record5.source.commit,
+    createdAt: record5.startedAt ?? (/* @__PURE__ */ new Date(0)).toISOString(),
+    console: [],
+    consoleAvailable: false,
+    mismatches: [],
+    failure: {
+      stage: ERRORED_STAGE,
+      message: unfinishedMessage(entry2.kind, entry2.phase),
+      unfinished: entry2.kind
+    }
   };
 }
 async function assertEvidencePaths(runDirectory, paths) {
-  const base = resolve17(runDirectory);
+  const base = resolve18(runDirectory);
   for (const item of paths) {
-    const path = resolve17(base, item);
+    const path = resolve18(base, item);
     const escaped = relative17(base, path);
     if (escaped.startsWith("..") || isAbsolute8(escaped) || !await exists5(path)) {
       throw new IdiomError(
@@ -18376,9 +18844,11 @@ var init_artifacts2 = __esm({
     init_port();
     init_resolve();
     init_run_lifecycle();
+    init_run_progress();
     init_run_record();
     init_artifact_schema();
     init_filmstrip_schema();
+    init_types();
     init_artifacts();
     init_errors();
     init_settings();
@@ -18517,119 +18987,6 @@ function findingGroupKey(input) {
 var init_fingerprint = __esm({
   "src/review/fingerprint.ts"() {
     "use strict";
-  }
-});
-
-// src/checks/types.ts
-function isDeferredFailure(failure4) {
-  return failure4?.hostDeferred === true || failure4?.budgetDeferred === true;
-}
-var deterministicCheckIds;
-var init_types2 = __esm({
-  "src/checks/types.ts"() {
-    "use strict";
-    deterministicCheckIds = [
-      "overflow-clip",
-      "responsive-break",
-      "contrast",
-      "a11y-label",
-      "target-size",
-      "heading-structure",
-      "token-drift",
-      "console-error",
-      "automation-sniffing",
-      "missing-state",
-      "spacing-rhythm",
-      "unexplained-control",
-      "text-centering",
-      "adjacent-gap",
-      "dead-affordance",
-      "dead-control",
-      "duplicate-entry",
-      "component-size",
-      "copy-lint",
-      "glyph-icon",
-      "error-text",
-      "native-control",
-      "layout-invariants",
-      "group-invariants",
-      "selected-state",
-      "dialog-shell",
-      "disguised-control",
-      "fresh-state",
-      "mirrored-control",
-      "motion",
-      "element-overlap",
-      "clipped-text",
-      "field-group",
-      "scale-conformance",
-      "control-anatomy",
-      "luminance-parity",
-      "frame",
-      "primary-region",
-      "alarm-at-rest",
-      "cross-surface-naming",
-      "published-budget",
-      "empty-state",
-      "progress-affordance",
-      "page-content",
-      "band-edges",
-      "word-break",
-      "shell-visibility",
-      "compound-control",
-      "sibling-chrome",
-      "touch-reachability",
-      "liveness",
-      "media-fill",
-      "visual-blank",
-      "loading-stuck",
-      "collection-actions",
-      "font-loading",
-      "broken-link",
-      "focus-visible",
-      "line-length",
-      "orphan-word",
-      "image-distortion",
-      "broken-image",
-      "layout-shift",
-      "interaction-shift",
-      "design-drift",
-      "loading-state-missing",
-      "double-submit",
-      "error-state-missing",
-      "retry-blocked",
-      "nested-border",
-      "parent-selection",
-      "selection-outline",
-      "disabled-highlight",
-      "brief-mismatch",
-      "popover-dismissal",
-      "focus-return",
-      "spacing-target",
-      "detached-flyout",
-      "disclosure-affordance",
-      "opener-cannot-close",
-      "icon-meaning",
-      "empty-frame",
-      "repeated-row-ornament",
-      "glyph-over-icon",
-      "native-scrollbar",
-      "browser-default-style",
-      "unused-token",
-      "hidden-at-rest",
-      "edge-text",
-      "cramped-padding",
-      "heading-rhythm",
-      "type-legibility",
-      "numeric-align",
-      "ragged-row",
-      "text-occlusion",
-      "state-jump",
-      "control-gap",
-      "negative-spacing",
-      "toolbar-layout",
-      "invented-content"
-    ];
   }
 });
 
@@ -18806,7 +19163,7 @@ var init_ranking = __esm({
   "src/review/ranking.ts"() {
     "use strict";
     init_coordinate();
-    init_types2();
+    init_types();
     init_severity();
     categorySalience = {
       "overflow-clip": 4,
@@ -19289,7 +19646,7 @@ var init_presentation2 = __esm({
 
 // src/tickets/render.ts
 import { createHash as createHash10 } from "crypto";
-import { relative as relative18, resolve as resolve18, sep as sep12 } from "path";
+import { relative as relative18, resolve as resolve19, sep as sep12 } from "path";
 function ticketId(fingerprint3, findingId) {
   return `idiom-${createHash10("sha256").update(fingerprint3).update("\0").update(findingId).digest("hex")}`;
 }
@@ -19303,7 +19660,7 @@ function ticketIdsForIdentities(identities3) {
   ];
 }
 function markdownPath(fromDirectory, target3) {
-  const path = relative18(fromDirectory, resolve18(target3)).split(sep12).join("/");
+  const path = relative18(fromDirectory, resolve19(target3)).split(sep12).join("/");
   return path.split("/").map((segment2) => encodeURIComponent(segment2)).join("/");
 }
 function jsonFence(value2) {
@@ -19323,7 +19680,7 @@ function renderTicket2(options) {
   const fence = jsonFence(serialized);
   const screenshotLines = finding2.evidence.screenshots.map(
     (screenshot2, index) => {
-      const absolute = resolve18(target3.runDirectory, screenshot2);
+      const absolute = resolve19(target3.runDirectory, screenshot2);
       return `- [Screenshot ${index + 1}](${markdownPath(options.ticketDirectory, absolute)})`;
     }
   );
@@ -19457,7 +19814,7 @@ function renderClusterTicket(options) {
       lines3.push("No screenshot was available for this finding.");
     for (const [index, path] of images.entries()) {
       const label9 = `${path.includes("/crops/") ? "Crop" : "Screenshot"} ${index + 1}`;
-      const absolute = resolve18(member.record.runDirectory, path);
+      const absolute = resolve19(member.record.runDirectory, path);
       lines3.push(
         options.evidenceRoot === void 0 ? `- [${label9}](${markdownPath(ticketDirectory, absolute)})` : `- ${label9}: \`${relative18(options.evidenceRoot, absolute).split(sep12).join("/")}\``
       );
@@ -19479,7 +19836,7 @@ var init_render3 = __esm({
 
 // src/review/lifecycle.ts
 import { access as access6 } from "fs/promises";
-import { basename as basename5, join as join25, resolve as resolve19 } from "path";
+import { basename as basename5, join as join25, resolve as resolve20 } from "path";
 async function exists6(path) {
   try {
     await access6(path);
@@ -19499,8 +19856,8 @@ function lineageDecision(lineage, decisions, occurrence2) {
 }
 function trackerRootsFor(projectDirectory, additionalTrackerRoots = []) {
   const roots = [
-    resolve19(projectDirectory, ".autobuild", "tickets"),
-    ...additionalTrackerRoots.map((root2) => resolve19(root2))
+    resolve20(projectDirectory, ".autobuild", "tickets"),
+    ...additionalTrackerRoots.map((root2) => resolve20(root2))
   ];
   return roots.filter((root2, index) => roots.indexOf(root2) === index);
 }
@@ -19822,9 +20179,9 @@ async function stampAcknowledgements(findings, options) {
   const lapses = /* @__PURE__ */ new Map();
   const stamped = [];
   for (const finding2 of findings) {
-    const { acknowledgement: _prior, ...bare } = finding2;
+    const { acknowledgement: _prior, ...bare3 } = finding2;
     if (options.entries.length === 0) {
-      stamped.push(bare);
+      stamped.push(bare3);
       continue;
     }
     const target3 = options.targetFor(finding2);
@@ -19837,13 +20194,13 @@ async function stampAcknowledgements(findings, options) {
     });
     if (state?.kind === "active")
       stamped.push({
-        ...bare,
+        ...bare3,
         acknowledgement: acknowledgementStamp(state.record)
       });
     else {
       if (state?.kind === "lapsed" && !lapses.has(state.lapse.findingId))
         lapses.set(state.lapse.findingId, state.lapse);
-      stamped.push(bare);
+      stamped.push(bare3);
     }
   }
   return { findings: stamped, lapses: [...lapses.values()] };
@@ -19979,13 +20336,13 @@ function checksConfigHash(checks) {
 var init_config_hash = __esm({
   "src/baseline/config-hash.ts"() {
     "use strict";
-    init_types2();
+    init_types();
   }
 });
 
 // src/brief/design-asset.ts
 import { access as access8, readdir as readdir10, readFile as readFile27 } from "fs/promises";
-import { dirname as dirname16, isAbsolute as isAbsolute9, join as join27, resolve as resolve20 } from "path";
+import { dirname as dirname16, isAbsolute as isAbsolute9, join as join27, resolve as resolve21 } from "path";
 import { z as z37 } from "zod";
 async function present(path) {
   return access8(path).then(
@@ -19995,7 +20352,7 @@ async function present(path) {
 }
 async function designAssetsDirectory(projectDirectory, environment = process.env) {
   const context2 = environment.AB_CONTEXT_DIR?.trim();
-  let directory = resolve20(projectDirectory);
+  let directory = resolve21(projectDirectory);
   while (true) {
     const candidates = [
       ...context2 ? [
@@ -22666,7 +23023,7 @@ function evaluateBriefAssertions(tuple, briefs) {
   const marks = (observations?.selectorMarks ?? []).filter(
     (mark) => mark.purpose === "brief"
   );
-  const resolve106 = (selector2) => {
+  const resolve107 = (selector2) => {
     const mark = marks.find((entry2) => entry2.selector === selector2);
     if (mark === void 0)
       return {
@@ -22718,13 +23075,13 @@ function evaluateBriefAssertions(tuple, briefs) {
       );
     if (form === "visibleWithoutHover" && !isTouch(tuple))
       return { ...base, outcome: "not-applicable", failures: [] };
-    const subject2 = resolve106(assertion.selector);
+    const subject2 = resolve107(assertion.selector);
     if (subject2.status === "unmeasured") return unmeasured(subject2.reason);
     if (subject2.status === "missing") return missing2(assertion.selector);
     const tolerance2 = assertion.tolerance;
     const failures = [];
     if ("sameSizeAs" in assertion) {
-      const reference3 = resolve106(assertion.sameSizeAs);
+      const reference3 = resolve107(assertion.sameSizeAs);
       if (reference3.status === "unmeasured")
         return unmeasured(reference3.reason);
       if (reference3.status === "missing") return missing2(assertion.sameSizeAs);
@@ -22744,7 +23101,7 @@ function evaluateBriefAssertions(tuple, briefs) {
       return judged(failures);
     }
     if ("within" in assertion) {
-      const container = resolve106(assertion.within);
+      const container = resolve107(assertion.within);
       if (container.status === "unmeasured")
         return unmeasured(container.reason);
       if (container.status === "missing") return missing2(assertion.within);
@@ -32135,15 +32492,15 @@ function statStrips(visible2) {
     const text7 = collapse(element.text);
     if (text7 === "" || text7.length > MAX_STRIP_ITEM_TEXT) continue;
     const claims = claimTokens(text7);
-    const bare = claims.length > 0 ? void 0 : bareFigure(element, text7);
-    const tokens3 = claims.length > 0 ? claims : bare === void 0 ? [] : [bare];
+    const bare3 = claims.length > 0 ? void 0 : bareFigure(element, text7);
+    const tokens3 = claims.length > 0 ? claims : bare3 === void 0 ? [] : [bare3];
     if (tokens3.length !== 1) continue;
     const token2 = tokens3[0];
     if (/^\d{4}\+?$/.test(token2) && isYear(claimCore(normalizeClaim(token2))))
       continue;
     const key5 = `${parentOf2(path)}\0${element.tag}`;
     const group = groups.get(key5) ?? [];
-    group.push({ element, token: token2, bare: bare !== void 0 });
+    group.push({ element, token: token2, bare: bare3 !== void 0 });
     groups.set(key5, group);
   }
   const strips = [];
@@ -33661,7 +34018,7 @@ var init_mirrored_control = __esm({
         const unavailablePairs = [];
         const candidates = [];
         let compared = 0;
-        const resolve106 = (pair, selector2) => {
+        const resolve107 = (pair, selector2) => {
           const matches4 = marks.get(selector2);
           if (matches4 === void 0) {
             notes.push(
@@ -33675,8 +34032,8 @@ var init_mirrored_control = __esm({
           return element;
         };
         for (const pair of config.mirrored) {
-          const a = resolve106(pair, pair.a);
-          const b = resolve106(pair, pair.b);
+          const a = resolve107(pair, pair.a);
+          const b = resolve107(pair, pair.b);
           if (a === void 0 || b === void 0) continue;
           const pairUnavailable = (reason3) => {
             unavailablePairs.push(`"${pair.name}": ${reason3}`);
@@ -34292,12 +34649,12 @@ var init_missing_state = __esm({
     "use strict";
     init_profile();
     init_shared();
-    init_types2();
+    init_types();
     missingStateCheck = {
       id: "missing-state",
       run({ tuple }) {
         const candidates = [];
-        if (tuple.failure !== void 0 && !isDeferredFailure(tuple.failure)) {
+        if (tuple.failure !== void 0 && !isUnjudgedFailure(tuple.failure)) {
           candidates.push({
             category: this.id,
             severity: "blocker",
@@ -36018,7 +36375,7 @@ function installerArgv() {
   return [cli, "install", "chromium"];
 }
 function defaultInstall(_pinned, signal) {
-  return new Promise((resolve106, reject) => {
+  return new Promise((resolve107, reject) => {
     signal?.throwIfAborted();
     const lines3 = [];
     let partial = "";
@@ -36049,7 +36406,7 @@ function defaultInstall(_pinned, signal) {
     child2.once("close", (code4, killed) => {
       signal?.removeEventListener("abort", abort);
       if (signal?.aborted) return;
-      if (code4 === 0) resolve106();
+      if (code4 === 0) resolve107();
       else {
         const tail = output2();
         const first = tail.split("\n").map((line4) => line4.trim()).find((line4) => line4 !== "" && !/^\s*at /.test(line4));
@@ -36137,7 +36494,7 @@ var init_browser_install = __esm({
 });
 
 // src/capture/launch.ts
-import { AsyncLocalStorage as AsyncLocalStorage2 } from "async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage3 } from "async_hooks";
 import { chromium } from "playwright";
 function withBrowserInstallNotices(sink, work) {
   return notices.run(sink, work);
@@ -36176,7 +36533,7 @@ var init_launch = __esm({
     "use strict";
     init_errors();
     init_browser_install();
-    notices = new AsyncLocalStorage2();
+    notices = new AsyncLocalStorage3();
   }
 });
 
@@ -40572,7 +40929,7 @@ var init_registry = __esm({
     init_toolbar_layout();
     init_touch_reachability();
     init_type_legibility();
-    init_types2();
+    init_types();
     init_unexplained_control();
     init_unused_token();
     init_visual_blank2();
@@ -41383,7 +41740,7 @@ var init_acceptance2 = __esm({
     init_loading_state();
     init_registry();
     init_temporal_evidence();
-    init_types2();
+    init_types();
     init_evidence();
     init_contract();
     init_settings();
@@ -42302,7 +42659,7 @@ var init_rebase = __esm({
 });
 
 // src/baseline/compare.ts
-import { resolve as resolve21 } from "path";
+import { resolve as resolve22 } from "path";
 function identitySets(entries3) {
   const result2 = /* @__PURE__ */ new Map();
   for (const entry2 of entries3) {
@@ -42373,7 +42730,7 @@ async function resolveRunBaseline(options) {
       validated.project
     ),
     flow.id
-  ) : resolve21(options.cwd ?? process.cwd(), options.baselineFile);
+  ) : resolve22(options.cwd ?? process.cwd(), options.baselineFile);
   const file = await readBaselineFile(path);
   if (file !== void 0 && file.flow !== flow.id)
     throw new IdiomError(
@@ -42829,7 +43186,7 @@ var init_record2 = __esm({
 });
 
 // src/digest/build.ts
-import { join as join32, resolve as resolve22 } from "path";
+import { join as join32, resolve as resolve23 } from "path";
 async function loadFlowRecords(reports2) {
   const byFlow = /* @__PURE__ */ new Map();
   for (const run2 of await storedRunsNewestFirst(reports2)) {
@@ -43073,10 +43430,10 @@ async function digestFlows(options) {
   const { projectDirectory } = await validateProjectConfiguration(options);
   const effectiveDecisions = await readIdentifiedDecisions(projectDirectory);
   const records = await loadFlowRecords(
-    resolve22(projectDirectory, ".idiom", "reports")
+    resolve23(projectDirectory, ".idiom", "reports")
   );
   const flow = options.flow ?? (options.since === void 0 ? void 0 : [...records.values()].flat().find((record5) => record5.runId === options.since)?.flow);
-  const reports2 = resolve22(projectDirectory, ".idiom", "reports");
+  const reports2 = resolve23(projectDirectory, ".idiom", "reports");
   const latestAttribution = async (list9) => {
     const latest = list9.find((record5) => record5.scope === "full");
     return latest === void 0 ? void 0 : readAttributionRecord(join32(reports2, latest.runId));
@@ -43137,7 +43494,7 @@ var init_build = __esm({
 
 // src/changed/select.ts
 import { realpath as realpath9 } from "fs/promises";
-import { dirname as dirname18, relative as relative21, resolve as resolve23, sep as sep14 } from "path";
+import { dirname as dirname18, relative as relative21, resolve as resolve24, sep as sep14 } from "path";
 function isGlobalFile(path) {
   const normalized2 = path.replaceAll(sep14, "/");
   return /(?:^|\/)\.idiom\//.test(normalized2) || /(?:^|\/)(?:layout|template|_app|_document|\+layout(?:\.server)?|root)\.[^.]+$/.test(
@@ -43220,7 +43577,7 @@ async function selectChangedStates(project, flows, changes2, options = {}) {
   });
   const { buildImportGraph: buildImportGraph2 } = await Promise.resolve().then(() => (init_imports(), imports_exports));
   const graph = await buildImportGraph2(
-    topology.entries.map((entry2) => resolve23(project, entry2.source)),
+    topology.entries.map((entry2) => resolve24(project, entry2.source)),
     topology.globals
   );
   const globalUncertainties = [
@@ -43239,7 +43596,7 @@ async function selectChangedStates(project, flows, changes2, options = {}) {
     suspectReasons.push(...reasons2);
     for (const source of consumers.keys())
       for (const entry2 of topology.entries)
-        if (resolve23(project, entry2.source) === source)
+        if (resolve24(project, entry2.source) === source)
           suspectRoutes.add(entry2.route);
   }
   const relativeReason = (reason2) => {
@@ -43314,7 +43671,7 @@ async function selectChangedStates(project, flows, changes2, options = {}) {
         }
         for (const [source, chain] of consumers) {
           for (const entry2 of topology.entries)
-            if (resolve23(project, entry2.source) === source)
+            if (resolve24(project, entry2.source) === source)
               routes.add(entry2.route);
           chains.push(chain.map((path2) => relative21(changes2.repository, path2)));
         }
@@ -43455,7 +43812,7 @@ var init_git2 = __esm({
 });
 
 // src/attribution/attribute.ts
-import { resolve as resolve24 } from "path";
+import { resolve as resolve25 } from "path";
 async function attributeIntroductions(options) {
   const { current, previous } = options;
   const git2 = options.git ?? readGit;
@@ -43528,7 +43885,7 @@ async function attributeIntroductions(options) {
           baseReason: "first-seen range",
           files: union3.map((path) => ({
             path,
-            absolute: resolve24(repository, path)
+            absolute: resolve25(repository, path)
           }))
         },
         { design: options.design, nonUi: options.nonUi }
@@ -43595,7 +43952,7 @@ var init_attribute = __esm({
 });
 
 // src/attribution/check.ts
-import { join as join33, resolve as resolve25 } from "path";
+import { join as join33, resolve as resolve26 } from "path";
 async function recordRunAttribution(options) {
   try {
     const { validated } = options;
@@ -43617,7 +43974,7 @@ async function recordRunAttribution(options) {
       rankingContext: options.rankingContext,
       now: options.now
     });
-    const records = await loadFlowRecords(resolve25(state, ".idiom", "reports"));
+    const records = await loadFlowRecords(resolve26(state, ".idiom", "reports"));
     const record5 = await attributeIntroductions({
       projectDirectory: state,
       flows: validated.flows.map(({ flow }) => flow),
@@ -44185,7 +44542,7 @@ var init_mapping = __esm({
 
 // src/system/learn/css.ts
 import { lstat as lstat6, readFile as readFile33, realpath as realpath10 } from "fs/promises";
-import { dirname as dirname19, isAbsolute as isAbsolute10, relative as relative22, resolve as resolve26 } from "path";
+import { dirname as dirname19, isAbsolute as isAbsolute10, relative as relative22, resolve as resolve27 } from "path";
 import postcss from "postcss";
 function cssKind(name, value2) {
   if (/^--color(?:-|$)/.test(name) || /^(?:#|(?:rgb|hsl|oklch|oklab|lab|lch|color|light-dark|color-mix)\()/i.test(
@@ -44199,16 +44556,16 @@ async function extractCss(root2, paths, options = {}) {
   const visited = /* @__PURE__ */ new Set();
   const tokens3 = [];
   const visit = async (path, conditional = false, cascade = path) => {
-    const lexical = relative22(root2, resolve26(root2, path));
+    const lexical = relative22(root2, resolve27(root2, path));
     if (lexical.split(/[\\/]/).some((part) => excludedDirectories.has(part)))
       return;
-    const actual = await realpath10(resolve26(root2, path));
+    const actual = await realpath10(resolve27(root2, path));
     const rel = relative22(rootReal, actual);
     if (rel.startsWith("..") || isAbsolute10(rel))
       throw new Error(`${path}: stylesheet import escapes the project`);
     let directory = root2;
     for (const part of lexical.split(/[\\/]/).slice(0, -1)) {
-      directory = resolve26(directory, part);
+      directory = resolve27(directory, part);
       if ((await lstat6(directory)).isSymbolicLink()) {
         if (options.ignoreOutsideImports) return;
         throw new Error(`${path}: directory symlinks are not followed`);
@@ -44226,8 +44583,8 @@ async function extractCss(root2, paths, options = {}) {
             node.params
           );
           if (match && /\.css$/i.test(match[1] ?? "") && !/^(?:[a-z]+:|\/\/)/i.test(match[1] ?? "")) {
-            const target3 = resolve26(
-              dirname19(resolve26(root2, path)),
+            const target3 = resolve27(
+              dirname19(resolve27(root2, path)),
               match[1]
             );
             try {
@@ -44306,10 +44663,10 @@ async function extractCss(root2, paths, options = {}) {
   };
   const imported = /* @__PURE__ */ new Set();
   for (const path of paths) {
-    const text7 = await readFile33(resolve26(root2, path), "utf8");
+    const text7 = await readFile33(resolve27(root2, path), "utf8");
     for (const match of text7.matchAll(/@import\s+["']([^"']+)["']/g))
       imported.add(
-        relative22(root2, resolve26(root2, dirname19(path), match[1]))
+        relative22(root2, resolve27(root2, dirname19(path), match[1]))
       );
   }
   for (const path of [
@@ -46149,7 +46506,7 @@ async function sampleLiveness(page, declaration) {
         before: painted3(el) ? text7(el) : ""
       }));
       if (pending2.length)
-        await new Promise((resolve106) => setTimeout(resolve106, 1500));
+        await new Promise((resolve107) => setTimeout(resolve107, 1500));
       const elapsedMs = performance.now() - started;
       for (const { el, before, ...meta } of pending2) {
         const reason2 = !el.isConnected ? "target detached or replaced" : !painted3(el) ? "target hidden or unmeasurable" : !before ? "first sample empty or hidden" : !text7(el) ? "second sample empty" : void 0;
@@ -46786,7 +47143,7 @@ var init_visual_blank_dom = __esm({
 
 // src/checks/observe.ts
 import { readdir as readdir13, readFile as readFile34 } from "fs/promises";
-import { dirname as dirname20, isAbsolute as isAbsolute11, relative as relative23, resolve as resolve27 } from "path";
+import { dirname as dirname20, isAbsolute as isAbsolute11, relative as relative23, resolve as resolve28 } from "path";
 import postcss2 from "postcss";
 async function loadTokenDeclarations(projectDirectory, tokensFile, inlineTokens = []) {
   if (tokensFile === void 0)
@@ -46802,7 +47159,7 @@ async function loadTokenDeclarations(projectDirectory, tokensFile, inlineTokens 
   if (isAbsolute11(tokensFile)) {
     throw new IdiomError("design.tokensFile must be project-relative");
   }
-  const path = resolve27(projectDirectory, tokensFile);
+  const path = resolve28(projectDirectory, tokensFile);
   const escaped = relative23(projectDirectory, path);
   if (escaped.startsWith("..") || isAbsolute11(escaped)) {
     throw new IdiomError("design.tokensFile must remain inside the project");
@@ -46836,7 +47193,7 @@ async function loadTokenDeclarations(projectDirectory, tokensFile, inlineTokens 
       `design.tokensFile ${JSON.stringify(tokensFile)} contains no custom-property declarations`
     );
   }
-  const siblings = (await readdir13(dirname20(path), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".css")).map((e) => relative23(projectDirectory, resolve27(dirname20(path), e.name)));
+  const siblings = (await readdir13(dirname20(path), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".css")).map((e) => relative23(projectDirectory, resolve28(dirname20(path), e.name)));
   const fileTokens = (await extractCss(projectDirectory, siblings, { ignoreOutsideImports: true })).filter((t) => t.source.path === relative23(projectDirectory, path));
   return {
     status: "configured",
@@ -48609,7 +48966,7 @@ async function observeWithTokens(page, normalizedTokens, tokenSession, axe, mask
         image2.src = url;
         await Promise.race([
           image2.decode().catch(() => void 0),
-          new Promise((resolve107) => setTimeout(resolve107, 500))
+          new Promise((resolve108) => setTimeout(resolve108, 500))
         ]);
         return { width: image2.naturalWidth, height: image2.naturalHeight };
       };
@@ -50707,7 +51064,7 @@ ${candidate2.selector}`))
               for (const frame2 of frames2) {
                 if ((frame2.composite ?? "auto") !== "auto" && frame2.composite !== "replace")
                   throw new Error("composite");
-                const resolve107 = (value2) => value2.replace(
+                const resolve108 = (value2) => value2.replace(
                   /translate(X|Y|3d)?\(([^)]+)\)/gi,
                   (_all, axis, args) => {
                     const parts2 = args.split(/[,\s]+/).filter(Boolean).map(
@@ -50718,7 +51075,7 @@ ${candidate2.selector}`))
                 );
                 const transform = String(frame2.transform ?? "none");
                 let matrix = new DOMMatrix(
-                  transform === "none" ? void 0 : resolve107(transform)
+                  transform === "none" ? void 0 : resolve108(transform)
                 );
                 if (frame2.translate !== void 0 && frame2.translate !== "none") {
                   const parts2 = String(frame2.translate).trim().split(/\s+/);
@@ -51598,7 +51955,7 @@ ${candidate2.selector}`))
       ]);
       const interactiveSelector = "a[href], button, input, select, textarea, summary, [role=button], [role=link], [role=menuitem], [role=checkbox], [role=switch], [role=tab]";
       const textless = (element) => (element.textContent ?? "").trim() === "" && !element.matches(interactiveSelector) && element.querySelector(interactiveSelector) === null;
-      const resolve106 = (pool, words5) => {
+      const resolve107 = (pool, words5) => {
         const counts = /* @__PURE__ */ new Map();
         for (const element of pool)
           for (const token3 of element.classList)
@@ -51630,10 +51987,10 @@ ${candidate2.selector}`))
         };
       };
       for (const spec of inferredInput) {
-        let { selector: selector2, matches: matches4 } = resolve106(rendered, spec.words);
+        let { selector: selector2, matches: matches4 } = resolve107(rendered, spec.words);
         let matchedBy;
         if (matches4.length === 0 && spec.words.length > 1 && shapeHeads.has(spec.words.at(-1) ?? "")) {
-          const looser = resolve106(
+          const looser = resolve107(
             rendered.filter(textless),
             spec.words.slice(0, -1)
           );
@@ -52716,7 +53073,7 @@ ${candidate2.selector}`))
       }
       const viewportIntersections = /* @__PURE__ */ new Map();
       if (dialogControls.length > 0)
-        await new Promise((resolve107) => {
+        await new Promise((resolve108) => {
           const pending2 = new Set(dialogControls.map(({ element }) => element));
           const observer = new IntersectionObserver((entries3) => {
             for (const entry2 of entries3) {
@@ -52727,12 +53084,12 @@ ${candidate2.selector}`))
             if (pending2.size === 0) {
               clearTimeout(timeout);
               observer.disconnect();
-              resolve107();
+              resolve108();
             }
           });
           const timeout = setTimeout(() => {
             observer.disconnect();
-            resolve107();
+            resolve108();
           }, 1e3);
           for (const element of pending2) observer.observe(element);
         });
@@ -52740,7 +53097,7 @@ ${candidate2.selector}`))
         [...document.querySelectorAll("img")].map(async (image2) => {
           await Promise.race([
             image2.decode().catch(() => void 0),
-            new Promise((resolve107) => setTimeout(resolve107, 500))
+            new Promise((resolve108) => setTimeout(resolve108, 500))
           ]);
           const rect4 = image2.getBoundingClientRect();
           const styles = getComputedStyle(image2);
@@ -53150,7 +53507,7 @@ ${candidate2.selector}`))
             entries: []
           };
         const collected = [];
-        await new Promise((resolve107) => {
+        await new Promise((resolve108) => {
           const observer = new PerformanceObserver((list9) => {
             collected.push(...list9.getEntries());
             finish2();
@@ -53163,7 +53520,7 @@ ${candidate2.selector}`))
             clearTimeout(timer);
             collected.push(...observer.takeRecords());
             observer.disconnect();
-            resolve107();
+            resolve108();
           };
           observer.observe({ type: "layout-shift", buffered: true });
         });
@@ -53197,7 +53554,7 @@ ${candidate2.selector}`))
           };
         await Promise.race([
           document.fonts.ready,
-          new Promise((resolve107) => setTimeout(resolve107, 3e3))
+          new Promise((resolve108) => setTimeout(resolve108, 3e3))
         ]);
         const unquote = (value2) => value2.trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
         const urlsByFamily = /* @__PURE__ */ new Map();
@@ -53657,7 +54014,7 @@ ${candidate2.selector}`))
                 () => false
               ),
               new Promise(
-                (resolve107) => setTimeout(() => resolve107(void 0), 1500)
+                (resolve108) => setTimeout(() => resolve108(void 0), 1500)
               )
             ]);
             const style = getComputedStyle(image2);
@@ -55517,7 +55874,7 @@ import {
   extname,
   isAbsolute as isAbsolute12,
   relative as relative25,
-  resolve as resolve28,
+  resolve as resolve29,
   sep as sep16
 } from "path";
 function isFigmaHost2(source) {
@@ -55555,7 +55912,7 @@ async function listen2(handler2, signal) {
   return { port: address.port, close: close2 };
 }
 async function resolveDesignImage(source, extension, cwd, signal) {
-  const entry2 = resolve28(cwd, source);
+  const entry2 = resolve29(cwd, source);
   if (!(await stat5(entry2)).isFile())
     throw new Error(`Design image must be a file: ${entry2}`);
   const bytes2 = await readFile36(entry2);
@@ -55634,7 +55991,7 @@ async function resolveDesignSource(reference3, cwd, signal) {
       close: async () => {
       }
     };
-  let entry2 = resolve28(cwd, source);
+  let entry2 = resolve29(cwd, source);
   if ((await stat5(entry2)).isDirectory()) {
     const candidates = (await readdir14(entry2)).filter((name) => /\.html?$/i.test(name)).sort();
     const chosen = candidates.includes("index.html") ? "index.html" : candidates.length === 1 ? candidates[0] : void 0;
@@ -55642,7 +55999,7 @@ async function resolveDesignSource(reference3, cwd, signal) {
       throw new Error(
         `Design directory ${entry2} needs index.html or one top-level HTML file; candidates: ${candidates.join(", ") || "none"}. Export a standalone HTML design.`
       );
-    entry2 = resolve28(entry2, chosen);
+    entry2 = resolve29(entry2, chosen);
   }
   if (!/\.html?$/i.test(entry2) || !(await stat5(entry2)).isFile())
     throw new Error(`Design entry must be an HTML file: ${entry2}`);
@@ -55656,9 +56013,9 @@ async function resolveDesignSource(reference3, cwd, signal) {
       );
       if (path.includes("\0") || path.includes("\\"))
         throw new Error("invalid path");
-      let file = resolve28(root2, `.${path}`);
+      let file = resolve29(root2, `.${path}`);
       if (!contained2(root2, file)) throw new Error("path escapes design root");
-      if ((await stat5(file)).isDirectory()) file = resolve28(file, "index.html");
+      if ((await stat5(file)).isDirectory()) file = resolve29(file, "index.html");
       file = await realpath11(file);
       if (!contained2(root2, file))
         throw new Error("symlink escapes design root");
@@ -57579,7 +57936,7 @@ var checkThresholds, ruleOverrides, kebab, checkIds;
 var init_thresholds = __esm({
   "src/integrity/thresholds.ts"() {
     "use strict";
-    init_types2();
+    init_types();
     checkThresholds = {
       "checks.minGap": { looser: "lower", rules: ["adjacent-gap"] },
       // An indicator no larger than this is exempt from the gap rule.
@@ -59057,6 +59414,37 @@ function resolveSurfaceCoverage(options) {
   }
   return result2;
 }
+function coverageObservations(observations) {
+  if (observations?.version !== 2) return observations;
+  const probe = observations.probe;
+  return {
+    version: 2,
+    screenshot: observations.screenshot,
+    components: observations.components,
+    disclosures: observations.disclosures,
+    repeatedContainers: observations.repeatedContainers,
+    assumedContent: observations.assumedContent,
+    // Read only as `elements.length > 0`.
+    elements: observations.elements?.slice(0, 1),
+    ...probe === void 0 ? {} : {
+      probe: {
+        status: probe.status,
+        stateReachTimeout: probe.stateReachTimeout,
+        results: probe.results.map(
+          (result2) => ({
+            status: result2.status,
+            skipped: result2.skipped,
+            reusedFrom: result2.reusedFrom,
+            dismissal: result2.dismissal,
+            selector: result2.selector,
+            // Read only as `effects.length > 0`.
+            effects: result2.effects.slice(0, 1)
+          })
+        )
+      }
+    }
+  };
+}
 function tupleSucceeded(tuple) {
   return tuple.failure === void 0 && tuple.mismatches.length === 0;
 }
@@ -59607,7 +59995,7 @@ var init_version2 = __esm({
     init_version();
     SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
     IDIOM_VERSION = readPackageVersion();
-    IDIOM_BUILD_COMMIT = true ? "f3c0a7bbc708ac748635acddbe84ed71c069dc66" : "unknown";
+    IDIOM_BUILD_COMMIT = true ? "e202afde0633e04a6214e11bd1dcbc1f706fe568" : "unknown";
     IDIOM_VERSION_DISPLAY = `${IDIOM_VERSION} (${IDIOM_BUILD_COMMIT.slice(0, 7)}) \xB7 interface ${INTERFACE_VERSION}`;
     IDIOM_PACKAGE_ROOT = fileURLToPath2(new URL("..", import.meta.url));
   }
@@ -59617,6 +60005,25 @@ var init_version2 = __esm({
 import { createHash as createHash22 } from "crypto";
 import { copyFile as copyFile2, mkdir as mkdir13, readFile as readFile38, rm as rm11, writeFile as writeFile16 } from "fs/promises";
 import { join as join38 } from "path";
+function evidenceJson(value2) {
+  return JSON.stringify(value2, (_key, entry2) => {
+    if (entry2 === null || typeof entry2 !== "object" || Array.isArray(entry2))
+      return entry2;
+    const recording = recordingKey(entry2);
+    return recording === void 0 ? entry2 : { ...entry2, [RECORDING]: recording };
+  });
+}
+function parseEvidence(text7) {
+  return JSON.parse(text7, (_key, entry2) => {
+    if (entry2 === null || typeof entry2 !== "object" || Array.isArray(entry2) || !Object.hasOwn(entry2, RECORDING))
+      return entry2;
+    const { [RECORDING]: recording, ...rest } = entry2;
+    return linkRecording(
+      rest,
+      typeof recording === "string" ? recording : void 0
+    );
+  });
+}
 function isSpilled(value2) {
   return value2 !== null && typeof value2 === "object" && !Buffer.isBuffer(value2) && typeof value2.spilled === "string" && typeof value2.bytes === "number" && Object.keys(value2).length === 2;
 }
@@ -59631,10 +60038,12 @@ async function writePayload(path, value2) {
   if (isSpilled(value2)) await copyFile2(value2.spilled, path);
   else await writeFile16(path, value2);
 }
-var TupleSpill;
+var RECORDING, TupleSpill;
 var init_spill = __esm({
   "src/capture/spill.ts"() {
     "use strict";
+    init_temporal_evidence();
+    RECORDING = "\0idiom:recording";
     TupleSpill = class {
       #root;
       #disposed = false;
@@ -59647,10 +60056,7 @@ var init_spill = __esm({
        */
       async park(key5, result2) {
         if (this.#disposed) return;
-        const directory = join38(
-          this.#root,
-          createHash22("sha1").update(key5).digest("hex")
-        );
+        const directory = this.#directory(key5);
         const pending2 = [];
         if (result2.screenshot !== void 0 && !isSpilled(result2.screenshot)) {
           const bytes2 = result2.screenshot;
@@ -59692,6 +60098,63 @@ var init_spill = __esm({
             bytes: typeof value2 === "string" ? Buffer.byteLength(value2) : value2.length
           });
         }
+      }
+      /**
+       * Park `result`'s observations and timelines, replacing each field on the
+       * object with a handle. Unlike `park`, a later call overwrites the files:
+       * between passes the evidence is loaded, changed and parked again.
+       * Loading returns evidence that serializes to the same JSON, with every
+       * recording key intact.
+       */
+      async parkEvidence(key5, result2) {
+        if (this.#disposed) return;
+        const pending2 = [];
+        const observations = result2.observations;
+        if (observations !== void 0 && !isSpilled(observations))
+          pending2.push([
+            "observations.json",
+            observations,
+            (handle) => {
+              result2.observations = handle;
+            }
+          ]);
+        const timelines = result2.timelines;
+        if (timelines !== void 0 && !isSpilled(timelines))
+          pending2.push([
+            "timelines.json",
+            timelines,
+            (handle) => {
+              result2.timelines = handle;
+            }
+          ]);
+        if (pending2.length === 0) return;
+        const directory = this.#directory(key5);
+        await mkdir13(directory, { recursive: true });
+        for (const [name, value2, assign2] of pending2) {
+          const path = join38(directory, name);
+          const text7 = evidenceJson(value2);
+          await writeFile16(path, text7);
+          assign2({ spilled: path, bytes: Buffer.byteLength(text7) });
+        }
+      }
+      /** `result`'s observations and timelines, read back when parked. */
+      async loadEvidence(result2) {
+        const read3 = async (value2) => isSpilled(value2) ? parseEvidence(await readFile38(value2.spilled, "utf8")) : value2;
+        return {
+          observations: await read3(result2.observations),
+          timelines: await read3(result2.timelines)
+        };
+      }
+      /** A copy of `result` with its observations and timelines in memory. */
+      async loadResult(result2) {
+        const { observations, timelines } = await this.loadEvidence(result2);
+        const loaded = { ...result2 };
+        if (observations !== void 0) loaded.observations = observations;
+        if (timelines !== void 0) loaded.timelines = timelines;
+        return loaded;
+      }
+      #directory(key5) {
+        return join38(this.#root, createHash22("sha1").update(key5).digest("hex"));
       }
       async read(handle) {
         return readFile38(handle.spilled);
@@ -60388,8 +60851,8 @@ async function bounded2(promise, ms2, fallback2) {
   try {
     return await Promise.race([
       promise.catch(() => fallback2),
-      new Promise((resolve106) => {
-        timer = setTimeout(() => resolve106(fallback2), ms2);
+      new Promise((resolve107) => {
+        timer = setTimeout(() => resolve107(fallback2), ms2);
       })
     ]);
   } finally {
@@ -60487,8 +60950,8 @@ var init_automation_reads = __esm({
           Promise.all(this.scans.map((scan) => scan.catch(() => void 0))).then(
             (results) => ({ results })
           ),
-          new Promise((resolve106) => {
-            timer = setTimeout(() => resolve106(void 0), timeoutMs);
+          new Promise((resolve107) => {
+            timer = setTimeout(() => resolve107(void 0), timeoutMs);
           })
         ]);
         clearTimeout(timer);
@@ -61432,8 +61895,8 @@ var init_filmstrips = __esm({
           }
         };
         let firstPaint;
-        const ready = new Promise((resolve106) => {
-          firstPaint = resolve106;
+        const ready = new Promise((resolve107) => {
+          firstPaint = resolve107;
         });
         const onFrame = (event) => {
           void session.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => void 0);
@@ -61516,8 +61979,8 @@ var init_filmstrips = __esm({
         try {
           await Promise.race([
             ready,
-            new Promise((resolve106) => {
-              timer = setTimeout(resolve106, 150);
+            new Promise((resolve107) => {
+              timer = setTimeout(resolve107, 150);
             })
           ]);
         } finally {
@@ -61636,7 +62099,7 @@ var init_filmstrips = __esm({
               async ({ selectors, until, origin }) => {
                 const frames = [];
                 const previous = /* @__PURE__ */ new Map();
-                return new Promise((resolve106) => {
+                return new Promise((resolve107) => {
                   let raf = 0;
                   let done = false;
                   const finish2 = () => {
@@ -61644,7 +62107,7 @@ var init_filmstrips = __esm({
                     done = true;
                     cancelAnimationFrame(raf);
                     clearTimeout(timer);
-                    resolve106(frames);
+                    resolve107(frames);
                   };
                   const tick = () => {
                     if (done) return;
@@ -62449,7 +62912,7 @@ function createLinkChecker(options) {
       active++;
       return;
     }
-    await new Promise((resolve107) => waiting.push(resolve107));
+    await new Promise((resolve108) => waiting.push(resolve108));
   };
   const release2 = () => {
     const next = waiting.shift();
@@ -62504,7 +62967,7 @@ function createLinkChecker(options) {
       release2();
     }
   };
-  const resolve106 = (link2) => {
+  const resolve107 = (link2) => {
     if (!link2.sameOrigin && !options.external)
       return Promise.resolve({
         status: "unchecked",
@@ -62525,7 +62988,7 @@ function createLinkChecker(options) {
   return {
     async check(records) {
       const checked = await Promise.all(
-        records.map(async (link2) => ({ ...link2, result: await resolve106(link2) }))
+        records.map(async (link2) => ({ ...link2, result: await resolve107(link2) }))
       );
       return checked.some(
         (link2) => link2.result.status === "unchecked" && link2.result.reason === budgetReason2
@@ -63587,13 +64050,13 @@ async function createHoldRoute(page, options) {
       });
     requests.push(record5);
     const wait = Math.max(0, Math.min(delayMs, capEnd - clock()));
-    await new Promise((resolve106) => {
-      const timer = setTimeout(resolve106, wait);
+    await new Promise((resolve107) => {
+      const timer = setTimeout(resolve107, wait);
       holding.set(record5, {
         nonSafe,
         release: () => {
           clearTimeout(timer);
-          resolve106();
+          resolve107();
         }
       });
     });
@@ -63601,7 +64064,7 @@ async function createHoldRoute(page, options) {
     if (!navigation)
       record5.releasedAt = await Promise.race([
         options.release().catch(() => null),
-        new Promise((resolve106) => setTimeout(() => resolve106(null), 1e3))
+        new Promise((resolve107) => setTimeout(() => resolve107(null), 1e3))
       ]);
     return pass();
   };
@@ -64313,8 +64776,8 @@ var init_motion2 = __esm({
                 if (failure4) throw new Error(failure4);
                 await this.page.evaluate(
                   () => new Promise(
-                    (resolve106) => requestAnimationFrame(
-                      () => requestAnimationFrame(() => resolve106())
+                    (resolve107) => requestAnimationFrame(
+                      () => requestAnimationFrame(() => resolve107())
                     )
                   )
                 );
@@ -64554,13 +65017,13 @@ async function settleAnimations(page, milliseconds = 1500, signal, checkpoint) {
                 (animation) => animation.finished.catch(() => void 0)
               )
             ).then(
-              () => new Promise((resolve106) => {
-                if (disposed) return resolve106();
-                frame2 = requestAnimationFrame(() => resolve106());
+              () => new Promise((resolve107) => {
+                if (disposed) return resolve107();
+                frame2 = requestAnimationFrame(() => resolve107());
               })
             ),
-            new Promise((resolve106) => {
-              timer = setTimeout(resolve106, waitMs);
+            new Promise((resolve107) => {
+              timer = setTimeout(resolve107, waitMs);
             })
           ]);
         } finally {
@@ -66700,7 +67163,7 @@ var init_timeouts = __esm({
 
 // src/capture/web-steps.ts
 import { open as open2 } from "fs/promises";
-import { isAbsolute as isAbsolute13, relative as relative27, resolve as resolve29 } from "path";
+import { isAbsolute as isAbsolute13, relative as relative27, resolve as resolve30 } from "path";
 import { StringDecoder } from "string_decoder";
 import {
   errors as errors3
@@ -66709,8 +67172,8 @@ function resolveWebHealth(projectDirectory, flow, state) {
   let serverLog;
   if (flow.serverLog !== void 0) {
     const path = projectLogPathSchema.parse(flow.serverLog);
-    serverLog = resolve29(projectDirectory, path.replaceAll("\\", "/"));
-    const within7 = relative27(resolve29(projectDirectory), serverLog);
+    serverLog = resolve30(projectDirectory, path.replaceAll("\\", "/"));
+    const within7 = relative27(resolve30(projectDirectory), serverLog);
     if (within7 === ".." || within7.startsWith("../") || isAbsolute13(within7)) {
       throw new Error("serverLog must remain inside the project");
     }
@@ -68757,8 +69220,8 @@ async function createFailureRoute(page, options) {
       try {
         record5.injectedAt = await Promise.race([
           options.boundary(),
-          new Promise((resolve106) => {
-            markTimer = setTimeout(() => resolve106(null), 500);
+          new Promise((resolve107) => {
+            markTimer = setTimeout(() => resolve107(null), 500);
           })
         ]);
       } finally {
@@ -69241,12 +69704,12 @@ async function hoverSample(page, selector2) {
     async ({ selector: selector3, cap: cap2 }) => {
       const row = document.querySelector(selector3);
       if (row === null) return;
-      await new Promise((resolve106) => requestAnimationFrame(resolve106));
+      await new Promise((resolve107) => requestAnimationFrame(resolve107));
       const running = row.getAnimations().map((animation) => animation.finished.catch(() => void 0));
       if (running.length === 0) return;
       await Promise.race([
         Promise.all(running),
-        new Promise((resolve106) => setTimeout(resolve106, cap2))
+        new Promise((resolve107) => setTimeout(resolve107, cap2))
       ]);
     },
     { selector: selector2, cap: SETTLE_CAP_MS }
@@ -72728,8 +73191,8 @@ async function probeControls(options) {
       observing.catch(() => void 0);
       const observed3 = await Promise.race([
         observing,
-        new Promise((resolve106) => {
-          timer = setTimeout(() => resolve106("timed-out"), left());
+        new Promise((resolve107) => {
+          timer = setTimeout(() => resolve107("timed-out"), left());
         })
       ]);
       if (observed3 === "timed-out") {
@@ -74222,10 +74685,10 @@ var init_scrollbars = __esm({
             work().catch(() => {
               void this.page.close().catch(() => void 0);
             }),
-            new Promise((resolve106) => {
+            new Promise((resolve107) => {
               timer = setTimeout(() => {
                 void this.page.close().catch(() => void 0);
-                resolve106();
+                resolve107();
               }, 1e3);
             })
           ]);
@@ -74753,8 +75216,8 @@ async function closeWithin(close2) {
   let timer;
   await Promise.race([
     Promise.resolve(close2()).catch(() => void 0),
-    new Promise((resolve106) => {
-      timer = setTimeout(resolve106, CLOSE_TIMEOUT_MS);
+    new Promise((resolve107) => {
+      timer = setTimeout(resolve107, CLOSE_TIMEOUT_MS);
     })
   ]);
   clearTimeout(timer);
@@ -75066,7 +75529,7 @@ var init_browser = __esm({
 });
 
 // src/capture/electron.ts
-import { isAbsolute as isAbsolute14, resolve as resolve30 } from "path";
+import { isAbsolute as isAbsolute14, resolve as resolve31 } from "path";
 import { AxeBuilder as AxeBuilder2 } from "@axe-core/playwright";
 import {
   _electron
@@ -75106,14 +75569,14 @@ function resolveLaunch(options) {
       `Electron launch args must not override reserved ${SCALE_SWITCH}`
     );
   }
-  const executablePath = isAbsolute14(declared2.executablePath) ? resolve30(declared2.executablePath) : resolve30(options.projectDirectory, declared2.executablePath);
+  const executablePath = isAbsolute14(declared2.executablePath) ? resolve31(declared2.executablePath) : resolve31(options.projectDirectory, declared2.executablePath);
   const cwdTemplate = declared2.cwd ?? options.projectDirectory;
   const expandedCwd = expandDataDirectory(
     cwdTemplate,
     options.dataDirectory,
     "Electron launch cwd"
   );
-  const cwd = isAbsolute14(expandedCwd) ? resolve30(expandedCwd) : resolve30(options.projectDirectory, expandedCwd);
+  const cwd = isAbsolute14(expandedCwd) ? resolve31(expandedCwd) : resolve31(options.projectDirectory, expandedCwd);
   const args = [
     SCALE_SWITCH,
     ...declared2.args.map(
@@ -75461,6 +75924,49 @@ var init_electron = __esm({
   }
 });
 
+// src/capture/heap-watchdog.ts
+import { getHeapStatistics } from "v8";
+function heapWatchdog(budgets, reader = readHeap, scheduler = timers) {
+  let disposed = false;
+  const timer = scheduler.set(() => {
+    if (disposed) return;
+    try {
+      const { used, limit } = reader();
+      if (!Number.isFinite(used) || !Number.isFinite(limit) || used < 0 || limit <= 0)
+        return;
+      if (used > limit * 0.85) budgets.expireLongest(used, limit, 0.85);
+    } catch {
+    }
+  });
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      scheduler.clear(timer);
+    }
+  };
+}
+var readHeap, timers;
+var init_heap_watchdog = __esm({
+  "src/capture/heap-watchdog.ts"() {
+    "use strict";
+    readHeap = () => {
+      const heap = getHeapStatistics();
+      return { used: heap.used_heap_size, limit: heap.heap_size_limit };
+    };
+    timers = {
+      set(callback) {
+        const timer = setInterval(callback, 250);
+        timer.unref();
+        return timer;
+      },
+      clear(handle) {
+        clearInterval(handle);
+      }
+    };
+  }
+});
+
 // src/capture/lanes.ts
 function captureConcurrency(project, environment = process.env) {
   const override = Number(environment.IDIOM_CAPTURE_CONCURRENCY);
@@ -75582,8 +76088,8 @@ async function withCaptureOwnership(maxMinutes, dependencies, work, options = {}
       }
       await Promise.race([
         owner2.cleanup(),
-        new Promise((resolve106) => {
-          timer = setTimeout(resolve106, CLEANUP_GRACE_MS);
+        new Promise((resolve107) => {
+          timer = setTimeout(resolve107, CLEANUP_GRACE_MS);
         })
       ]);
     } catch (error) {
@@ -76141,7 +76647,7 @@ var init_replay_ledger = __esm({
 });
 
 // src/capture/state-budget.ts
-var StateBudgetExpired, realTimers, StateBudgets;
+var StateBudgetExpired, StateHeapExpired, realTimers, StateBudgets;
 var init_state_budget = __esm({
   "src/capture/state-budget.ts"() {
     "use strict";
@@ -76159,15 +76665,33 @@ var init_state_budget = __esm({
       limitMinutes;
       step;
     };
+    StateHeapExpired = class extends Error {
+      constructor(state, step, used, limit, threshold) {
+        super(
+          `state ${state} expired during ${step}: heap watchdog usage ${used} bytes exceeded ${threshold * 100}% of ${limit} bytes`
+        );
+        this.state = state;
+        this.step = step;
+        this.used = used;
+        this.limit = limit;
+        this.threshold = threshold;
+        this.name = "StateHeapExpired";
+      }
+      state;
+      step;
+      used;
+      limit;
+      threshold;
+    };
     realTimers = {
       set: (callback, ms2) => setTimeout(callback, Math.max(1, Math.min(2147483647, ms2))),
       clear: (handle) => clearTimeout(handle)
     };
     StateBudgets = class {
-      constructor(limitMinutes, clock = () => performance.now(), timers = realTimers) {
+      constructor(limitMinutes, clock = () => performance.now(), timers2 = realTimers) {
         this.limitMinutes = limitMinutes;
         this.clock = clock;
-        this.timers = timers;
+        this.timers = timers2;
         this.limitMs = limitMinutes === void 0 ? void 0 : Math.min(Number.MAX_SAFE_INTEGER, limitMinutes * 6e4);
       }
       limitMinutes;
@@ -76192,23 +76716,50 @@ var init_state_budget = __esm({
         }
         return entry2;
       }
+      abort(entry2, reason2) {
+        if (!entry2.controller.signal.aborted) entry2.controller.abort(reason2);
+      }
       expire(state, entry2) {
-        if (entry2.controller.signal.aborted || this.limitMinutes === void 0)
-          return;
-        entry2.controller.abort(
-          new StateBudgetExpired(state, this.limitMinutes, entry2.step)
+        if (this.limitMinutes !== void 0)
+          this.abort(
+            entry2,
+            new StateBudgetExpired(state, this.limitMinutes, entry2.step)
+          );
+      }
+      /** Stop one longest-running active state, allowing an earlier victim to drain first. */
+      expireLongest(used, limit, threshold) {
+        const entries3 = [...this.entries];
+        if (entries3.some(
+          ([, entry3]) => entry3.inFlight > 0 && entry3.controller.signal.aborted
+        ))
+          return void 0;
+        const now2 = this.clock();
+        const spent = (entry3) => entry3.spent + Math.max(0, now2 - entry3.since);
+        const victim = entries3.filter(
+          ([, entry3]) => entry3.inFlight > 0 && !entry3.controller.signal.aborted
+        ).sort(
+          ([a, x], [b, y]) => spent(y) - spent(x) || x.since - y.since || (a < b ? -1 : a > b ? 1 : 0)
+        )[0];
+        if (victim === void 0) return void 0;
+        const [state, entry2] = victim;
+        this.abort(
+          entry2,
+          new StateHeapExpired(state, entry2.step, used, limit, threshold)
         );
+        return this.expired(state);
       }
       /** Start a span of the state's work; the returned function ends it. */
       begin(state, step) {
         const entry2 = this.entry(state);
         entry2.step = step;
-        if (this.limitMs === void 0) return () => void 0;
         if (entry2.inFlight === 0) {
           entry2.since = this.clock();
-          const left = this.limitMs - entry2.spent;
-          if (left <= 0) this.expire(state, entry2);
-          else entry2.timer = this.timers.set(() => this.expire(state, entry2), left);
+          if (this.limitMs !== void 0 && !entry2.controller.signal.aborted) {
+            const left = this.limitMs - entry2.spent;
+            if (left <= 0) this.expire(state, entry2);
+            else
+              entry2.timer = this.timers.set(() => this.expire(state, entry2), left);
+          }
         }
         entry2.inFlight += 1;
         let ended = false;
@@ -76232,7 +76783,7 @@ var init_state_budget = __esm({
       }
       expired(state) {
         const reason2 = this.entries.get(state)?.controller.signal.reason;
-        return reason2 instanceof StateBudgetExpired ? reason2 : void 0;
+        return reason2 instanceof StateBudgetExpired || reason2 instanceof StateHeapExpired ? reason2 : void 0;
       }
       /** Milliseconds the state has had work in flight so far. */
       spentMs(state) {
@@ -76253,11 +76804,12 @@ import {
   appendFile as appendFile3,
   mkdir as mkdir16,
   mkdtemp as mkdtemp4,
+  readdir as readdir16,
   readFile as readFile40,
   rm as rm13,
   writeFile as writeFile19
 } from "fs/promises";
-import { basename as basename9, dirname as dirname23, join as join41, resolve as resolve31 } from "path";
+import { basename as basename9, dirname as dirname23, join as join41, resolve as resolve32 } from "path";
 function derivedTextTransform(navigationUrl, metadataUrl, aliases = []) {
   if (metadataUrl.kind !== "setup-stdout") return (value2) => value2;
   const path = templatePath(metadataUrl.template);
@@ -76544,6 +77096,26 @@ function stateBudgetFailure(expired, at2) {
     endedAt: at2
   };
 }
+function erroredFailure(error, at2, origins) {
+  let message4 = (error instanceof Error ? error.message : String(error)).trim();
+  if (origins !== void 0)
+    message4 = replaceOrigin(message4, origins.bound, origins.configured);
+  if (message4 === "") message4 = "no message";
+  if (message4.length > ERRORED_MESSAGE_MAX)
+    message4 = `${message4.slice(0, ERRORED_MESSAGE_MAX)}\u2026`;
+  return {
+    ok: false,
+    stage: "errored",
+    message: message4,
+    console: [],
+    mismatches: [],
+    startedAt: at2,
+    endedAt: at2
+  };
+}
+function fatalCaptureError(error, signal) {
+  return signal.aborted || error instanceof IdiomError;
+}
 function browserLaunchFailure(error, signal) {
   if (signal.aborted || error instanceof RunFailure) return error;
   if (error instanceof Error && error.name === "AbortError") return error;
@@ -76646,8 +77218,8 @@ async function captureOwned(options, owner2) {
     `capture failed: ${error instanceof Error ? error.message : String(error)}`
   );
   const now2 = options.dependencies?.now ?? (() => /* @__PURE__ */ new Date());
-  const resolvedOut = options.out === void 0 ? void 0 : resolve31(options.projectDirectory, options.out);
-  const managedReportsDirectory = resolve31(
+  const resolvedOut = options.out === void 0 ? void 0 : resolve32(options.projectDirectory, options.out);
+  const managedReportsDirectory = resolve32(
     stateProjectDirectory,
     ".idiom",
     "reports"
@@ -76713,6 +77285,11 @@ async function captureOwned(options, owner2) {
           },
           options.dependencies?.onLifecycleDiagnostic
         );
+        if (workspace2.lifecycle?.interrupted)
+          options.onInterrupted?.({
+            runDirectory: workspace2.finalDirectory,
+            completed: workspace2.lifecycle.completedCount
+          });
       } catch (error) {
         const diagnostic = options.dependencies?.onLifecycleDiagnostic ?? ((message4) => process.stderr.write(`${message4}
 `));
@@ -76788,8 +77365,9 @@ async function captureOwned(options, owner2) {
   let completed;
   let failure4;
   let stateBudgets = new StateBudgets(void 0);
-  const spill = new TupleSpill(resolve31(workspace.stagingDirectory, ".spill"));
-  const stateSignal = (state) => stateBudgets.enabled ? AbortSignal.any([owner2.signal, stateBudgets.signal(state)]) : owner2.signal;
+  let watchdog;
+  const spill = new TupleSpill(resolve32(workspace.stagingDirectory, ".spill"));
+  const stateSignal = (state) => AbortSignal.any([owner2.signal, stateBudgets.signal(state)]);
   try {
     if (registry !== void 0) {
       owner2.stage("leftover servers");
@@ -76818,6 +77396,7 @@ async function captureOwned(options, owner2) {
       options.project.capture.stateMaxMinutes,
       clock
     );
+    watchdog = heapWatchdog(stateBudgets, options.dependencies?.readHeap);
     const tupleSteps = /* @__PURE__ */ new Map();
     const addStep = (where, step, ms2) => {
       const key5 = captureTupleKey(where);
@@ -76851,7 +77430,20 @@ async function captureOwned(options, owner2) {
       if (retained !== tuple && retained.result !== void 0)
         retained.result = retained.result === result2 ? parked : { ...retained.result, ...handles };
     };
-    const checkpoint = async (tuple, timing, representativeScreenshot, final = false) => {
+    const evidenceKey = (tuple) => captureTupleKey({
+      state: tuple.state.id,
+      viewport: tuple.viewport.name,
+      colorScheme: tuple.colorScheme ?? project.capture.colorScheme
+    });
+    const parkEvidence = async (tuple) => {
+      const result2 = tuple.result;
+      if (result2 === void 0) return;
+      const parked = { ...result2 };
+      await spill.parkEvidence(evidenceKey(tuple), parked);
+      tuple.result = parked;
+    };
+    const loaded = async (tuple) => tuple.result === void 0 ? tuple : { ...tuple, result: await spill.loadResult(tuple.result) };
+    const checkpoint = async (tuple, timing, representativeScreenshot, final = false, clearEvidence, owed) => {
       const where = {
         state: tuple.state.id,
         viewport: tuple.viewport.name,
@@ -76871,7 +77463,7 @@ async function captureOwned(options, owner2) {
         () => timing === void 0 ? void 0 : withSteps(timing),
         async () => {
           const directory = await mkdtemp4(
-            resolve31(workspace.stagingDirectory, ".checkpoint-")
+            resolve32(workspace.stagingDirectory, ".checkpoint-")
           );
           const borrowed = copy2.layoutRepresentative !== void 0 && representativeScreenshot !== void 0 ? {
             path: join41(
@@ -76905,12 +77497,26 @@ async function captureOwned(options, owner2) {
             addStep(where, "artifacts", scanning - writing);
             await scanner.scan(directory, effectiveEnvironments);
             addStep(where, "secretScan", clock() - scanning);
+            if (clearEvidence !== void 0) {
+              const published = join41(
+                workspace.finalDirectory,
+                tupleRelativeDirectory(copy2)
+              );
+              const keep = /* @__PURE__ */ new Set(["metadata.json", ...clearEvidence.keep]);
+              const entries3 = await readdir16(published).catch(() => []);
+              for (const entry2 of entries3)
+                if (!keep.has(entry2))
+                  await rm13(join41(published, entry2), {
+                    recursive: true,
+                    force: true
+                  });
+            }
             await installArtifactTree(directory, workspace.finalDirectory);
           } finally {
             await rm13(directory, { recursive: true, force: true });
           }
         },
-        { final }
+        { final, ...owed === void 0 ? {} : { owed } }
       );
     };
     if (productionRequested && (options.project.server.production?.reuseBuild || options.inputIdentity !== void 0)) {
@@ -77207,10 +77813,14 @@ async function captureOwned(options, owner2) {
         const selected2 = selectedTuples[index];
         return selected2 === void 0 ? void 0 : stateBudgets.expired(selected2.state.id);
       };
+      const noFacts = () => ({ nonHtml: false, heldSteps: [] });
       const session = browser;
       const laneResults = [];
       const rawTimeouts = /* @__PURE__ */ new Map();
       const terminalProbe = /* @__PURE__ */ new Set();
+      const probeOwedStates = new Set(
+        selectedTuples.filter((selected2) => probeKeys.has(tupleId(selected2))).map((selected2) => selected2.state.id)
+      );
       const stressUrl = (tag, url) => {
         const param = options.project.checks.stress?.fixture?.param;
         return tag?.injection === "data" && param !== void 0 ? stressNavigationUrl(url, param, tag.profile) : url;
@@ -77218,7 +77828,6 @@ async function captureOwned(options, owner2) {
       const captureTupleOnce = async (selected2, index, phase = "capture", retry = false) => {
         const probePass = phase === "probe";
         const priorAttempt = laneResults[index];
-        const previous = probePass ? priorAttempt : void 0;
         const firstTimeout = rawTimeouts.get(index);
         rawTimeouts.delete(index);
         let executed = false;
@@ -77292,7 +77901,7 @@ async function captureOwned(options, owner2) {
             ...probe ? {
               probe: true,
               probeLedger,
-              failureReplays: previous?.artifact.result?.observations?.version === 2 ? previous.artifact.result.observations.probe?.failureReplay?.completed : void 0,
+              failureReplays: probePass ? priorAttempt?.facts.failureReplays : void 0,
               enumerateProbe: session.planProbes && !probePass,
               // Held replays run only in the probe pass.
               ...probePass && replayLedger ? { replayLedger } : {},
@@ -77307,6 +77916,10 @@ async function captureOwned(options, owner2) {
             ...isPublishedFlow(options.flow) ? { published: true } : {}
           });
           owner2.check();
+          const previous = probePass && priorAttempt !== void 0 ? {
+            ...priorAttempt,
+            artifact: await loaded(priorAttempt.artifact)
+          } : void 0;
           if (!captured.ok && captured.timeout)
             rawTimeouts.set(index, captured.timeout);
           if (retry && firstTimeout)
@@ -77418,6 +78031,13 @@ async function captureOwned(options, owner2) {
             );
           }
           if (!result2.ok) collapsed.delete(tupleId(selected2));
+          const steps = "health" in resolution.value.state ? resolution.value.state.steps : [];
+          const facts2 = {
+            nonHtml: classifyDocument(result2.observations?.document.contentType) === "non-html",
+            candidates: result2.observations?.version === 2 ? result2.observations.probe?.candidates : void 0,
+            heldSteps: heldStepIndexes(result2.timelines?.actions ?? [], steps),
+            failureReplays: result2.observations?.version === 2 ? result2.observations.probe?.failureReplay?.completed : void 0
+          };
           const artifact = {
             ...collapsed.has(tupleId(selected2)) ? { layoutRepresentative: collapse3?.sameAs.state } : {},
             flow: options.flow,
@@ -77432,7 +78052,7 @@ async function captureOwned(options, owner2) {
             result: result2
           };
           capturedByKey.set(tupleId(selected2), artifact);
-          laneResults[index] = { artifact, timing, executed, controls };
+          laneResults[index] = { artifact, timing, executed, controls, facts: facts2 };
         } else {
           laneResults[index] = {
             timing: {
@@ -77453,7 +78073,8 @@ async function captureOwned(options, owner2) {
               resolutionFailure: resolution.message
             },
             executed: false,
-            controls: []
+            controls: [],
+            facts: noFacts()
           };
         }
         const settled = laneResults[index];
@@ -77481,17 +78102,43 @@ async function captureOwned(options, owner2) {
             settled.timing,
             representative?.result?.ok && sanitized.result?.ok ? Buffer.from(
               await payloadBytes(representative.result.screenshot)
-            ) : void 0
+            ) : void 0,
+            false,
+            void 0,
+            owedAfterPass(selected2, index, sanitized)
           );
+          await parkEvidence(settled.artifact);
         }
         assertNotInterrupted();
       };
-      const recordBudgetFailure = async (selected2, index, expired) => {
+      const owedAfterPass = (selected2, index, artifact) => {
+        if (rawTimeouts.has(index)) return "retry";
+        if (session.planProbes && artifact.result?.ok === true && classifyDocument(
+          artifact.result.observations?.document.contentType
+        ) !== "non-html" && probeOwedStates.has(selected2.state.id))
+          return "probe";
+        return selected2.state.design === void 0 ? void 0 : "design";
+      };
+      const recordBudgetFailure = (selected2, index, expired) => {
+        const at2 = now2().toISOString();
+        if (expired === "run-budget")
+          unreached.set(
+            captureTupleKey(coordinate(selected2)),
+            coordinate(selected2)
+          );
+        return recordTupleFailure(
+          selected2,
+          index,
+          expired === "run-budget" ? runBudgetFailure(at2, options.runBudget?.budget.ms ?? 0) : stateBudgetFailure(expired, at2)
+        );
+      };
+      const recordTupleFailure = async (selected2, index, failure5) => {
         const prior = laneResults[index];
-        const stage = expired === "run-budget" ? "run-budget" : "state-budget";
-        if (prior?.artifact.result?.ok === false && prior.artifact.result.stage === stage)
+        if (prior?.artifact.result?.ok === false && prior.artifact.result.stage === failure5.stage)
           return;
         terminalProbe.add(index);
+        if (failure5.stage === "errored" || failure5.stage === "state-budget")
+          rawTimeouts.delete(index);
         collapsed.delete(tupleId(selected2));
         const resolution = resolutionByState.get(selected2.state.id);
         const artifact = {
@@ -77506,16 +78153,8 @@ async function captureOwned(options, owner2) {
               canonicalOrigin: configuredOrigin
             }
           } : {},
-          result: expired === "run-budget" ? runBudgetFailure(
-            now2().toISOString(),
-            options.runBudget?.budget.ms ?? 0
-          ) : stateBudgetFailure(expired, now2().toISOString())
+          result: failure5
         };
-        if (expired === "run-budget")
-          unreached.set(
-            captureTupleKey(coordinate(selected2)),
-            coordinate(selected2)
-          );
         await prior?.artifact.result?.filmstrips?.dispose();
         const timing = prior?.timing ?? {
           ...coordinate(selected2),
@@ -77531,12 +78170,21 @@ async function captureOwned(options, owner2) {
           artifact,
           timing,
           executed: false,
-          controls: []
+          controls: [],
+          facts: noFacts()
         };
-        await checkpoint(artifact, timing);
+        const represents = [...collapsed.values()].some(
+          (entry2) => entry2.sameAs.state === selected2.state.id && entry2.viewport === selected2.viewport.name && entry2.colorScheme === selected2.colorScheme
+        );
+        await checkpoint(artifact, timing, void 0, false, {
+          keep: represents ? ["screenshot.png"] : []
+        });
       };
       const captureTuple = async (selected2, index, phase = "capture", retry = false) => {
         const state = selected2.state.id;
+        const settled = laneResults[index]?.artifact.result;
+        if (settled?.ok === false && (settled.stage === "errored" || settled.stage === "state-budget"))
+          return;
         if (phase === "capture" && !retry && runBudgetStops(state)) {
           await recordBudgetFailure(selected2, index, "run-budget");
           return;
@@ -77548,17 +78196,32 @@ async function captureOwned(options, owner2) {
           return;
         }
         const end = stateBudgets.begin(state, phase);
+        const where = coordinate(selected2);
+        await workspace.lifecycle?.begin(where, phase);
+        let thrown;
         try {
           await captureTupleOnce(selected2, index, phase, retry);
         } catch (error) {
-          if (owner2.signal.aborted || stateBudgets.expired(state) === void 0)
-            throw error;
+          if (fatalCaptureError(error, owner2.signal)) throw error;
+          thrown = { error };
         } finally {
           end();
         }
+        if (!owner2.signal.aborted) workspace.lifecycle?.end(where);
         const expired = stateBudgets.expired(state);
         if (expired !== void 0)
           await recordBudgetFailure(selected2, index, expired);
+        else if (thrown !== void 0) {
+          if (phase === "probe") probeBudgets.get(tupleId(selected2))?.finish(0);
+          await recordTupleFailure(
+            selected2,
+            index,
+            erroredFailure(thrown.error, now2().toISOString(), {
+              bound: boundOrigin,
+              configured: configuredOrigin
+            })
+          );
+        }
       };
       await runCaptureLanes({
         tuples: selectedTuples,
@@ -77602,8 +78265,7 @@ async function captureOwned(options, owner2) {
           const index = indexByKey.get(tupleId(selected2));
           if (carried === void 0 && !probeKeys.has(tupleId(selected2)))
             continue;
-          const observation = index === void 0 ? void 0 : laneResults[index]?.artifact.result?.observations;
-          const candidates = carried !== void 0 ? carried.probe.candidates : observation?.version === 2 ? observation.probe?.candidates : void 0;
+          const candidates = carried !== void 0 ? carried.probe.candidates : index === void 0 ? void 0 : laneResults[index]?.facts.candidates;
           if (!candidates) continue;
           const partition = `${selected2.viewport.name}\0${selected2.colorScheme}`;
           const states = partitions.get(partition) ?? [];
@@ -77630,9 +78292,7 @@ async function captureOwned(options, owner2) {
         const stateTimeoutMs = project.checks.probe.stateTimeoutMs;
         const runnable = /* @__PURE__ */ new Map();
         for (const [index, selected2] of selectedTuples.entries()) {
-          if (!probeKeys.has(tupleId(selected2)) || !laneResults[index]?.artifact.result?.ok || classifyDocument(
-            laneResults[index]?.artifact.result?.observations?.document.contentType
-          ) === "non-html")
+          if (!probeKeys.has(tupleId(selected2)) || !laneResults[index]?.artifact.result?.ok || laneResults[index]?.facts.nonHtml)
             continue;
           const partition = `${selected2.viewport.name}\0${selected2.colorScheme}`;
           const states = runnable.get(partition) ?? /* @__PURE__ */ new Set();
@@ -77647,13 +78307,12 @@ async function captureOwned(options, owner2) {
           if (!resolution?.ok) continue;
           const state = resolution.value.state;
           const steps = "health" in state ? state.steps : [];
-          const held = heldStepIndexes(
-            laneResults[index]?.artifact.result?.timelines?.actions ?? [],
-            steps
-          ).map((stepIndex) => ({
-            stepIndex,
-            key: replayKey(resolution.value.navigationUrl, steps, stepIndex)
-          }));
+          const held = (laneResults[index]?.facts.heldSteps ?? []).map(
+            (stepIndex) => ({
+              stepIndex,
+              key: replayKey(resolution.value.navigationUrl, steps, stepIndex)
+            })
+          );
           replayKeysOf.set(index, held);
           const states = replayPartitions.get(partition) ?? [];
           states.push({
@@ -77664,15 +78323,33 @@ async function captureOwned(options, owner2) {
         }
         for (const [partition, states] of replayPartitions)
           replayLedger?.plan(partition, states);
-        const fillAll = () => {
+        const offered = /* @__PURE__ */ new Map();
+        const unoffered = (index) => {
+          const selected2 = selectedTuples[index];
+          const held = replayKeysOf.get(index) ?? [];
+          if (!replayLedger || !selected2) return [];
+          const partition = `${selected2.viewport.name}\0${selected2.colorScheme}`;
+          const done = offered.get(index);
+          return held.filter(({ key: key5 }) => {
+            const entry2 = replayLedger.lookup(partition, key5);
+            return entry2 !== void 0 && entry2.state !== selected2.state.id && !done?.has(key5);
+          });
+        };
+        const fillAll = async () => {
           if (!replayLedger) return;
           for (const [index, held] of replayKeysOf) {
             const selected2 = selectedTuples[index];
-            const result2 = laneResults[index]?.artifact.result;
-            if (!selected2 || !result2 || held.length === 0) continue;
+            const entry2 = laneResults[index];
+            if (!selected2 || !entry2?.artifact.result || held.length === 0)
+              continue;
             const resolution = resolutionByState.get(selected2.state.id);
             if (!resolution?.ok) continue;
+            const offer = unoffered(index);
+            if (offer.length === 0) continue;
+            const result2 = (await loaded(entry2.artifact)).result;
+            if (result2 === void 0) continue;
             const probe = result2.observations?.version === 2 ? result2.observations.probe : void 0;
+            const before = result2.timelines;
             result2.timelines = fillReplays({
               ledger: replayLedger,
               partition: `${selected2.viewport.name}\0${selected2.colorScheme}`,
@@ -77690,6 +78367,13 @@ async function captureOwned(options, owner2) {
               // Keep copied evidence raw as well: later probe rounds compare
               // selectors, names and completed failure keys against the browser.
             });
+            const done = offered.get(index) ?? /* @__PURE__ */ new Set();
+            for (const { key: key5 } of offer) done.add(key5);
+            offered.set(index, done);
+            if (result2.timelines === before) continue;
+            entry2.facts.failureReplays = probe?.failureReplay?.completed;
+            entry2.artifact.result = result2;
+            await parkEvidence(entry2.artifact);
           }
         };
         const flowDeadline = Math.min(
@@ -77733,9 +78417,7 @@ async function captureOwned(options, owner2) {
         for (let round5 = 1; ; round5 += 1) {
           if (runBudgetSpent()) break;
           const work = selectedTuples.flatMap((selected2, index) => {
-            if (!probeKeys.has(tupleId(selected2)) || terminalProbe.has(index) || !laneResults[index]?.artifact.result?.ok || classifyDocument(
-              laneResults[index]?.artifact.result?.observations?.document.contentType
-            ) === "non-html")
+            if (!probeKeys.has(tupleId(selected2)) || terminalProbe.has(index) || !laneResults[index]?.artifact.result?.ok || laneResults[index]?.facts.nonHtml)
               return [];
             const partition = `${selected2.viewport.name}\0${selected2.colorScheme}`;
             const replays = replayLedger?.assignedCount(partition, selected2.state.id) ?? 0;
@@ -77776,7 +78458,7 @@ async function captureOwned(options, owner2) {
             if (!selected2) continue;
             runnable.get(`${selected2.viewport.name}\0${selected2.colorScheme}`)?.delete(selected2.state.id);
           }
-          fillAll();
+          await fillAll();
           let requeued = 0;
           for (const [partition, states] of runnable) {
             const ran2 = new Set(
@@ -77793,20 +78475,24 @@ async function captureOwned(options, owner2) {
           probeLedger.exhaust(partition, exhausted);
           replayLedger?.exhaust(partition, exhausted);
         }
-        fillAll();
-        for (const [index, held] of replayKeysOf) {
-          const selected2 = selectedTuples[index];
-          const result2 = laneResults[index]?.artifact.result;
-          if (!replayLedger || !selected2 || !result2 || result2.observations?.version !== 2)
+        await fillAll();
+        for (const [index, selected2] of selectedTuples.entries()) {
+          const entry2 = laneResults[index];
+          const held = replayKeysOf.get(index);
+          const merging = probeKeys.has(tupleId(selected2));
+          if (!entry2?.artifact.result || !merging && (held === void 0 || !replayLedger))
             continue;
+          const result2 = (await loaded(entry2.artifact)).result;
+          const observation = result2?.observations;
+          if (result2 === void 0 || observation?.version !== 2) continue;
           const partition = `${selected2.viewport.name}\0${selected2.colorScheme}`;
-          for (const { key: key5, stepIndex } of held) {
-            if (replayLedger.lookup(partition, key5) || result2.timelines?.actions.some(
+          for (const { key: key5, stepIndex } of replayLedger ? held ?? [] : []) {
+            if (replayLedger?.lookup(partition, key5) || result2.timelines?.actions.some(
               (action) => action.held?.of === "web-step" && action.stepIndex === stepIndex
             ))
               continue;
-            const reason2 = replayLedger.finalReason(partition, key5);
-            const probe = result2.observations.probe;
+            const reason2 = replayLedger?.finalReason(partition, key5);
+            const probe = observation.probe;
             if (!reason2 || !probe) continue;
             probe.heldReplay ??= {
               delayMs: project.checks.loading.delayMs,
@@ -77818,24 +78504,22 @@ async function captureOwned(options, owner2) {
             if (!probe.heldReplay.notes.includes(note))
               probe.heldReplay.notes.push(note);
           }
-        }
-        for (const [index, selected2] of selectedTuples.entries()) {
-          if (!probeKeys.has(tupleId(selected2))) continue;
-          const observation = laneResults[index]?.artifact.result?.observations;
-          if (observation?.version !== 2 || !observation.probe) continue;
-          const partition = `${selected2.viewport.name}\0${selected2.colorScheme}`;
-          const candidates = partitions.get(partition)?.find((entry2) => entry2.state === selected2.state.id)?.candidates ?? [];
-          mergePlannedProbe({
-            ledger: probeLedger,
-            partition,
-            state: selected2.state.id,
-            candidates,
-            artifact: observation.probe
-          });
-          observation.explanations = mergeExplanations(
-            observation.explanations,
-            observation.probe.explanations
-          );
+          if (merging && observation.probe) {
+            const candidates = partitions.get(partition)?.find((entry3) => entry3.state === selected2.state.id)?.candidates ?? [];
+            mergePlannedProbe({
+              ledger: probeLedger,
+              partition,
+              state: selected2.state.id,
+              candidates,
+              artifact: observation.probe
+            });
+            observation.explanations = mergeExplanations(
+              observation.explanations,
+              observation.probe.explanations
+            );
+          }
+          entry2.artifact.result = result2;
+          await parkEvidence(entry2.artifact);
         }
       }
       for (const [index, selected2] of selectedTuples.entries()) {
@@ -77856,9 +78540,11 @@ async function captureOwned(options, owner2) {
         const selected2 = selectedTuples[index];
         const resolution = selected2 && resolutionByState.get(selected2.state.id);
         if (entry2.artifact.result && resolution?.ok) {
+          const raw = (await loaded(entry2.artifact)).result;
+          if (raw === void 0) throw new IdiomError("lost tuple evidence");
           const result2 = canonicalizeOrigin(
             sanitizeDerivedResult(
-              entry2.artifact.result,
+              raw,
               resolution.value.navigationUrl,
               resolution.value.metadataUrl,
               resolution.value.sanitizationAliases
@@ -77867,6 +78553,7 @@ async function captureOwned(options, owner2) {
             configuredOrigin
           );
           entry2.artifact.result = result2;
+          await parkEvidence(entry2.artifact);
           const controlText = derivedTextTransform(
             resolution.value.navigationUrl,
             resolution.value.metadataUrl,
@@ -77933,28 +78620,50 @@ async function captureOwned(options, owner2) {
       );
       effectiveEnvironments.push(electron.effectiveEnvironment);
       for (const selected2 of selectedTuples) {
+        owner2.check();
+        const state = selected2.state.id;
         owner2.coordinate(selected2, "Electron launch");
+        const where = coordinate(selected2);
+        await workspace.lifecycle?.begin(where, "capture");
         const captureStarted2 = clock();
-        const captured = await electron.capture({
-          signal: owner2.signal,
-          onActivity: owner2.stage,
-          shell: options.flow.shell,
-          invariants: effectiveInvariants(
-            options.flow,
-            selected2.state,
-            options.project.checks.invariants
-          ),
-          briefSelectors: briefSelectorsFor(
-            briefChecks,
-            options.flow.id,
-            selected2.state.id
-          ),
-          project: options.project,
-          state: selected2.state,
-          viewport: selected2.viewport,
-          colorScheme: selected2.colorScheme,
-          tokens: tokens3
-        });
+        let captured;
+        if (stateBudgets.expired(state) === void 0) {
+          const end = stateBudgets.begin(state, "capture");
+          try {
+            captured = await electron.capture({
+              signal: stateSignal(state),
+              onActivity: (activity) => {
+                owner2.stage(activity);
+                stateBudgets.step(state, activity);
+              },
+              shell: options.flow.shell,
+              invariants: effectiveInvariants(
+                options.flow,
+                selected2.state,
+                options.project.checks.invariants
+              ),
+              briefSelectors: briefSelectorsFor(
+                briefChecks,
+                options.flow.id,
+                selected2.state.id
+              ),
+              project: options.project,
+              state: selected2.state,
+              viewport: selected2.viewport,
+              colorScheme: selected2.colorScheme,
+              tokens: tokens3
+            });
+          } catch (error) {
+            if (fatalCaptureError(error, owner2.signal) || stateBudgets.expired(state) === void 0)
+              throw error;
+          } finally {
+            end();
+          }
+        }
+        owner2.check();
+        const expired = stateBudgets.expired(state);
+        if (expired !== void 0) await captured?.result.filmstrips?.dispose();
+        const result2 = expired !== void 0 ? stateBudgetFailure(expired, now2().toISOString()) : captured?.result;
         timings.tuples.push({
           ...coordinate(selected2),
           total: {
@@ -77969,15 +78678,89 @@ async function captureOwned(options, owner2) {
           viewport: selected2.viewport,
           colorScheme: selected2.colorScheme,
           colorSchemeAxis: selected2.colorSchemeAxis,
-          result: captured.result,
-          runtimeVersion: captured.version
+          result: result2,
+          runtimeVersion: captured?.version
         };
         tuples.push(settled);
         await parkSettled(settled);
-        await checkpoint(settled, timings.tuples[timings.tuples.length - 1]);
+        workspace.lifecycle?.end(coordinate(selected2));
+        await checkpoint(
+          settled,
+          timings.tuples[timings.tuples.length - 1],
+          void 0,
+          false,
+          void 0,
+          selected2.state.design === void 0 ? void 0 : "design"
+        );
+        await parkEvidence(settled);
         assertNotInterrupted();
       }
     }
+    const invalidated = /* @__PURE__ */ new WeakSet();
+    const invalidateExpired = async () => {
+      const affected = new Set(
+        tuples.filter((tuple) => stateBudgets.expired(tuple.state.id) !== void 0).map((tuple) => tuple.state.id)
+      );
+      if (affected.size === 0) return;
+      const timingFor = (tuple) => timings.tuples.find(
+        (entry2) => entry2.state === tuple.state.id && entry2.viewport === tuple.viewport.name && entry2.colorScheme === tuple.colorScheme
+      );
+      for (const tuple of tuples) {
+        if (!affected.has(tuple.state.id) && tuple.layoutRepresentative !== void 0 && affected.has(tuple.layoutRepresentative)) {
+          tuple.layoutRepresentative = void 0;
+          const final = tuple.state.design === void 0 || tuple.designs !== void 0 || tuple.designNotApplicable !== void 0;
+          await checkpoint(
+            await loaded(tuple),
+            timingFor(tuple),
+            void 0,
+            final,
+            void 0,
+            final ? void 0 : "design"
+          );
+        }
+      }
+      if (combinations !== void 0) {
+        combinations.collapsed = combinations.collapsed.filter(
+          (entry2) => !affected.has(entry2.state) && !affected.has(entry2.sameAs.state)
+        );
+        combinations.captured = selectedTuples.filter(
+          (selected2) => stateCombination(selected2.state) !== void 0
+        ).length - combinations.collapsed.length;
+        for (const tuple of tuples) {
+          const equivalent = combinations.collapsed.filter(
+            (entry2) => entry2.sameAs.state === tuple.state.id && entry2.viewport === tuple.viewport.name && entry2.colorScheme === tuple.colorScheme
+          ).map((entry2) => entry2.combination);
+          tuple.equivalentCombinations = equivalent.length ? equivalent : void 0;
+        }
+        await workspace.lifecycle?.writeRunFile(
+          "combinations.json",
+          combinationsReport(combinations)
+        );
+      }
+      for (const tuple of tuples) {
+        const expired = stateBudgets.expired(tuple.state.id);
+        if (expired === void 0 || invalidated.has(tuple)) continue;
+        await tuple.result?.filmstrips?.dispose();
+        for (const design of tuple.designs ?? [])
+          await design.result?.filmstrips?.dispose();
+        tuple.result = stateBudgetFailure(expired, now2().toISOString());
+        tuple.designs = void 0;
+        tuple.designNotApplicable = void 0;
+        tuple.layoutRepresentative = void 0;
+        tuple.equivalentCombinations = void 0;
+        await checkpoint(
+          await loaded(tuple),
+          timingFor(tuple),
+          void 0,
+          true,
+          {
+            keep: []
+          }
+        );
+        invalidated.add(tuple);
+      }
+    };
+    await invalidateExpired();
     const notReached = (tuple) => unreached.has(
       captureTupleKey({
         state: tuple.state.id,
@@ -77985,15 +78768,19 @@ async function captureOwned(options, owner2) {
         colorScheme: tuple.colorScheme ?? project.capture.colorScheme
       })
     );
-    for (const tuple of tuples)
+    for (const tuple of tuples) {
+      const final = stateBudgets.expired(tuple.state.id) !== void 0 || tuple.state.design === void 0 || notReached(tuple);
       await checkpoint(
-        tuple,
+        await loaded(tuple),
         timings.tuples.find(
           (entry2) => entry2.state === tuple.state.id && entry2.viewport === tuple.viewport.name && entry2.colorScheme === tuple.colorScheme
         ),
         void 0,
-        tuple.state.design === void 0 || notReached(tuple)
+        final,
+        void 0,
+        final ? void 0 : "design"
       );
+    }
     if (captureStarted !== void 0)
       timings.capture = {
         status: "measured",
@@ -78010,17 +78797,9 @@ async function captureOwned(options, owner2) {
       const designTiming = () => timings.tuples.find(
         (entry2) => entry2.state === tuple.state.id && entry2.viewport === tuple.viewport.name && entry2.colorScheme === tuple.colorScheme
       );
-      const budgetFailure = () => {
-        const expired = stateBudgets.expired(tuple.state.id);
-        if (expired === void 0) return false;
-        tuple.result = stateBudgetFailure(expired, now2().toISOString());
-        tuple.designs = void 0;
-        tuple.designNotApplicable = void 0;
-        tuple.layoutRepresentative = void 0;
-        return true;
-      };
+      const budgetFailure = () => stateBudgets.expired(tuple.state.id) !== void 0;
       if (budgetFailure()) {
-        await checkpoint(tuple, designTiming(), void 0, true);
+        await invalidateExpired();
         continue;
       }
       owner2.coordinate(
@@ -78032,6 +78811,12 @@ async function captureOwned(options, owner2) {
       );
       const started = clock();
       const endDesign = stateBudgets.begin(tuple.state.id, "design reference");
+      const designCoordinate = {
+        state: tuple.state.id,
+        viewport: tuple.viewport.name,
+        colorScheme: tuple.colorScheme ?? options.project.capture.colorScheme
+      };
+      await workspace.lifecycle?.begin(designCoordinate, "design");
       const planned = await captureDesigns({
         state: tuple.state,
         directory: options.projectDirectory,
@@ -78051,23 +78836,30 @@ async function captureOwned(options, owner2) {
         },
         figma,
         signal: stateSignal(tuple.state.id),
-        onActivity: owner2.stage
+        onActivity: (activity) => {
+          owner2.stage(activity);
+          stateBudgets.step(tuple.state.id, activity);
+        }
       }).catch((error) => {
         if (owner2.signal.aborted || stateBudgets.expired(tuple.state.id) === void 0)
           throw error;
         return void 0;
       }).finally(endDesign);
+      workspace.lifecycle?.end(designCoordinate);
       const timing = designTiming();
       if (timing) timing.total.ms += Math.max(0, clock() - started);
       const failed = budgetFailure();
       if (failed || planned === void 0) {
-        await checkpoint(tuple, timing, void 0, true);
+        for (const design of planned?.designs ?? [])
+          await design.result?.filmstrips?.dispose();
+        await invalidateExpired();
         continue;
       }
       tuple.designs = planned.designs;
       tuple.designNotApplicable = planned.notApplicable;
-      await checkpoint(tuple, timing, void 0, true);
+      await checkpoint(await loaded(tuple), timing, void 0, true);
     }
+    await invalidateExpired();
     const hostEnd = (options.dependencies?.readHost ?? readHost)();
     if (isWebFlow(options.flow)) readyEndMs = await sampleReady();
     const host = {
@@ -78118,15 +78910,31 @@ async function captureOwned(options, owner2) {
       ].sort();
     owner2.stage("artifact writing");
     const fallbackTimestamp = now2().toISOString();
+    const coverageTuples = [];
     for (const tuple of tuples) {
       owner2.check();
+      const full = await loaded(tuple);
       await writeTupleArtifacts({
         stagingDirectory: workspace.stagingDirectory,
-        tuple,
+        tuple: full,
         source,
         browserVersion,
         fallbackTimestamp,
         build
+      });
+      coverageTuples.push({
+        state: tuple.state.id,
+        viewport: tuple.viewport.name,
+        colorScheme: tuple.colorScheme,
+        mismatches: tuple.result?.mismatches ?? [],
+        observations: coverageObservations(full.result?.observations),
+        screenshotGeometry: tuple.result?.screenshotGeometry,
+        failure: tuple.resolutionFailure ? { stage: "url-resolution", message: tuple.resolutionFailure } : tuple.result?.ok === false ? {
+          stage: tuple.result.stage,
+          message: tuple.result.message,
+          timeout: tuple.result.timeout
+        } : void 0,
+        layoutRepresentative: tuple.layoutRepresentative
       });
     }
     if (combinations !== void 0)
@@ -78184,39 +78992,26 @@ async function captureOwned(options, owner2) {
       ...devServerRecord(tuples, selectedTuples.map(coordinate))
     });
     await writeFile19(
-      resolve31(workspace.stagingDirectory, "run.json"),
+      resolve32(workspace.stagingDirectory, "run.json"),
       `${JSON.stringify(scope, null, 2)}
 `
     );
     const coverage3 = buildReviewCoverage({
       flow: options.flow,
       project: options.project,
-      tuples: tuples.map((tuple) => ({
-        state: tuple.state.id,
-        viewport: tuple.viewport.name,
-        colorScheme: tuple.colorScheme,
-        mismatches: tuple.result?.mismatches ?? [],
-        observations: tuple.result?.observations,
-        screenshotGeometry: tuple.result?.screenshotGeometry,
-        failure: tuple.resolutionFailure ? { stage: "url-resolution", message: tuple.resolutionFailure } : tuple.result?.ok === false ? {
-          stage: tuple.result.stage,
-          message: tuple.result.message,
-          timeout: tuple.result.timeout
-        } : void 0,
-        layoutRepresentative: tuple.layoutRepresentative
-      })),
+      tuples: coverageTuples,
       commit: source.commit,
       record: scope
     });
     await appendFile3(
-      resolve31(workspace.stagingDirectory, "baseline.md"),
+      resolve32(workspace.stagingDirectory, "baseline.md"),
       `
 ${renderCoverageMarkdown(coverage3)}`
     );
     const serverLog = (server?.log ?? production?.serverLog())?.render();
     if (serverLog !== void 0 && serverLog.length > 0)
       await writeFile19(
-        resolve31(workspace.stagingDirectory, "server.log"),
+        resolve32(workspace.stagingDirectory, "server.log"),
         serverLog
       );
     await spill.dispose();
@@ -78228,11 +79023,11 @@ ${renderCoverageMarkdown(coverage3)}`
     owner2.check();
     const publishedScope = runRecordSchema.parse(
       JSON.parse(
-        await readFile40(resolve31(workspace.finalDirectory, "run.json"), "utf8")
+        await readFile40(resolve32(workspace.finalDirectory, "run.json"), "utf8")
       )
     );
     completed = {
-      reportPath: resolve31(workspace.finalDirectory, "baseline.md"),
+      reportPath: resolve32(workspace.finalDirectory, "baseline.md"),
       runDirectory: workspace.finalDirectory,
       counts,
       scope: publishedScope,
@@ -78242,6 +79037,7 @@ ${renderCoverageMarkdown(coverage3)}`
   } catch (error) {
     failure4 = asCaptureError(error);
   } finally {
+    watchdog?.dispose();
     stateBudgets.dispose();
     await spill.dispose().catch(() => void 0);
     try {
@@ -78262,7 +79058,7 @@ ${renderCoverageMarkdown(coverage3)}`
   }
   return completed;
 }
-var PROBE_WALL_TARGET_MS, PROBE_WALL_RESERVE_MS, PROBE_MIN_ROUND_MS, rawTextElements, structuralFields, axeFields;
+var PROBE_WALL_TARGET_MS, PROBE_WALL_RESERVE_MS, PROBE_MIN_ROUND_MS, rawTextElements, structuralFields, axeFields, ERRORED_MESSAGE_MAX;
 var init_run = __esm({
   "src/capture/run.ts"() {
     "use strict";
@@ -78286,6 +79082,7 @@ var init_run = __esm({
     init_electron();
     init_explanations();
     init_failure();
+    init_heap_watchdog();
     init_host_pressure();
     init_intermediate();
     init_lanes();
@@ -78422,12 +79219,13 @@ var init_run = __esm({
       "status",
       "kind"
     ]);
+    ERRORED_MESSAGE_MAX = 2e3;
   }
 });
 
 // src/references/catalog.ts
-import { lstat as lstat7, readdir as readdir16, readFile as readFile41 } from "fs/promises";
-import { extname as extname2, join as join42, relative as relative28, resolve as resolve32, sep as sep17 } from "path";
+import { lstat as lstat7, readdir as readdir17, readFile as readFile41 } from "fs/promises";
+import { extname as extname2, join as join42, relative as relative28, resolve as resolve33, sep as sep17 } from "path";
 function referenceRoot(projectDirectory, polarity2) {
   return join42(
     projectDirectory,
@@ -78482,7 +79280,7 @@ async function loadManagedReference(directory, polarity2) {
   const name = directory.split(sep17).at(-1);
   if (name !== parsed2.data.name)
     throw entryError(metadataPath, "name must match its entry directory");
-  const imagePath = resolve32(directory, parsed2.data.image);
+  const imagePath = resolve33(directory, parsed2.data.image);
   if (relative28(directory, imagePath).startsWith("..") || imagePath === directory)
     throw entryError(
       metadataPath,
@@ -78514,7 +79312,7 @@ async function loadManagedReference(directory, polarity2) {
 }
 async function directoryEntries(directory) {
   try {
-    return await readdir16(directory, { withFileTypes: true });
+    return await readdir17(directory, { withFileTypes: true });
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -78756,7 +79554,7 @@ var init_surface_kind2 = __esm({
 
 // src/critique/context.ts
 import { readFile as readFile42 } from "fs/promises";
-import { join as join43, resolve as resolve33 } from "path";
+import { join as join43, resolve as resolve34 } from "path";
 function bodyExcerpt(source) {
   const body = /<body(?:\s[^>]*)?>([\s\S]*?)<\/body>/i.exec(source)?.[1] ?? source;
   const compact = body.replace(/<script\b[\s\S]*?<\/script>/gi, "").trim();
@@ -78798,19 +79596,19 @@ async function loadReferenceContext(projectDirectory) {
     (left, right) => (polarityOrder.get(left.polarity) ?? 2) - (polarityOrder.get(right.polarity) ?? 2) || left.label.localeCompare(right.label)
   );
 }
-function tupleLabel(tuple) {
+function tupleLabel2(tuple) {
   return tuple.colorSchemeAxis ? `${tuple.state}/${tuple.viewport}/${tuple.colorScheme}` : `${tuple.state}/${tuple.viewport}`;
 }
 async function tupleCritiqueMaterial(tuples, runDirectory) {
   const screenshots = [];
   const domExcerpts = [];
   for (const tuple of tuples) {
-    const label9 = tupleLabel(tuple);
+    const label9 = tupleLabel2(tuple);
     if (tuple.screenshotPath !== void 0) {
       screenshots.push({
         label: label9,
         path: tuple.screenshotPath,
-        readPath: resolve33(runDirectory, tuple.screenshotPath),
+        readPath: resolve34(runDirectory, tuple.screenshotPath),
         state: tuple.state,
         viewport: tuple.viewport,
         ...tuple.colorSchemeAxis ? { colorScheme: tuple.colorScheme } : {}
@@ -78826,7 +79624,7 @@ async function tupleCritiqueMaterial(tuples, runDirectory) {
         viewport: tuple.viewport,
         ...tuple.colorSchemeAxis ? { colorScheme: tuple.colorScheme } : {},
         content: bodyExcerpt(
-          await requiredText(resolve33(runDirectory, domPath), "DOM excerpt")
+          await requiredText(resolve34(runDirectory, domPath), "DOM excerpt")
         )
       });
     }
@@ -78838,13 +79636,13 @@ function tupleDesignImages(tuples, runDirectory) {
     const design = tuple.design;
     if (design?.descriptor.resolved?.kind !== "image" || !design.regions || !design.screenshotPath || tuple.screenshotPath === void 0 || designEvidenceProblem(tuple))
       return [];
-    const label9 = tupleLabel(tuple);
+    const label9 = tupleLabel2(tuple);
     return [
       {
         label: `${label9}/design`,
         designFor: label9,
         path: design.screenshotPath,
-        readPath: resolve33(runDirectory, design.screenshotPath),
+        readPath: resolve34(runDirectory, design.screenshotPath),
         state: tuple.state,
         viewport: tuple.viewport,
         ...tuple.colorSchemeAxis ? { colorScheme: tuple.colorScheme } : {},
@@ -80679,7 +81477,7 @@ var init_subscription_environment = __esm({
 
 // src/critique/claude-code.ts
 import { stat as stat7 } from "fs/promises";
-import { resolve as resolve34 } from "path";
+import { resolve as resolve35 } from "path";
 function pathManifest(evidence, projectDirectory) {
   return [
     ...evidence.screenshots.map((screenshot2) => ({
@@ -80687,12 +81485,12 @@ function pathManifest(evidence, projectDirectory) {
       kind: "captured-screenshot",
       state: screenshot2.state,
       viewport: screenshot2.viewport,
-      path: resolve34(projectDirectory, screenshot2.readPath)
+      path: resolve35(projectDirectory, screenshot2.readPath)
     })),
     ...evidence.references.map((reference3) => ({
       label: reference3.label,
       kind: reference3.polarity,
-      path: resolve34(projectDirectory, reference3.readPath)
+      path: resolve35(projectDirectory, reference3.readPath)
     })),
     ...evidence.crops.map((crop) => ({
       label: crop.label,
@@ -80700,7 +81498,7 @@ function pathManifest(evidence, projectDirectory) {
       magnifies: crop.screenshot,
       state: crop.state,
       viewport: crop.viewport,
-      path: resolve34(projectDirectory, crop.readPath)
+      path: resolve35(projectDirectory, crop.readPath)
     })),
     ...evidence.designImages.map((design) => ({
       label: design.label,
@@ -80708,7 +81506,7 @@ function pathManifest(evidence, projectDirectory) {
       designFor: design.designFor,
       state: design.state,
       viewport: design.viewport,
-      path: resolve34(projectDirectory, design.readPath)
+      path: resolve35(projectDirectory, design.readPath)
     }))
   ];
 }
@@ -80870,7 +81668,7 @@ var init_claude_code = __esm({
       limits;
       constructor(options) {
         this.model = options.model;
-        this.projectDirectory = resolve34(options.projectDirectory);
+        this.projectDirectory = resolve35(options.projectDirectory);
         this.runner = options.runner ?? runClaudeCode;
         this.timeoutMs = options.timeoutMs ?? CLAUDE_CODE_CRITIQUE_TIMEOUT_MS;
         this.statImage = options.statImage ?? (async (path) => (await stat7(path)).size);
@@ -80943,7 +81741,7 @@ var init_claude_code = __esm({
           )
         ];
         const sizes = await Promise.all(
-          paths.map((path) => this.statImage(resolve34(this.projectDirectory, path)))
+          paths.map((path) => this.statImage(resolve35(this.projectDirectory, path)))
         );
         return new Map(paths.map((path, index) => [path, sizes[index] ?? 0]));
       }
@@ -81012,7 +81810,7 @@ var init_claude_code = __esm({
 // src/critique/codex.ts
 import { copyFile as copyFile3, mkdtemp as mkdtemp5, readFile as readFile44, rm as rm14, writeFile as writeFile20 } from "fs/promises";
 import { tmpdir as tmpdir3 } from "os";
-import { extname as extname3, join as join44, resolve as resolve35 } from "path";
+import { extname as extname3, join as join44, resolve as resolve36 } from "path";
 function isSchema(value2) {
   return value2 !== null && typeof value2 === "object" && !Array.isArray(value2);
 }
@@ -81066,14 +81864,14 @@ function imageManifest(input, projectDirectory) {
       kind: "captured-screenshot",
       state: screenshot2.state,
       viewport: screenshot2.viewport,
-      path: resolve35(projectDirectory, screenshot2.readPath)
+      path: resolve36(projectDirectory, screenshot2.readPath)
     })),
     ...input.references.flatMap(
       (reference3) => reference3.kind === "image" ? [
         {
           label: reference3.label,
           kind: reference3.polarity,
-          path: resolve35(projectDirectory, reference3.readPath)
+          path: resolve36(projectDirectory, reference3.readPath)
         }
       ] : []
     ),
@@ -81083,7 +81881,7 @@ function imageManifest(input, projectDirectory) {
       magnifies: crop.screenshot,
       state: crop.state,
       viewport: crop.viewport,
-      path: resolve35(projectDirectory, crop.readPath)
+      path: resolve36(projectDirectory, crop.readPath)
     })),
     ...(input.designImages ?? []).map((design) => ({
       label: design.label,
@@ -81091,7 +81889,7 @@ function imageManifest(input, projectDirectory) {
       designFor: design.designFor,
       state: design.state,
       viewport: design.viewport,
-      path: resolve35(projectDirectory, design.readPath)
+      path: resolve36(projectDirectory, design.readPath)
     }))
   ].map((entry2, index) => ({ ...entry2, attachment: index + 1 }));
 }
@@ -81135,7 +81933,7 @@ var init_codex = __esm({
       tempDirectory;
       constructor(options) {
         this.model = options.model;
-        this.projectDirectory = resolve35(options.projectDirectory);
+        this.projectDirectory = resolve36(options.projectDirectory);
         this.runner = options.runner ?? runCritiqueProcess;
         this.environment = { ...options.environment ?? process.env };
         delete this.environment.ANTHROPIC_API_KEY;
@@ -81464,13 +82262,13 @@ var init_parse = __esm({
 
 // src/interaction-contract/authorization.ts
 import { access as access11, readFile as readFile45, realpath as realpath12 } from "fs/promises";
-import { dirname as dirname24, isAbsolute as isAbsolute15, join as join45, relative as relative29, resolve as resolve36 } from "path";
+import { dirname as dirname24, isAbsolute as isAbsolute15, join as join45, relative as relative29, resolve as resolve37 } from "path";
 async function activeContractSpec(projectDirectory, environment = process.env) {
-  let directory = resolve36(projectDirectory);
+  let directory = resolve37(projectDirectory);
   while (true) {
     const context2 = environment.AB_CONTEXT_DIR?.trim();
     if (context2) {
-      const contextDirectory = resolve36(directory, context2);
+      const contextDirectory = resolve37(directory, context2);
       if (contained3(directory, contextDirectory)) {
         const manifestPath2 = join45(contextDirectory, "context.json");
         let specPath = join45(contextDirectory, "spec.md");
@@ -81487,7 +82285,7 @@ async function activeContractSpec(projectDirectory, environment = process.env) {
             ([, value2]) => value2.kind === "spec"
           );
           if (materialized)
-            specPath = resolve36(contextDirectory, materialized[0]);
+            specPath = resolve37(contextDirectory, materialized[0]);
           else if (!await present2(specPath)) return void 0;
         }
         if (await present2(contextDirectory)) {
@@ -82913,7 +83711,7 @@ var init_crops = __esm({
 });
 
 // src/sweep/crops.ts
-import { dirname as dirname26, join as join49, resolve as resolve37 } from "path";
+import { dirname as dirname26, join as join49, resolve as resolve38 } from "path";
 function controlRegions(tuple) {
   const placement = tuple.observations && screenshotPlacement(tuple.observations);
   const elements = (tuple.observations?.elements ?? []).filter(
@@ -82989,12 +83787,12 @@ async function sweepCrops(options) {
       });
       if (!written) continue;
       seen.push(rect4);
-      const screenshot2 = tupleLabel(tuple);
+      const screenshot2 = tupleLabel2(tuple);
       crops.push({
         label: `${screenshot2} zoom ${index}`,
         screenshot: screenshot2,
         path: relativePath4,
-        readPath: resolve37(options.runDirectory, relativePath4),
+        readPath: resolve38(options.runDirectory, relativePath4),
         state: tuple.state,
         viewport: tuple.viewport,
         ...tuple.colorSchemeAxis ? { colorScheme: tuple.colorScheme } : {},
@@ -83063,7 +83861,7 @@ function selected(element) {
 }
 function surfaceGeometry(tuple) {
   const base = {
-    label: tupleLabel(tuple),
+    label: tupleLabel2(tuple),
     state: tuple.state,
     viewport: tuple.viewport,
     ...tuple.colorSchemeAxis ? { colorScheme: tuple.colorScheme } : {}
@@ -83245,7 +84043,7 @@ var init_critique = __esm({
 
 // src/critique/reference-file.ts
 import { readFile as readFile49, stat as stat9 } from "fs/promises";
-import { extname as extname4, resolve as resolve38 } from "path";
+import { extname as extname4, resolve as resolve39 } from "path";
 async function isFile(path) {
   try {
     return (await stat9(path)).isFile();
@@ -83255,7 +84053,7 @@ async function isFile(path) {
 }
 async function referenceFromFile(options) {
   const { label: label9, polarity: polarity2, value: value2 } = options;
-  const path = resolve38(options.cwd, value2);
+  const path = resolve39(options.cwd, value2);
   if (!await isFile(path)) return void 0;
   const mediaType = imageTypes2[extname4(path).toLowerCase()];
   return mediaType === void 0 ? { label: label9, polarity: polarity2, kind: "text", content: await readFile49(path, "utf8") } : {
@@ -83535,10 +84333,10 @@ function nameFindingDrafts(session, drafts) {
     finding: session.name(draft.finding, draft.fingerprintAliases)
   }));
 }
-function applySurfaceKindToDrafts(drafts, resolve106) {
+function applySurfaceKindToDrafts(drafts, resolve107) {
   return drafts.map((draft) => {
     if (draft.finding.layer !== "deterministic") return draft;
-    const resolved = resolve106(draft.finding.state);
+    const resolved = resolve107(draft.finding.state);
     const original = draft.finding.severity;
     const effective = surfaceKindSeverity(
       draft.finding.category,
@@ -83920,8 +84718,8 @@ var init_advisory = __esm({
 });
 
 // src/review/catalog.ts
-import { access as access12, readdir as readdir17, readFile as readFile50, rename as rename18, writeFile as writeFile25 } from "fs/promises";
-import { join as join52, resolve as resolve39 } from "path";
+import { access as access12, readdir as readdir18, readFile as readFile50, rename as rename18, writeFile as writeFile25 } from "fs/promises";
+import { join as join52, resolve as resolve40 } from "path";
 function issueText(error) {
   return error.issues.map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`).join("; ");
 }
@@ -84060,8 +84858,8 @@ function buildLineages(records, names2, decisions) {
 }
 function reportRootsFor(projectDirectory, additionalReportRoots = []) {
   const roots = [
-    resolve39(projectDirectory, ".idiom", "reports"),
-    ...additionalReportRoots.map((root2) => resolve39(root2))
+    resolve40(projectDirectory, ".idiom", "reports"),
+    ...additionalReportRoots.map((root2) => resolve40(root2))
   ];
   return roots.filter((root2, index) => roots.indexOf(root2) === index);
 }
@@ -84089,7 +84887,7 @@ async function loadReviewCatalog(options) {
   )) {
     let entries3;
     try {
-      entries3 = await readdir17(root2, { withFileTypes: true });
+      entries3 = await readdir18(root2, { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") continue;
       throw new IdiomError(
@@ -84099,9 +84897,9 @@ async function loadReviewCatalog(options) {
     for (const entry2 of entries3.filter(
       (candidate2) => candidate2.isDirectory()
     )) {
-      if (!await isCompleteRun(resolve39(root2, entry2.name))) continue;
+      if (!await isCompleteRun(resolve40(root2, entry2.name))) continue;
       if (merged2.has(entry2.name)) continue;
-      merged2.set(entry2.name, { runDirectory: resolve39(root2, entry2.name) });
+      merged2.set(entry2.name, { runDirectory: resolve40(root2, entry2.name) });
     }
   }
   const names2 = await loadFindingNames({
@@ -84112,14 +84910,14 @@ async function loadReviewCatalog(options) {
     currentRunDirectory: options.currentRunDirectory
   });
   const stale = new Set(
-    (names2.staleReports ?? []).map((item) => resolve39(item.runDirectory))
+    (names2.staleReports ?? []).map((item) => resolve40(item.runDirectory))
   );
   const runs = [];
   const all = [];
   for (const [runId, { runDirectory }] of [...merged2.entries()].sort(
     ([left], [right]) => left.localeCompare(right)
   )) {
-    if (stale.has(resolve39(runDirectory))) continue;
+    if (stale.has(resolve40(runDirectory))) continue;
     const findingsPath = join52(runDirectory, "findings.json");
     const findings = await readFindings(findingsPath);
     if (findings === void 0) continue;
@@ -84168,9 +84966,9 @@ function isCatalogDecisionTarget(catalog, findingId, excludeRunDirectory) {
   const match = matches4.length === 1 ? matches4[0] : void 0;
   if (match === void 0) return false;
   if (excludeRunDirectory === void 0) return true;
-  const excluded2 = resolve39(excludeRunDirectory);
+  const excluded2 = resolve40(excludeRunDirectory);
   return match.occurrences.some(
-    (occurrence2) => resolve39(occurrence2.runDirectory) !== excluded2
+    (occurrence2) => resolve40(occurrence2.runDirectory) !== excluded2
   );
 }
 function findCatalogFinding(catalog, findingId) {
@@ -84230,19 +85028,19 @@ var init_catalog2 = __esm({
 
 // src/artifact-path.ts
 import { realpath as realpath13 } from "fs/promises";
-import { isAbsolute as isAbsolute16, relative as relative30, resolve as resolve40, sep as sep18 } from "path";
+import { isAbsolute as isAbsolute16, relative as relative30, resolve as resolve41, sep as sep18 } from "path";
 function inside3(root2, target3) {
   const path = relative30(root2, target3);
   return path !== ".." && !path.startsWith(`..${sep18}`) && !isAbsolute16(path);
 }
 async function evidencePath(runDirectory, path) {
-  if (isAbsolute16(path) || /\\|\0/.test(path) || !inside3(runDirectory, resolve40(runDirectory, path)))
+  if (isAbsolute16(path) || /\\|\0/.test(path) || !inside3(runDirectory, resolve41(runDirectory, path)))
     throw new IdiomError(
       `Evidence path escapes its source run: ${path}. Obtain a fresh check.`
     );
   const [root2, target3] = await Promise.all([
     realpath13(runDirectory),
-    realpath13(resolve40(runDirectory, path))
+    realpath13(resolve41(runDirectory, path))
   ]);
   if (!inside3(root2, target3))
     throw new IdiomError(
@@ -84950,8 +85748,8 @@ function designSystemQuestionsMarkdown(decisions) {
 }
 function screenshotPathForLabel(tuples, label9) {
   return tuples.find((tuple) => {
-    const tupleLabel4 = tuple.colorSchemeAxis ? `${tuple.state}/${tuple.viewport}/${tuple.colorScheme}` : `${tuple.state}/${tuple.viewport}`;
-    return tupleLabel4 === label9;
+    const tupleLabel5 = tuple.colorSchemeAxis ? `${tuple.state}/${tuple.viewport}/${tuple.colorScheme}` : `${tuple.state}/${tuple.viewport}`;
+    return tupleLabel5 === label9;
   })?.screenshotPath;
 }
 function groupCrop(group, findings) {
@@ -85053,6 +85851,7 @@ function renderReport(options) {
   const lines3 = [
     `# ${heading} review: ${options.flow}`,
     "",
+    ...options.incomplete === void 0 ? [] : [...incompleteBanner(options.incomplete).map(text3), ""],
     ...options.interactionContract ? [interactionContractMarkdown(options.interactionContract), ""] : [],
     ...options.humanFound ? [humanFoundLine(options.humanFound, options.now ?? /* @__PURE__ */ new Date()), ""] : [],
     options.outcome.kind === "quick" ? `Source commit: \`${options.commit}\` (live URL capture; no Git source identity)` : `Captured commit: \`${options.commit}\``,
@@ -85218,7 +86017,7 @@ function renderReport(options) {
         );
       if (tuple.failure !== void 0)
         lines3.push(
-          `Capture failure: ${text3(tuple.failure.message)} ([metadata](${tuple.metadataPath}))`,
+          `${tuple.failure.unfinished ? "Not finished" : tuple.failure.errored ? "Errored" : "Capture failure"}: ${text3(tuple.failure.message)} ([metadata](${tuple.metadataPath}))`,
           ""
         );
       const findings = rankedFindings.filter(
@@ -85226,7 +86025,7 @@ function renderReport(options) {
       );
       if (findings.length === 0) {
         lines3.push(
-          tuple.failure?.budgetDeferred ? "Review deferred: budget reached before this state." : tuple.failure?.hostDeferred ? "Review deferred for this coordinate." : "No findings.",
+          tuple.failure?.budgetDeferred ? "Review deferred: budget reached before this state." : tuple.failure?.hostDeferred ? "Review deferred for this coordinate." : tuple.failure?.unfinished ? "Not judged: the run stopped before this state finished." : tuple.failure?.errored ? "Not judged: Idiom errored on this state." : "No findings.",
           ""
         );
         continue;
@@ -85507,6 +86306,7 @@ var init_report2 = __esm({
     init_record();
     init_render2();
     init_coordinate();
+    init_run_progress();
     init_painted();
     init_claude_code_sessions();
     init_deterministic_bound();
@@ -85701,8 +86501,8 @@ function renderReviewHtmlReport(options) {
       );
       return `<section class="panel"><h3>${escapeHtml(tuple.viewport)}${axisAware ? ` / ${escapeHtml(tuple.colorScheme ?? "light")}` : ""} (${tuple.width}\xD7${tuple.height})${tuple.combination === void 0 ? "" : ` [${escapeHtml(tuple.combination)}]`}${tuple.intermediateWidth ? escapeHtml(INTERMEDIATE_WIDTH_LABEL) : ""}${escapeHtml(STRESS_LABEL(tuple))}</h3>
           ${tuple.design ? designTupleHtml(tuple, screenshot2, options.screenshots) : screenshot2 === void 0 ? tuple.screenshotPath === void 0 ? "" : `<p>${evidenceLink(tuple.screenshotPath, "Open screenshot (too large to inline in this report)")}</p>` : `<img class="screenshot" src="${escapeHtmlAttribute(screenshot2)}" alt="${escapeHtmlAttribute(`${state} at ${tuple.viewport}${axisAware ? ` in ${tuple.colorScheme}` : ""}`)}">`}
-          ${tuple.failure === void 0 ? "" : `<p><strong>Capture failure:</strong> ${escapeHtml(tuple.failure.message)} (${evidenceLink(tuple.metadataPath, "metadata")})</p>`}
-          ${findings.length === 0 ? tuple.failure?.budgetDeferred ? "<p>Review deferred: budget reached before this state.</p>" : tuple.failure?.hostDeferred ? "<p>Review deferred for this coordinate.</p>" : "<p>No findings.</p>" : findings.map((finding2) => findingCard(finding2, options.severityOverrides, options.page, options.screenshots, options.introductions, options.kindSeverities)).join("")}
+          ${tuple.failure === void 0 ? "" : `<p><strong>${tuple.failure.unfinished ? "Not finished" : tuple.failure.errored ? "Errored" : "Capture failure"}:</strong> ${escapeHtml(tuple.failure.message)} (${evidenceLink(tuple.metadataPath, "metadata")})</p>`}
+          ${findings.length === 0 ? tuple.failure?.budgetDeferred ? "<p>Review deferred: budget reached before this state.</p>" : tuple.failure?.hostDeferred ? "<p>Review deferred for this coordinate.</p>" : tuple.failure?.unfinished ? "<p>Not judged: the run stopped before this state finished.</p>" : tuple.failure?.errored ? "<p>Not judged: Idiom errored on this state.</p>" : "<p>No findings.</p>" : findings.map((finding2) => findingCard(finding2, options.severityOverrides, options.page, options.screenshots, options.introductions, options.kindSeverities)).join("")}
           </section>`;
     }).join("")}</section>`;
   }).join("");
@@ -85737,7 +86537,9 @@ function renderReviewHtmlReport(options) {
   const pageScope = options.page === void 0 ? "" : `<section><h2>Page-review scope</h2><ul><li>Page: ${escapeHtml(options.page.url)}</li><li>Brief: ${escapeHtml(options.page.brief ?? "not supplied")}</li><li>Art direction: ${escapeHtml(options.page.direction ?? "not supplied")}</li><li>Focus areas: ${escapeHtml(options.page.focus.length === 0 ? "none" : options.page.focus.join(", "))}</li></ul><p>Only the brief is the source of truth for the offer and every statistic; claims were not fact-checked against the web.</p></section>`;
   return renderHtmlDocument({
     title: `${heading} review: ${options.flow}`,
-    body: `<header><h1>${escapeHtml(heading)} review: ${escapeHtml(options.flow)}</h1><p class="meta">${options.outcome.kind === "quick" ? "Source commit" : "Captured commit"}: ${escapeHtml(options.commit)}${options.outcome.kind === "quick" ? " (live URL capture; no Git source identity)" : ""}</p>${options.build === void 0 ? "" : `<p class="meta">Production build: ${escapeHtml(options.build.id)}</p>`}${(options.reportCoverage?.runDiagnostics ?? []).map((line4) => `<p>${escapeHtml(line4)}</p>`).join("")}<div class="summary">${badge(`${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}`)}${options.outcome.kind === "quick" || options.page !== void 0 ? "" : ` ${badge(`${modelDecisionCount} unruled decision${modelDecisionCount === 1 ? "" : "s"}`)}`}${questionCount === 0 ? "" : ` ${badge(`${questionCount} design system question${questionCount === 1 ? "" : "s"}`)}`} ${badge(options.outcome.kind, options.outcome.kind === "full" ? "good" : "neutral")}</div>${humanFoundParagraph(options)}<p>${escapeHtml(outcome2)}</p>${truncatedReferences}${deterministicContext}${evidenceLimits}<p class="muted">${options.outcome.kind === "quick" || options.page !== void 0 ? "Each finding is reported independently." : "Findings and unruled decisions are independent. Findings are decided through idiom decide; rulings are recorded only through idiom ruling."}</p></header>${interactionContractHtml(options.interactionContract)}${repeatedSection(options)}${options.reportCoverage === void 0 ? "" : renderCoverageHtml(options.reportCoverage, false)}${pageScope}${designSystemSection(options)}${unruledSection(options)}${stateSections}${acknowledgementsSection(options.acknowledgementLapses ?? [])}${suppressedSection(options.suppressed ?? [])}${deferredSection}${coverageTable(options)}${advisorySection(options.advisory)}${quickLimits}`,
+    body: `<header><h1>${escapeHtml(heading)} review: ${escapeHtml(options.flow)}</h1>${options.incomplete === void 0 ? "" : incompleteBanner(options.incomplete).map(
+      (line4) => `<p class="incomplete"><strong>${escapeHtml(line4)}</strong></p>`
+    ).join("")}<p class="meta">${options.outcome.kind === "quick" ? "Source commit" : "Captured commit"}: ${escapeHtml(options.commit)}${options.outcome.kind === "quick" ? " (live URL capture; no Git source identity)" : ""}</p>${options.build === void 0 ? "" : `<p class="meta">Production build: ${escapeHtml(options.build.id)}</p>`}${(options.reportCoverage?.runDiagnostics ?? []).map((line4) => `<p>${escapeHtml(line4)}</p>`).join("")}<div class="summary">${badge(`${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}`)}${options.outcome.kind === "quick" || options.page !== void 0 ? "" : ` ${badge(`${modelDecisionCount} unruled decision${modelDecisionCount === 1 ? "" : "s"}`)}`}${questionCount === 0 ? "" : ` ${badge(`${questionCount} design system question${questionCount === 1 ? "" : "s"}`)}`} ${badge(options.outcome.kind, options.outcome.kind === "full" ? "good" : "neutral")}</div>${humanFoundParagraph(options)}<p>${escapeHtml(outcome2)}</p>${truncatedReferences}${deterministicContext}${evidenceLimits}<p class="muted">${options.outcome.kind === "quick" || options.page !== void 0 ? "Each finding is reported independently." : "Findings and unruled decisions are independent. Findings are decided through idiom decide; rulings are recorded only through idiom ruling."}</p></header>${interactionContractHtml(options.interactionContract)}${repeatedSection(options)}${options.reportCoverage === void 0 ? "" : renderCoverageHtml(options.reportCoverage, false)}${pageScope}${designSystemSection(options)}${unruledSection(options)}${stateSections}${acknowledgementsSection(options.acknowledgementLapses ?? [])}${suppressedSection(options.suppressed ?? [])}${deferredSection}${coverageTable(options)}${advisorySection(options.advisory)}${quickLimits}`,
     printable: true
   });
 }
@@ -85775,6 +86577,7 @@ var init_html_report = __esm({
   "src/review/html-report.ts"() {
     "use strict";
     init_render2();
+    init_run_progress();
     init_painted();
     init_claude_code_sessions();
     init_deterministic_bound();
@@ -85900,6 +86703,8 @@ async function runReview(options) {
       "--probe-budget cannot be combined with --from or --latest; it requires a fresh capture"
     );
   let runDirectory;
+  let interrupted;
+  let interruptionCause;
   if (options.latest === true && options.from !== void 0)
     throw new IdiomError("--latest and --from are mutually exclusive");
   if (options.latest === true) {
@@ -85933,11 +86738,20 @@ async function runReview(options) {
       reuseServer: options.reuseServer,
       ...options.leasedServer === void 0 ? {} : { leasedServer: options.leasedServer },
       inputIdentity: options.inputIdentity,
+      onInterrupted: (run2) => {
+        interrupted = run2;
+      },
       dependencies: options.dependencies?.capture
     }).catch((error) => {
       checkCancelled();
       if (error instanceof Error && error.name === "AbortError") throw error;
       if (sweepMode) throw new SweepCaptureError(error);
+      const run2 = interrupted;
+      if (!(error instanceof RunFailure) && run2 !== void 0 && run2.completed > 0 && grantInterruptedRun(run2.runDirectory)) {
+        const message4 = error instanceof Error ? error.message : String(error);
+        interruptionCause = message4.split("\n").find((line4) => line4.trim() !== "") ?? "capture stopped";
+        return { runDirectory: run2.runDirectory };
+      }
       throw error;
     });
     runDirectory = capture.runDirectory;
@@ -86386,7 +87200,12 @@ async function runReview(options) {
       `${JSON.stringify(interactionContract, null, 2)}
 `
     );
+  const incomplete = loaded.incomplete === void 0 ? void 0 : {
+    ...loaded.incomplete,
+    cause: interruptionCause ?? (loaded.incomplete.reason === "signal" ? `interrupted by ${loaded.incomplete.signal ?? "a signal"}` : "capture failed")
+  };
   const reportOptions = {
+    ...incomplete === void 0 ? {} : { incomplete },
     interactionContract,
     humanFound,
     now: options.dependencies?.now?.() ?? /* @__PURE__ */ new Date(),
@@ -86514,6 +87333,7 @@ async function runReview(options) {
   }
   checkCancelled();
   return {
+    ...incomplete === void 0 ? {} : { incomplete },
     interactionContract,
     surfaceKinds: surfaceKinds2,
     ...issueRankingContext === void 0 ? {} : { issueRankingContext },
@@ -86628,6 +87448,7 @@ var init_run2 = __esm({
     init_coordinate();
     init_resolve();
     init_run();
+    init_run_lifecycle();
     init_painted();
     init_project_config();
     init_registry();
@@ -86782,7 +87603,7 @@ import {
   rm as rm16,
   writeFile as writeFile30
 } from "fs/promises";
-import { dirname as dirname30, join as join57, relative as relative31, resolve as resolve41, sep as sep19 } from "path";
+import { dirname as dirname30, join as join57, relative as relative31, resolve as resolve42, sep as sep19 } from "path";
 import { z as z43 } from "zod";
 function engineIdentity() {
   const pinned = true ? "" : "";
@@ -86797,7 +87618,7 @@ async function baseCacheDirectory(projectDirectory, git2 = readGit) {
   return commonStateDirectory(projectDirectory, "base-cache", git2);
 }
 async function commonStateDirectory(projectDirectory, area2, git2 = readGit) {
-  const common3 = resolve41(
+  const common3 = resolve42(
     projectDirectory,
     (await git2(projectDirectory, ["rev-parse", "--git-common-dir"])).trim()
   );
@@ -87171,7 +87992,7 @@ import { randomUUID as randomUUID11 } from "crypto";
 import {
   copyFile as copyFile4,
   mkdir as mkdir22,
-  readdir as readdir18,
+  readdir as readdir19,
   readFile as readFile57,
   rename as rename23,
   rm as rm18
@@ -87193,7 +88014,7 @@ async function recordPixelBaselines(directory, runDirectory, tuples) {
     }
     written.add(name);
   }
-  for (const entry2 of await readdir18(directory)) {
+  for (const entry2 of await readdir19(directory)) {
     if (entry2.endsWith(".png") && !written.has(entry2))
       await rm18(join59(directory, entry2), { force: true });
   }
@@ -87222,7 +88043,9 @@ function captureCompleteness(loaded, colorScheme2) {
         stage: tuple?.failure?.stage ?? "capture",
         message: tuple?.failure?.message ?? (tuple ? "screenshot missing" : "tuple missing"),
         ...tuple?.failure?.hostDeferred ? { hostDeferred: true } : {},
-        ...tuple?.failure?.budgetDeferred ? { budgetDeferred: true } : {}
+        ...tuple?.failure?.budgetDeferred ? { budgetDeferred: true } : {},
+        ...tuple?.failure?.errored ? { errored: true } : {},
+        ...tuple?.failure?.unfinished ? { unfinished: tuple.failure.unfinished } : {}
       });
   }
   return { failures, total: new Set(keys).size };
@@ -88327,7 +89150,7 @@ import {
   copyFile as copyFile5,
   cp as cp2,
   mkdir as mkdir23,
-  readdir as readdir19,
+  readdir as readdir20,
   readFile as readFile58,
   rename as rename24,
   rm as rm19,
@@ -88350,7 +89173,7 @@ async function exists10(path) {
 async function findResumableRun(reports2, flow) {
   let entries3;
   try {
-    entries3 = await readdir19(reports2, { withFileTypes: true });
+    entries3 = await readdir20(reports2, { withFileTypes: true });
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     entries3 = [];
@@ -88583,6 +89406,7 @@ async function composeResumedRun(options) {
   await mkdir23(staging, { recursive: true });
   try {
     const metadata2 = /* @__PURE__ */ new Map();
+    const relatives = /* @__PURE__ */ new Map();
     for (const tuple of source.selected) {
       const key5 = captureTupleKey(tuple);
       const from = carried.has(key5) ? interrupted.directory : partial?.directory;
@@ -88593,6 +89417,7 @@ async function composeResumedRun(options) {
         recursive: true,
         errorOnExist: true
       });
+      relatives.set(key5, relative70);
       metadata2.set(
         key5,
         await readJson(join61(staging, relative70, "metadata.json"))
@@ -88605,6 +89430,80 @@ async function composeResumedRun(options) {
       interrupted: interrupted.directory,
       partial: partial?.directory
     });
+    const expired = /* @__PURE__ */ new Map();
+    for (const tuple of partial?.record.selected ?? []) {
+      const entry2 = metadata2.get(captureTupleKey(tuple));
+      if (entry2?.failure?.stage === STATE_BUDGET_STAGE)
+        expired.set(tuple.state, entry2);
+    }
+    if (expired.size > 0) {
+      if (combinations !== void 0) {
+        const before = combinations.collapsed.length;
+        combinations.collapsed = combinations.collapsed.filter(
+          (entry2) => !expired.has(entry2.state) && !expired.has(entry2.sameAs.state)
+        );
+        combinations.captured += before - combinations.collapsed.length;
+      }
+      for (const tuple of source.selected) {
+        const key5 = captureTupleKey(tuple);
+        const entry2 = metadata2.get(key5);
+        const relative70 = relatives.get(key5);
+        if (!entry2 || relative70 === void 0 || expired.has(tuple.state))
+          continue;
+        let changed = false;
+        if (entry2.layoutRepresentative && expired.has(entry2.layoutRepresentative)) {
+          const representative = relatives.get(
+            captureTupleKey({
+              ...tuple,
+              state: entry2.layoutRepresentative
+            })
+          );
+          const image2 = join61(staging, relative70, "screenshot.png");
+          if (representative !== void 0 && !await exists10(image2))
+            await copyFile5(
+              join61(staging, representative, "screenshot.png"),
+              image2
+            );
+          delete entry2.layoutRepresentative;
+          changed = true;
+        }
+        if (combinations !== void 0 && entry2.combination !== void 0) {
+          entry2.combination.equivalent = combinations.collapsed.filter(
+            (collapsed) => collapsed.sameAs.state === tuple.state && collapsed.viewport === tuple.viewport && collapsed.colorScheme === tuple.colorScheme
+          ).map((collapsed) => collapsed.combination);
+          changed = true;
+        }
+        if (changed)
+          await writeFile32(
+            join61(staging, relative70, "metadata.json"),
+            `${JSON.stringify(entry2, null, 2)}
+`
+          );
+      }
+      for (const tuple of options.carried) {
+        const key5 = captureTupleKey(tuple);
+        const failure4 = expired.get(tuple.state);
+        const entry2 = metadata2.get(key5);
+        const relative70 = relatives.get(key5);
+        if (!failure4 || !entry2 || relative70 === void 0) continue;
+        const replacement = {
+          ...failure4,
+          viewport: entry2.viewport,
+          colorScheme: tuple.colorScheme,
+          colorSchemeAxis: entry2.colorSchemeAxis ?? false
+        };
+        const directory2 = join61(staging, relative70);
+        await rm19(directory2, { recursive: true });
+        await mkdir23(directory2, { recursive: true });
+        await writeFile32(
+          join61(directory2, "metadata.json"),
+          `${JSON.stringify(replacement, null, 2)}
+`
+        );
+        await writeFile32(join61(directory2, "console.jsonl"), "");
+        metadata2.set(key5, replacement);
+      }
+    }
     if (combinations !== void 0)
       await writeFile32(
         join61(staging, "combinations.json"),
@@ -88756,7 +89655,7 @@ var init_resume = __esm({
 });
 
 // src/preflight.ts
-import { resolve as resolve42 } from "path";
+import { resolve as resolve43 } from "path";
 async function validateForRun(options) {
   let result2;
   try {
@@ -88817,7 +89716,7 @@ async function preflightRun(options) {
   try {
     status2 = await sourceStatus(projectDirectory, {
       ignoreDirty: project.baselines?.ignoreDirty,
-      excludedPaths: [resolve42(projectDirectory, ".idiom", "reports")]
+      excludedPaths: [resolve43(projectDirectory, ".idiom", "reports")]
     });
   } catch (error) {
     if (!(error instanceof IdiomError)) throw error;
@@ -88849,7 +89748,7 @@ var init_preflight = __esm({
 // src/commands/baseline.ts
 import { randomUUID as randomUUID13 } from "crypto";
 import { readFile as readFile59, rm as rm20 } from "fs/promises";
-import { join as join62, resolve as resolve43 } from "path";
+import { join as join62, resolve as resolve44 } from "path";
 async function checkTupleMs(runDirectory) {
   try {
     const parsed2 = JSON.parse(
@@ -88997,7 +89896,7 @@ async function baselineRecordCommand(options) {
     validated,
     flow,
     runDirectory: result2.runDirectory,
-    out: out === void 0 ? void 0 : resolve43(options.cwd ?? process.cwd(), out)
+    out: out === void 0 ? void 0 : resolve44(options.cwd ?? process.cwd(), out)
   });
   return {
     ...recorded,
@@ -89158,7 +90057,7 @@ import {
   rm as rm22,
   writeFile as writeFile33
 } from "fs/promises";
-import { basename as basename11, extname as extname5, join as join64, resolve as resolve45 } from "path";
+import { basename as basename11, extname as extname5, join as join64, resolve as resolve46 } from "path";
 async function exists11(path) {
   try {
     await lstat8(path);
@@ -89201,7 +90100,7 @@ async function addReference(options) {
   let localSource;
   let imageData;
   if (options.file !== void 0) {
-    localSource = resolve45(options.cwd, options.file);
+    localSource = resolve46(options.cwd, options.file);
     const mediaType = mediaTypeForPath(localSource);
     if (mediaType === void 0)
       throw new IdiomError(
@@ -90093,12 +90992,12 @@ import {
   copyFile as copyFile6,
   mkdir as mkdir25,
   mkdtemp as mkdtemp7,
-  readdir as readdir20,
+  readdir as readdir21,
   rm as rm23,
   writeFile as writeFile34
 } from "fs/promises";
 import { homedir as homedir2, tmpdir as tmpdir4 } from "os";
-import { join as join67, resolve as resolve46 } from "path";
+import { join as join67, resolve as resolve47 } from "path";
 function line3(value2) {
   return value2.replace(/\s*[\r\n]+\s*/g, " ").trim();
 }
@@ -90244,8 +91143,8 @@ async function exportDesignAsset(options) {
   );
   const brief = decidedBrief(stored);
   const chosen = chosenOption(brief);
-  const out = resolve46(options.cwd ?? process.cwd(), options.out);
-  const existing = await readdir20(out).catch((error) => {
+  const out = resolve47(options.cwd ?? process.cwd(), options.out);
+  const existing = await readdir21(out).catch((error) => {
     if (error.code === "ENOENT") return void 0;
     throw new IdiomError(`cannot use ${options.out} as the export directory`);
   });
@@ -91247,13 +92146,13 @@ var init_research_model = __esm({
 
 // src/brief/triage.ts
 import { readFile as readFile64, stat as stat11 } from "fs/promises";
-import { join as join70, resolve as resolve47 } from "path";
+import { join as join70, resolve as resolve48 } from "path";
 async function resolveTriageRequest(argument, cwd) {
   if (argument.trim() === "")
     throw new IdiomError(
       "the request is empty; pass the request text or a path to a draft ticket"
     );
-  const path = resolve47(cwd, argument);
+  const path = resolve48(cwd, argument);
   const info = await stat11(path).catch(() => void 0);
   if (info?.isFile() !== true) return { source: "text", text: argument };
   if (info.size > MAX_TRIAGE_REQUEST_BYTES)
@@ -91809,7 +92708,7 @@ var init_rubric = __esm({
 
 // src/tickets/target.ts
 import { readFile as readFile67, realpath as realpath16, stat as stat12 } from "fs/promises";
-import { basename as basename12, dirname as dirname32, join as join72, resolve as resolve48 } from "path";
+import { basename as basename12, dirname as dirname32, join as join72, resolve as resolve49 } from "path";
 import { parse as parse5 } from "smol-toml";
 async function physicalPath(path) {
   try {
@@ -91822,7 +92721,7 @@ async function physicalPath(path) {
   }
 }
 async function fileTrackerFrom(start) {
-  let directory = resolve48(start);
+  let directory = resolve49(start);
   while (true) {
     const path = join72(directory, "autobuild.toml");
     let source;
@@ -91851,7 +92750,7 @@ async function fileTrackerFrom(start) {
           if (table[key5] !== void 0 && (typeof table[key5] !== "string" || !table[key5].trim()))
             throw new Error(`tickets.${key5} must be a nonempty string`);
         return {
-          root: resolve48(
+          root: resolve49(
             directory,
             table.dir ?? ".autobuild/tickets"
           ),
@@ -91867,7 +92766,7 @@ async function fileTrackerFrom(start) {
     const parent = dirname32(directory);
     if (parent === directory)
       return {
-        root: resolve48(start, ".autobuild/tickets"),
+        root: resolve49(start, ".autobuild/tickets"),
         readyState: "ready",
         source: "file"
       };
@@ -91875,7 +92774,7 @@ async function fileTrackerFrom(start) {
   }
 }
 async function findAutobuildRoot(start) {
-  let directory = resolve48(start);
+  let directory = resolve49(start);
   while (true) {
     try {
       if ((await stat12(join72(directory, "autobuild.toml"))).isFile())
@@ -91902,7 +92801,7 @@ async function resolveTicketTarget(options) {
     throw new IdiomError(
       "clustered tickets require an explicit file output directory for a non-file tracker"
     );
-  const supplied = options.out === void 0 ? source.root : resolve48(options.cwd ?? process.cwd(), options.out);
+  const supplied = options.out === void 0 ? source.root : resolve49(options.cwd ?? process.cwd(), options.out);
   const physical = await physicalPath(supplied);
   const target3 = options.out === void 0 ? source : await fileTrackerFrom(supplied);
   const physicalConfig = options.out === void 0 ? source : await fileTrackerFrom(physical);
@@ -92008,12 +92907,12 @@ function autobuildUpgradeCommand(source, version2 = TESTED_AUTOBUILD) {
   return source === "ab" ? `ab upgrade --version ${version2}` : `bun add -d --exact ${AUTOBUILD_PACKAGE}@${version2} && bun ab upgrade --no-self-update`;
 }
 function runAbVersion(environment) {
-  return new Promise((resolve106, reject) => {
+  return new Promise((resolve107, reject) => {
     const child2 = execFile9(
       "ab",
       ["--version"],
       { env: environment, timeout: 3e3, windowsHide: true },
-      (error, stdout13) => error ? reject(error) : resolve106(String(stdout13))
+      (error, stdout13) => error ? reject(error) : resolve107(String(stdout13))
     );
     child2.stdin?.end();
   });
@@ -93588,8 +94487,8 @@ var init_turn_end_blocking = __esm({
 });
 
 // src/decisions/pending.ts
-import { access as access15, readdir as readdir21 } from "fs/promises";
-import { dirname as dirname35, join as join77, resolve as resolve49 } from "path";
+import { access as access15, readdir as readdir22 } from "fs/promises";
+import { dirname as dirname35, join as join77, resolve as resolve50 } from "path";
 function isReferenceQuestion(finding2) {
   return finding2.rule === "idiom:design-decision" && finding2.evidence.designDrift?.designDecision !== void 0;
 }
@@ -93670,7 +94569,7 @@ async function pendingForRun(options) {
       evidence: [
         ...new Set(
           [...finding2.evidence.screenshots, ...cropPaths].map(
-            (p) => resolve49(options.runDirectory, p)
+            (p) => resolve50(options.runDirectory, p)
           )
         )
       ],
@@ -93723,7 +94622,7 @@ async function pendingForRun(options) {
                 (c) => c.precedent.kind === "governed-surface" ? [join77(c.precedent.screenshot, "screenshot.png")] : []
               ),
               ...cluster?.examples.flatMap((e) => e.crop ? [e.crop] : []) ?? []
-            ].map((p) => resolve49(options.runDirectory, p))
+            ].map((p) => resolve50(options.runDirectory, p))
           )
         ],
         missingCropEvidence: !cluster?.examples.some((e) => e.crop),
@@ -93768,11 +94667,11 @@ async function pendingDecisions(options) {
   } catch {
     primary = void 0;
   }
-  const additionalReportRoots = primary && resolve49(primary) !== resolve49(root2) ? [join77(primary, ".idiom/reports")] : [];
+  const additionalReportRoots = primary && resolve50(primary) !== resolve50(root2) ? [join77(primary, ".idiom/reports")] : [];
   const catalog = await loadReviewCatalog({
     ...options,
     additionalReportRoots,
-    additionalTrackerRoots: primary && resolve49(primary) !== resolve49(root2) ? [join77(primary, ".autobuild/tickets")] : []
+    additionalTrackerRoots: primary && resolve50(primary) !== resolve50(root2) ? [join77(primary, ".autobuild/tickets")] : []
   });
   const entries3 = await readDecisionLogEntries(root2);
   const lifecycles = await reduceLifecycles({
@@ -93792,7 +94691,7 @@ async function pendingDecisions(options) {
   ]) {
     let entries4;
     try {
-      entries4 = await readdir21(reports2, { withFileTypes: true });
+      entries4 = await readdir22(reports2, { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") continue;
       throw error;
@@ -93948,7 +94847,7 @@ var init_trend = __esm({
 // src/tickets/cluster.ts
 import { createHash as createHash28 } from "crypto";
 import { readFile as readFile71 } from "fs/promises";
-import { dirname as dirname36, resolve as resolve50 } from "path";
+import { dirname as dirname36, resolve as resolve51 } from "path";
 function findingSelector(record5) {
   const selector2 = record5.finding.verification.params?.selector;
   return typeof selector2 === "string" && selector2.length > 0 ? selector2 : record5.finding.verification.locus?.target.selector;
@@ -94053,7 +94952,7 @@ function observationLoader() {
       try {
         const metadata2 = JSON.parse(
           await readFile71(
-            resolve50(record5.runDirectory, dirname36(path2), "metadata.json"),
+            resolve51(record5.runDirectory, dirname36(path2), "metadata.json"),
             "utf8"
           )
         );
@@ -94069,7 +94968,7 @@ function observationLoader() {
       matching.push(path2);
     }
     if (matching.length !== 1) return void 0;
-    const path = resolve50(record5.runDirectory, matching[0] ?? "");
+    const path = resolve51(record5.runDirectory, matching[0] ?? "");
     let loaded = cache.get(path);
     if (loaded === void 0) {
       loaded = (async () => {
@@ -94711,7 +95610,7 @@ var init_summary2 = __esm({
 });
 
 // src/tickets/index.ts
-import { readdir as readdir22, readFile as readFile72, stat as stat15 } from "fs/promises";
+import { readdir as readdir23, readFile as readFile72, stat as stat15 } from "fs/promises";
 import { basename as basename13, dirname as dirname37, join as join79 } from "path";
 async function readIndexedTicket(path, root2, state) {
   let source;
@@ -94741,7 +95640,7 @@ async function indexTickets(roots) {
   for (const root2 of new Set(await Promise.all(roots.map(physicalPath)))) {
     let entries3;
     try {
-      entries3 = await readdir22(root2, { withFileTypes: true });
+      entries3 = await readdir23(root2, { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") continue;
       throw error;
@@ -94757,7 +95656,7 @@ async function indexTickets(roots) {
         directories2.push(path);
     }
     for (const directory of directories2) {
-      for (const entry2 of (await readdir22(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry2 of (await readdir23(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
         if (!entry2.name.toLowerCase().endsWith(".md")) continue;
         const filename = join79(directory, entry2.name);
         if (!entry2.isFile() && !(entry2.isSymbolicLink() && (await stat15(filename)).isFile()))
@@ -94933,7 +95832,7 @@ var init_render6 = __esm({
 // src/tickets/sweep-evidence.ts
 import { createHash as createHash30 } from "crypto";
 import { mkdir as mkdir27, readFile as readFile73, writeFile as writeFile39 } from "fs/promises";
-import { join as join80, relative as relative35, resolve as resolve51, sep as sep21 } from "path";
+import { join as join80, relative as relative35, resolve as resolve52, sep as sep21 } from "path";
 async function sweepTicketEvidence(options) {
   const { cluster, directory, id: id2 } = options;
   const ids = new Set(cluster.members.map((m) => m.id));
@@ -94953,7 +95852,7 @@ async function sweepTicketEvidence(options) {
     partitions.set(key5, partition);
   }
   const sideDirectory = join80(directory, ".idiom", id2);
-  if (await physicalPath(sideDirectory) !== resolve51(sideDirectory))
+  if (await physicalPath(sideDirectory) !== resolve52(sideDirectory))
     throw new IdiomError(
       `verification sidecar directory must not be a symlink: ${sideDirectory}`
     );
@@ -94973,14 +95872,14 @@ async function sweepTicketEvidence(options) {
     for (const path of evidence) {
       await assertEvidencePaths(record5.runDirectory, [path]);
       lines3.push(
-        `  - [${path.replaceAll("[", "\\[").replaceAll("]", "\\]")}](${link(directory, resolve51(record5.runDirectory, path))})`
+        `  - [${path.replaceAll("[", "\\[").replaceAll("]", "\\]")}](${link(directory, resolve52(record5.runDirectory, path))})`
       );
     }
     const timeline = f.evidence.timeline;
     if (timeline !== void 0) {
       await assertEvidencePaths(record5.runDirectory, [timeline.artifact]);
       lines3.push(
-        `  - Action timeline \`${timeline.id}\`: [${timeline.artifact.replaceAll("[", "\\[").replaceAll("]", "\\]")}](${link(directory, resolve51(record5.runDirectory, timeline.artifact))})`
+        `  - Action timeline \`${timeline.id}\`: [${timeline.artifact.replaceAll("[", "\\[").replaceAll("]", "\\]")}](${link(directory, resolve52(record5.runDirectory, timeline.artifact))})`
       );
     }
     if (!f.evidence.filmstrip?.sheet)
@@ -95004,7 +95903,7 @@ async function sweepTicketEvidence(options) {
     );
     const first = records[0];
     if (first === void 0) continue;
-    if (await physicalPath(path) !== resolve51(path))
+    if (await physicalPath(path) !== resolve52(path))
       throw new IdiomError(
         `verification sidecar must not be a symlink: ${path}`
       );
@@ -95392,6 +96291,10 @@ async function checkCommand(options) {
   return (await checkWithReview({ ...options, recordAgentCheck: true })).summary;
 }
 async function checkWithReview(options) {
+  if (options.salvageInterrupted === true && options.ref === void 0 && options.executionContext === void 0)
+    return withInterruptedRunScope(
+      () => checkWithReview({ ...options, salvageInterrupted: false })
+    );
   if (options.ref !== void 0) {
     const conflicts = [
       options.from !== void 0 && "--from",
@@ -95439,6 +96342,7 @@ async function checkWithReview(options) {
     comparison: comparison2,
     comparisonUnavailable,
     stress,
+    salvageInterrupted: _salvage,
     ...reviewOptions
   } = options;
   const selectors = [
@@ -95538,8 +96442,9 @@ async function checkWithReview(options) {
   );
   const captureFailures = completeness.failures;
   const ordinaryFailure = captureFailures.some(
-    (failure4) => !isDeferredFailure(failure4)
+    (failure4) => !isUnjudgedFailure(failure4)
   );
+  const erroredFailures = captureFailures.filter((failure4) => failure4.errored);
   const hostDeferred = (result2.scope?.deferredTuples?.length ?? 0) > 0;
   const budgetTuples = result2.scope?.budgetTuples ?? [];
   let baselineNotRecorded;
@@ -95548,6 +96453,8 @@ async function checkWithReview(options) {
     recordedMode = false;
     if (hostDeferred && !ordinaryFailure)
       baselineNotApplied = "baseline not applied: host busy; initialization did not occur because review is deferred";
+    else if (erroredFailures.length > 0 && !ordinaryFailure)
+      baselineNotApplied = result2.incomplete !== void 0 ? "baseline not applied: the run was interrupted; initialization did not occur because review is incomplete" : `baseline not applied: ${erroredFailures.length} state(s) errored; initialization did not occur because review is incomplete`;
     else
       baselineNotRecorded = baselineGapDiagnostic(
         captureFailures,
@@ -95731,6 +96638,25 @@ async function checkWithReview(options) {
     summary2.verdict = "deferred";
     summary2.budgetTuples = budgetTuples;
   }
+  if (erroredFailures.length)
+    summary2.erroredStates = erroredFailures.map(
+      ({ state, viewport, colorScheme: colorScheme2, message: message4, unfinished }) => ({
+        state,
+        viewport,
+        colorScheme: colorScheme2,
+        message: message4,
+        ...unfinished === void 0 ? {} : { unfinished }
+      })
+    );
+  if (result2.incomplete !== void 0)
+    summary2.interruption = {
+      reason: result2.incomplete.reason,
+      ...result2.incomplete.signal === void 0 ? {} : { signal: result2.incomplete.signal },
+      cause: result2.incomplete.cause,
+      finished: result2.incomplete.finished,
+      total: result2.incomplete.total,
+      inProgress: result2.incomplete.inProgress
+    };
   if (captureFailures.length) summary2.captureFailures = captureFailures;
   if (brokenCoverage.length) summary2.brokenCoverage = brokenCoverage;
   if (baselineNotRecorded) summary2.baselineNotRecorded = baselineNotRecorded;
@@ -95929,12 +96855,48 @@ function renderCheckSummaryBody(summary2, options = {}) {
       /clean — no (?:open|new) deterministic findings/,
       "deferred \u2014 review incomplete"
     );
+  else if (summary2.interruption !== void 0)
+    output2 = output2.replace(
+      /clean — no (?:open|new) deterministic findings/,
+      `incomplete \u2014 run stopped (${summary2.interruption.cause}); ${summary2.interruption.finished} of ${summary2.interruption.total} finished, ${summary2.interruption.total - summary2.interruption.finished} not judged`
+    );
+  else if (summary2.erroredStates?.length)
+    output2 = output2.replace(
+      /clean — no (?:open|new) deterministic findings/,
+      `incomplete \u2014 ${summary2.erroredStates.length} state(s) errored and were not judged`
+    );
+  const gaps2 = (summary2.captureFailures ?? []).filter(
+    (failure4) => failure4.errored !== true
+  );
+  const errored = (summary2.erroredStates ?? []).filter(
+    (tuple) => tuple.unfinished === void 0
+  );
+  const unfinished = (summary2.erroredStates ?? []).filter(
+    (tuple) => tuple.unfinished !== void 0 && tuple.unfinished !== "not-started"
+  );
+  const notStarted = (summary2.erroredStates ?? []).filter(
+    (tuple) => tuple.unfinished === "not-started"
+  ).length;
   output2 = [
     ...summary2.coverage?.runDiagnostics ?? [],
     output2,
-    ...summary2.captureFailures?.length ? [
+    ...unfinished.length || notStarted ? [
+      "Unfinished states:",
+      ...unfinished.slice(0, 20).map(
+        (tuple) => `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.message}`
+      ),
+      ...unfinished.length > 20 ? [`  \u2026 and ${unfinished.length - 20} more`] : [],
+      ...notStarted ? [`  ${notStarted} state(s) not started: the run stopped first`] : []
+    ] : [],
+    ...errored.length ? [
+      "Errored states:",
+      ...errored.map(
+        (tuple) => `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: errored: ${tuple.message}`
+      )
+    ] : [],
+    ...gaps2.length ? [
       "Coverage gaps:",
-      ...summary2.captureFailures.map(
+      ...gaps2.map(
         (tuple) => `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.stage}: ${tuple.message}`
       )
     ] : [],
@@ -96303,7 +97265,7 @@ var init_check2 = __esm({
     init_ref_worktree();
     init_timings();
     init_project_config();
-    init_types2();
+    init_types();
     init_briefs();
     init_probe();
     init_states();
@@ -96323,6 +97285,7 @@ var init_check2 = __esm({
     init_severity();
     init_select();
     init_surface_kind2();
+    init_run_lifecycle();
     init_preflight();
     init_run2();
     init_finding();
@@ -96452,8 +97415,24 @@ async function checkChanged(options) {
     failedTuples: [],
     unresolvedTuples: []
   };
+  let signalled = false;
   for (const { flow } of validated.flows) {
     const scope = scopes2.get(flow.id);
+    if (signalled && scope) {
+      checks.push({
+        flow: flow.id,
+        status: "not-checked",
+        reason: "run interrupted before this flow started"
+      });
+      for (const state of selection2.selected)
+        if (state.flow === flow.id)
+          combined.failedTuples.push({
+            state: state.state,
+            viewport: "unknown",
+            colorScheme: "light"
+          });
+      continue;
+    }
     if (!scope) {
       checks.push({
         flow: flow.id,
@@ -96501,6 +97480,7 @@ async function checkChanged(options) {
       ...settled?.unavailable === void 0 ? {} : { comparisonUnavailable: settled.unavailable }
     });
     checks.push({ flow: flow.id, status: "checked", ...checked });
+    if (checked.summary.interruption?.reason === "signal") signalled = true;
     const coverage3 = checked.summary.coverage;
     if (coverage3) {
       const failed = [
@@ -97700,10 +98680,10 @@ async function fetchLatestRelease(options) {
   let cancel;
   try {
     const registry = registryLatestUrl(options.env);
-    const deadline = new Promise((resolve106) => {
+    const deadline = new Promise((resolve107) => {
       cancel = (options.setTimer ?? defaultTimer)(() => {
         controller.abort();
-        resolve106(void 0);
+        resolve107(void 0);
       }, options.deadlineMs ?? UPDATE_CHECK_DEADLINE_MS);
     });
     const latest = await Promise.race([
@@ -98208,8 +99188,25 @@ var init_instructions = __esm({
   }
 });
 
-// src/wiring/landing.ts
+// src/wiring/toml.ts
 import { isDeepStrictEqual as isDeepStrictEqual5 } from "util";
+function plainToml(value2) {
+  if (Array.isArray(value2)) return value2.map(plainToml);
+  if (value2 instanceof Date || value2 === null || typeof value2 !== "object")
+    return value2;
+  return Object.fromEntries(
+    Object.entries(value2).map(([key5, entry2]) => [key5, plainToml(entry2)])
+  );
+}
+var sameToml;
+var init_toml = __esm({
+  "src/wiring/toml.ts"() {
+    "use strict";
+    sameToml = (a, b) => isDeepStrictEqual5(plainToml(a), plainToml(b));
+  }
+});
+
+// src/wiring/landing.ts
 import { parse as parse7 } from "smol-toml";
 function rulesOf(document2, key5) {
   const rules = document2[key5];
@@ -98307,12 +99304,12 @@ function landingWriter(source, options = {}) {
     mode: "consent",
     ...paths ? { paths: [...paths] } : {}
   };
-  if (!isDeepStrictEqual5(rest, resultRest) || result2[other] !== void 0 || !Array.isArray(resultRules) || !isDeepStrictEqual5(resultRules[0], expected) || !isDeepStrictEqual5(resultRules.slice(1), rules))
+  if (!sameToml(rest, resultRest) || result2[other] !== void 0 || !Array.isArray(resultRules) || !sameToml(resultRules[0], expected) || !sameToml(resultRules.slice(1), rules))
     throw new Error(
       "Merge-rule edit would change unrelated configuration; add the rule manually"
     );
   const reason2 = [LANDING_REASON, ...notes].join(" ");
-  if (owned && isDeepStrictEqual5(original, result2) && source === candidate2)
+  if (owned && sameToml(original, result2) && source === candidate2)
     return { candidate: source, reason: reason2 };
   return { candidate: candidate2, reason: reason2 };
 }
@@ -98322,6 +99319,7 @@ var init_landing = __esm({
     "use strict";
     init_wiring();
     init_sections();
+    init_toml();
     LANDING_REASON = "Tickets labelled design-review wait for a person before merging.";
     DEPRECATED_LANDING_REASON = "Your other rules use the deprecated `[[landing]]` spelling; run `ab upgrade` to rename them.";
     isTable = (value2) => typeof value2 === "object" && value2 !== null && !Array.isArray(value2) && !(value2 instanceof Date);
@@ -98329,9 +99327,9 @@ var init_landing = __esm({
 });
 
 // src/doctor/surfaces.ts
-import { access as access16, lstat as lstat11, readdir as readdir23, readFile as readFile80, realpath as realpath17 } from "fs/promises";
+import { access as access16, lstat as lstat11, readdir as readdir24, readFile as readFile80, realpath as realpath17 } from "fs/promises";
 import { homedir as homedir4 } from "os";
-import { dirname as dirname39, join as join89, resolve as resolve56 } from "path";
+import { dirname as dirname39, join as join89, resolve as resolve57 } from "path";
 import { performance as performance2 } from "perf_hooks";
 import { parse as parse8 } from "smol-toml";
 function isTable2(value2) {
@@ -98358,7 +99356,7 @@ async function same(left, right) {
     try {
       return await realpath17(path);
     } catch {
-      return resolve56(path);
+      return resolve57(path);
     }
   };
   return await real2(left) === await real2(right);
@@ -98626,7 +99624,7 @@ async function github(root2) {
     };
   const files2 = [];
   let stale;
-  const names2 = (await readdir23(join89(root2, directory))).filter((name) => /\.ya?ml$/.test(name)).sort();
+  const names2 = (await readdir24(join89(root2, directory))).filter((name) => /\.ya?ml$/.test(name)).sort();
   for (const name of names2) {
     const path = `${directory}/${name}`;
     const stat33 = await lstat11(join89(root2, path));
@@ -98720,7 +99718,7 @@ async function agentInstructions(root2) {
   const claude = await guarded2("CLAUDE.md", (entry2) => {
     if (entry2.kind === "absent")
       return { status: "not-applicable", detail: "no CLAUDE.md" };
-    if (entry2.kind === "symlink" && resolve56(root2, entry2.target) === resolve56(root2, "AGENTS.md"))
+    if (entry2.kind === "symlink" && resolve57(root2, entry2.target) === resolve57(root2, "AGENTS.md"))
       return {
         ...agents,
         path: "CLAUDE.md",
@@ -99937,6 +100935,37 @@ function handleVerdict(verdict, policy, write3) {
   write3(verdict.line);
   throw new DeferredCheck();
 }
+function handleErrored(checked, write3) {
+  const errored = checked.flatMap(
+    (entry2) => (entry2.summary.erroredStates ?? []).map((state) => ({
+      flow: entry2.flow,
+      ...state
+    }))
+  );
+  if (errored.length === 0) return;
+  const unfinished = errored.filter((state) => state.unfinished !== void 0);
+  const failed = errored.filter((state) => state.unfinished === void 0);
+  if (unfinished.length) {
+    const running = checked.flatMap(
+      (entry2) => (entry2.summary.interruption?.inProgress ?? []).map(
+        (tuple) => `${entry2.flow}/${tuple.state}/${tuple.viewport}`
+      )
+    );
+    const named2 = running.length === 0 ? "the run was interrupted" : `the run was interrupted while ${running.slice(0, 5).join(", ")}${running.length > 5 ? ` and ${running.length - 5} more` : ""} ${running.length === 1 ? "was" : "were"} in progress`;
+    write3(
+      `idiom check: ${unfinished.length} state(s) not finished: ${named2} \u2014 --deferred warn does not waive this`
+    );
+  }
+  if (failed.length) {
+    const listed3 = failed.map(
+      (state) => `${state.flow}/${state.state}/${state.viewport}: ${state.message.split("\n")[0]}`
+    ).join("; ");
+    write3(
+      `idiom check: ${failed.length} state(s) errored and were not judged (${listed3}) \u2014 --deferred warn does not waive this`
+    );
+  }
+  throw new DeferredCheck();
+}
 function gateExit(options) {
   const failing = blockingFindings(options.gated, {
     failOn: options.failOn,
@@ -99947,6 +100976,7 @@ function gateExit(options) {
     throw new IdiomError(
       `check failed: ${failing.length} new/open finding(s) at or above ${options.failOn}`
     );
+  handleErrored(options.checked ?? options.gated, options.writeErr);
   handleVerdict(options.verdict, options.deferred, options.writeErr);
   if (options.failOn !== "never" && options.gatedDecisions.length)
     throw new DecisionNeeded();
@@ -99961,7 +100991,7 @@ var init_gate_exit = __esm({
 });
 
 // src/commands/design-verdict.ts
-import { resolve as resolve58 } from "path";
+import { resolve as resolve59 } from "path";
 function verdictFinding(finding2, options) {
   return {
     id: finding2.id,
@@ -99973,7 +101003,7 @@ function verdictFinding(finding2, options) {
     ...finding2.selector === void 0 ? {} : { element: finding2.selector },
     measurement: finding2.basisDetails?.summary ?? finding2.problem,
     fixedWhen: [...finding2.fix],
-    evidence: [finding2.screenshot, finding2.filmstrip, finding2.timeline?.path].filter((path) => path !== void 0 && path !== "").map((path) => resolve58(options.base, path))
+    evidence: [finding2.screenshot, finding2.filmstrip, finding2.timeline?.path].filter((path) => path !== void 0 && path !== "").map((path) => resolve59(options.base, path))
   };
 }
 function ladder(input) {
@@ -100029,6 +101059,12 @@ function unjudgedReasons(checked, pendingDecisions2, failOn) {
     reasons2.push(
       `deferred: ${deferredTuples || "some"} capture(s) timed out or ran past the budget and were not judged`
     );
+  const errored = checked.reduce(
+    (sum2, entry2) => sum2 + (entry2.summary.erroredStates?.length ?? 0),
+    0
+  );
+  if (errored > 0)
+    reasons2.push(`errored: ${errored} state(s) errored and were not judged`);
   for (const entry2 of checked)
     if (entry2.summary.baselineNotRecorded)
       reasons2.push(entry2.summary.baselineNotRecorded.message);
@@ -100151,7 +101187,7 @@ var init_design_verdict = __esm({
 // src/verify/attachments.ts
 import { createHash as createHash32 } from "crypto";
 import { access as access17, readFile as readFile85, writeFile as writeFile42 } from "fs/promises";
-import { isAbsolute as isAbsolute17, join as join94, relative as relative38, resolve as resolve59 } from "path";
+import { isAbsolute as isAbsolute17, join as join94, relative as relative38, resolve as resolve60 } from "path";
 import { z as z47 } from "zod";
 function canonicalAttachmentKind(ordinal) {
   return `idiom-before-after-${ordinal.toString().padStart(3, "0")}`;
@@ -100233,8 +101269,8 @@ async function validateAttachmentManifest(options) {
   }
   if (options.requireFiles !== false) {
     for (const path of [parsed2.data.report.path, ...paths]) {
-      const absolute = resolve59(options.outputDirectory, path);
-      const escaped = relative38(resolve59(options.outputDirectory), absolute);
+      const absolute = resolve60(options.outputDirectory, path);
+      const escaped = relative38(resolve60(options.outputDirectory), absolute);
       if (escaped.startsWith("..") || isAbsolute17(escaped) || !await present3(absolute))
         throw new IdiomError(
           `attachment file is missing or escapes output: ${path}`
@@ -100472,7 +101508,7 @@ var init_read = __esm({
 });
 
 // src/report/roots.ts
-import { join as join97, resolve as resolve61 } from "path";
+import { join as join97, resolve as resolve62 } from "path";
 async function resolvePrimaryCheckout(projectDirectory, gitTopology) {
   let primary;
   try {
@@ -100481,8 +101517,8 @@ async function resolvePrimaryCheckout(projectDirectory, gitTopology) {
     return void 0;
   }
   if (primary === void 0) return void 0;
-  const resolved = resolve61(primary);
-  return resolved === resolve61(projectDirectory) ? void 0 : resolved;
+  const resolved = resolve62(primary);
+  return resolved === resolve62(projectDirectory) ? void 0 : resolved;
 }
 async function reachableProjectStores(projectDirectory, gitTopology) {
   const primary = await resolvePrimaryCheckout(projectDirectory, gitTopology);
@@ -101241,17 +102277,17 @@ var init_brief3 = __esm({
 
 // src/context/file-flow.ts
 import { realpath as realpath19 } from "fs/promises";
-import { isAbsolute as isAbsolute19, relative as relative39, resolve as resolve62, sep as sep23 } from "path";
+import { isAbsolute as isAbsolute19, relative as relative39, resolve as resolve63, sep as sep23 } from "path";
 async function flowForFile(options) {
   const context2 = await loadProjectContext(options);
   const projectDirectory = await realpath19(context2.projectDirectory);
-  const requested = resolve62(options.cwd ?? process.cwd(), options.file);
+  const requested = resolve63(options.cwd ?? process.cwd(), options.file);
   const absolute = await realpath19(requested).catch(() => requested);
   if (!inside4(projectDirectory, absolute) && !inside4(context2.projectDirectory, requested))
     throw new IdiomError(
       `--file ${JSON.stringify(options.file)} is outside the project at ${projectDirectory}`
     );
-  const canonical5 = inside4(projectDirectory, absolute) ? absolute : resolve62(projectDirectory, relative39(context2.projectDirectory, requested));
+  const canonical5 = inside4(projectDirectory, absolute) ? absolute : resolve63(projectDirectory, relative39(context2.projectDirectory, requested));
   const path = relative39(projectDirectory, canonical5).replaceAll(sep23, "/");
   const projectWide = { flow: void 0, path, states: [] };
   try {
@@ -101654,15 +102690,15 @@ var init_answer = __esm({
 });
 
 // src/rulings/lookup.ts
-import { readdir as readdir25, readFile as readFile89 } from "fs/promises";
-import { join as join99, resolve as resolve63 } from "path";
+import { readdir as readdir26, readFile as readFile89 } from "fs/promises";
+import { join as join99, resolve as resolve64 } from "path";
 async function locate2(projectDirectories, id2) {
   const runs = /* @__PURE__ */ new Map();
   for (const projectDirectory of projectDirectories) {
     const reports2 = join99(projectDirectory, ".idiom", "reports");
     let entries3;
     try {
-      entries3 = await readdir25(reports2, { withFileTypes: true });
+      entries3 = await readdir26(reports2, { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") continue;
       throw error;
@@ -101693,8 +102729,8 @@ async function lookupUnruledDecision(options) {
     const candidate2 = await (options.gitTopology ?? primaryCheckout)(
       options.projectDirectory
     );
-    if (candidate2 !== void 0 && resolve63(candidate2) !== resolve63(options.projectDirectory))
-      primary = resolve63(candidate2);
+    if (candidate2 !== void 0 && resolve64(candidate2) !== resolve64(options.projectDirectory))
+      primary = resolve64(candidate2);
   } catch {
     primary = void 0;
   }
@@ -102408,9 +103444,9 @@ var init_decide2 = __esm({
 // src/commands/design.ts
 import { randomUUID as randomUUID17 } from "crypto";
 import { readFile as readFile90, rename as rename29, rm as rm32, writeFile as writeFile44 } from "fs/promises";
-import { isAbsolute as isAbsolute20, relative as relative40, resolve as resolve64, sep as sep24 } from "path";
+import { isAbsolute as isAbsolute20, relative as relative40, resolve as resolve65, sep as sep24 } from "path";
 async function addDesignCommand(options) {
-  const source = designSourceSchema.parse(options.source), cwd = resolve64(options.cwd ?? process.cwd());
+  const source = designSourceSchema.parse(options.source), cwd = resolve65(options.cwd ?? process.cwd());
   const validated = await validateProject(options);
   const records = validated.flows.filter(({ flow }) => !options.flow || flow.id === options.flow).filter(
     ({ flow }) => flow.states.some((state) => state.id === options.state)
@@ -102430,7 +103466,7 @@ async function addDesignCommand(options) {
   if (!entry2) throw new IdiomError("State not found");
   let stored = source;
   if (!/^https?:/i.test(source)) {
-    const absolute = resolve64(cwd, source), local = relative40(validated.projectDirectory, absolute);
+    const absolute = resolve65(cwd, source), local = relative40(validated.projectDirectory, absolute);
     stored = !isAbsolute20(local) && local !== ".." && !local.startsWith(`..${sep24}`) ? local.split(sep24).join("/") || "." : absolute;
   }
   if (options.viewport !== void 0 && !validated.project.viewports.some((v) => v.name === options.viewport))
@@ -102512,7 +103548,7 @@ import {
   stat as stat19,
   writeFile as writeFile45
 } from "fs/promises";
-import { dirname as dirname42, join as join101, relative as relative41, resolve as resolve65 } from "path";
+import { dirname as dirname42, join as join101, relative as relative41, resolve as resolve66 } from "path";
 import { promisify as promisify8 } from "util";
 import { z as z48 } from "zod";
 async function exists15(path) {
@@ -102524,7 +103560,7 @@ async function exists15(path) {
   }
 }
 async function conditionStorePath(options) {
-  const local = resolve65(options.projectDirectory, STORE);
+  const local = resolve66(options.projectDirectory, STORE);
   try {
     const primary = await (options.gitTopology ?? primaryCheckout)(
       options.projectDirectory
@@ -102535,18 +103571,18 @@ async function conditionStorePath(options) {
       ["rev-parse", "--show-toplevel"],
       { cwd: options.projectDirectory, encoding: "utf8" }
     );
-    const top = resolve65(stdout13.trim());
-    if (resolve65(primary) === top) return local;
+    const top = resolve66(stdout13.trim());
+    if (resolve66(primary) === top) return local;
     const within7 = relative41(
       top,
       await realpath20(options.projectDirectory).catch(
-        () => resolve65(options.projectDirectory)
+        () => resolve66(options.projectDirectory)
       )
     );
     if (within7.startsWith("..")) return local;
-    const project = resolve65(primary, within7);
+    const project = resolve66(primary, within7);
     if (!await exists15(join101(project, ".idiom"))) return local;
-    return resolve65(project, STORE);
+    return resolve66(project, STORE);
   } catch {
     return local;
   }
@@ -102754,7 +103790,7 @@ var init_store3 = __esm({
 });
 
 // src/doctor/run.ts
-import { mkdtemp as mkdtemp14, rm as rm34 } from "fs/promises";
+import { mkdtemp as mkdtemp14, readdir as readdir27, rm as rm34 } from "fs/promises";
 import { tmpdir as tmpdir10 } from "os";
 import { join as join102 } from "path";
 import { performance as performance3 } from "perf_hooks";
@@ -102770,6 +103806,7 @@ async function runDoctor(options) {
   const steps = [];
   let conditions = [];
   let leftovers = [];
+  let interruptedRuns = [];
   let failure4;
   const inherited = options.dependencies?.inheritedEnvironment ?? process.env;
   const processDependencies = options.dependencies?.process;
@@ -102805,6 +103842,7 @@ async function runDoctor(options) {
       ok: failure4 === void 0,
       steps: ordered2,
       ...leftovers.length === 0 ? {} : { leftovers },
+      ...interruptedRuns.length === 0 ? {} : { interruptedRuns },
       ...failure4 === void 0 ? {} : { failure: failure4.failureJson() },
       ...surfaces === void 0 ? {} : { surfaces },
       ...conditions.length === 0 ? {} : { conditions }
@@ -102854,6 +103892,14 @@ async function runDoctor(options) {
     ms: config.ms,
     detail: `${validated.flows.length} flow(s) valid`
   });
+  interruptedRuns = await findInterruptedRuns(
+    join102(
+      validated.stateProjectDirectory ?? validated.projectDirectory,
+      ".idiom",
+      "reports"
+    ),
+    validated.flows.map((entry2) => entry2.flow.id)
+  );
   const reaping = serverRegistryFor(processDependencies);
   if (reaping !== void 0) {
     leftovers = await reapLeftoverServers(validated.projectDirectory, reaping);
@@ -103190,6 +104236,51 @@ async function storedDoctorConditions(projectDirectory) {
     return [];
   }
 }
+async function findInterruptedRuns(reports2, flows) {
+  let entries3;
+  try {
+    entries3 = await readdir27(reports2, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const newest2 = /* @__PURE__ */ new Map();
+  for (const entry2 of entries3) {
+    if (!entry2.isDirectory() || entry2.name.startsWith(".")) continue;
+    const directory = join102(reports2, entry2.name);
+    try {
+      await recoverInterruptedRun(directory, { diagnostic: () => void 0 });
+      const record5 = await loadRunRecord(directory);
+      if (record5?.status === void 0 || !flows.includes(record5.flow))
+        continue;
+      const held = newest2.get(record5.flow);
+      if (held === void 0 || (record5.startedAt ?? "") > (held.startedAt ?? "") || (record5.startedAt ?? "") === (held.startedAt ?? "") && (record5.runId ?? "") > (held.runId ?? ""))
+        newest2.set(record5.flow, record5);
+    } catch {
+    }
+  }
+  return flows.flatMap((flow) => {
+    const record5 = newest2.get(flow);
+    if (record5?.status !== "interrupted") return [];
+    const progress = runProgress(record5);
+    return [
+      {
+        runId: record5.runId ?? "",
+        flow,
+        reason: record5.interruption?.reason ?? "process-gone",
+        ...record5.endedAt === void 0 ? {} : { endedAt: record5.endedAt },
+        finished: progress.finished.length,
+        total: progress.total,
+        inProgress: progress.inProgress
+      }
+    ];
+  });
+}
+function interruptedRunLine(run2) {
+  const running = run2.inProgress.length === 0 ? "" : ` with ${run2.inProgress.slice(0, 3).map((tuple) => `${tupleLabel(tuple)} in progress (${tuple.phase})`).join(
+    ", "
+  )}${run2.inProgress.length > 3 ? ` and ${run2.inProgress.length - 3} more` : ""}`;
+  return `Last check of ${run2.flow} (${run2.runId}) stopped (${run2.reason})${running}; ${run2.finished} of ${run2.total} finished. Partial list: .idiom/reports/${run2.runId}/${PARTIAL_REPORT}`;
+}
 var STEP_ORDER, READY_TIMEOUT_MS;
 var init_run5 = __esm({
   "src/doctor/run.ts"() {
@@ -103197,6 +104288,9 @@ var init_run5 = __esm({
     init_port();
     init_process();
     init_resolve();
+    init_run_lifecycle();
+    init_run_progress();
+    init_run_record();
     init_server_diagnosis();
     init_server_registry();
     init_errors();
@@ -103234,6 +104328,8 @@ function renderDoctorReport(report, options = {}) {
   ];
   for (const leftover of report.leftovers ?? [])
     lines3.push(leftoverServerMessage(leftover));
+  for (const run2 of report.interruptedRuns ?? [])
+    lines3.push(interruptedRunLine(run2));
   for (const step of report.steps) {
     lines3.push(
       `${MARK2[step.status]}  ${step.id.padEnd(width)}  ${`${step.ms}ms`.padStart(7)}  ${step.detail ?? ""}`.trimEnd()
@@ -103262,6 +104358,7 @@ var init_doctor = __esm({
   "src/commands/doctor.ts"() {
     "use strict";
     init_server_registry();
+    init_run5();
     init_surfaces2();
     init_run5();
     init_surfaces2();
@@ -104086,7 +105183,7 @@ var init_origin = __esm({
 import { randomUUID as randomUUID20 } from "crypto";
 import {
   mkdir as mkdir40,
-  readdir as readdir28,
+  readdir as readdir30,
   readFile as readFile105,
   rename as rename37,
   rm as rm40,
@@ -104096,7 +105193,7 @@ import { dirname as dirname46, isAbsolute as isAbsolute26, join as join117 } fro
 import { z as z53 } from "zod";
 async function names(root2) {
   try {
-    return (await readdir28(root2, { withFileTypes: true })).filter((e) => e.isDirectory() && recordName.test(e.name)).map((e) => e.name).sort().reverse();
+    return (await readdir30(root2, { withFileTypes: true })).filter((e) => e.isDirectory() && recordName.test(e.name)).map((e) => e.name).sort().reverse();
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -104376,7 +105473,7 @@ var orderedRules;
 var init_verify = __esm({
   "src/receipt/verify.ts"() {
     "use strict";
-    init_types2();
+    init_types();
     init_origin();
     init_artifacts2();
     init_version2();
@@ -105354,8 +106451,8 @@ var init_spec2 = __esm({
 });
 
 // src/system/tokens.ts
-import { readdir as readdir29, readFile as readFile106, realpath as realpath26, stat as stat20 } from "fs/promises";
-import { dirname as dirname47, isAbsolute as isAbsolute27, join as join119, relative as relative49, resolve as resolve75 } from "path";
+import { readdir as readdir31, readFile as readFile106, realpath as realpath26, stat as stat20 } from "fs/promises";
+import { dirname as dirname47, isAbsolute as isAbsolute27, join as join119, relative as relative49, resolve as resolve76 } from "path";
 import postcss5 from "postcss";
 function contained6(root2, path) {
   const rel = relative49(root2, path);
@@ -105436,7 +106533,7 @@ async function cssFiles(projectDirectory, configuredPath) {
   const siblingDirectory = dirname47(configuredPath);
   let siblings;
   try {
-    siblings = (await readdir29(siblingDirectory, { withFileTypes: true })).filter((entry2) => entry2.isFile() && entry2.name.endsWith(".css")).map((entry2) => join119(siblingDirectory, entry2.name)).sort();
+    siblings = (await readdir31(siblingDirectory, { withFileTypes: true })).filter((entry2) => entry2.isFile() && entry2.name.endsWith(".css")).map((entry2) => join119(siblingDirectory, entry2.name)).sort();
   } catch (error) {
     throw new IdiomError(
       `cannot enumerate token support sources ${relative49(projectDirectory, siblingDirectory)}: ${error instanceof Error ? error.message : String(error)}`
@@ -105445,7 +106542,7 @@ async function cssFiles(projectDirectory, configuredPath) {
   const accepted = [];
   const visited = /* @__PURE__ */ new Set();
   const visit = async (lexicalPath) => {
-    const path = resolve75(lexicalPath);
+    const path = resolve76(lexicalPath);
     if (visited.has(path) || !contained6(projectDirectory, path)) return;
     visited.add(path);
     let actual;
@@ -105470,7 +106567,7 @@ async function cssFiles(projectDirectory, configuredPath) {
       if (node.type !== "atrule" || node.name.toLowerCase() !== "import")
         return [];
       const target3 = importTarget(node.params);
-      return target3 === void 0 ? [] : [resolve75(dirname47(path), target3)];
+      return target3 === void 0 ? [] : [resolve76(dirname47(path), target3)];
     });
     for (const imported of imports.sort()) await visit(imported);
   };
@@ -105545,7 +106642,7 @@ async function collectSystemTokens(projectDirectory, tokensFile, inline3 = []) {
       declarations: inlineDeclarations(inline3),
       environment: {}
     } : authored;
-  const configuredPath = resolve75(projectDirectory, authored.source);
+  const configuredPath = resolve76(projectDirectory, authored.source);
   const definitions = await definitionsFrom(
     await cssFiles(projectDirectory, configuredPath)
   );
@@ -106167,7 +107264,7 @@ import {
   isAbsolute as isAbsolute28,
   join as join123,
   relative as relative50,
-  resolve as resolve76
+  resolve as resolve77
 } from "path";
 function verifyConditions(options) {
   const broken = /* @__PURE__ */ new Map();
@@ -106231,7 +107328,7 @@ async function runVerify(options) {
   const flow = validated.flows[0]?.flow;
   if (flow === void 0 || flow.id !== options.flow)
     throw new IdiomError(`requested flow ${options.flow} was not validated`);
-  const specPath = isAbsolute28(options.spec) ? options.spec : resolve76(validated.projectDirectory, options.spec);
+  const specPath = isAbsolute28(options.spec) ? options.spec : resolve77(validated.projectDirectory, options.spec);
   const findings = await readVerificationSpec(specPath);
   const steerBlock2 = parseSteerBlock(await readFile108(specPath, "utf8"));
   if (steerBlock2 !== void 0 && steerBlock2.flow !== flow.id)
@@ -106271,7 +107368,7 @@ async function runVerify(options) {
     })
   );
   const now2 = options.dependencies?.now?.() ?? /* @__PURE__ */ new Date();
-  const outputDirectory = options.out === void 0 ? defaultOutput2(validated.projectDirectory, now2) : resolve76(validated.projectDirectory, options.out);
+  const outputDirectory = options.out === void 0 ? defaultOutput2(validated.projectDirectory, now2) : resolve77(validated.projectDirectory, options.out);
   if (options.out === void 0 && await exists14(outputDirectory))
     throw new IdiomError(
       `default verify output already exists; retry with --out for atomic replacement: ${outputDirectory}`
@@ -106934,7 +108031,7 @@ var init_rank = __esm({
 
 // src/fix/check.ts
 import { readFile as readFile109 } from "fs/promises";
-import { basename as basename20, resolve as resolve77 } from "path";
+import { basename as basename20, resolve as resolve78 } from "path";
 async function eligibleRecords(snapshot3) {
   const decisions = await readDecisionLog(snapshot3.projectDirectory);
   return snapshot3.records.filter(
@@ -106958,7 +108055,7 @@ async function refreshEligibility(snapshot3) {
         finding: finding2,
         runId: basename20(snapshot3.runDirectory),
         runDirectory: snapshot3.runDirectory,
-        findingsPath: resolve77(snapshot3.runDirectory, "findings.json")
+        findingsPath: resolve78(snapshot3.runDirectory, "findings.json")
       })
     )
   );
@@ -107019,7 +108116,7 @@ async function takeFixSnapshot(options) {
   });
   const snapshot3 = {
     projectDirectory: validated.projectDirectory,
-    runDirectory: resolve77(review.runDirectory),
+    runDirectory: resolve78(review.runDirectory),
     summary: summary2,
     catalog,
     records: findings.filter(
@@ -107027,7 +108124,7 @@ async function takeFixSnapshot(options) {
     ).map((finding2) => ({
       finding: finding2,
       runId: loaded.runId,
-      runDirectory: resolve77(review.runDirectory),
+      runDirectory: resolve78(review.runDirectory),
       findingsPath: review.findingsPath
     })),
     occurrences: review.deterministicOccurrences ?? findings,
@@ -107044,7 +108141,7 @@ async function takeFixSnapshot(options) {
       flow,
       rules: validated.rules,
       design: await readFile109(
-        resolve77(
+        resolve78(
           validated.projectDirectory,
           validated.project.design.specFile ?? "DESIGN.md"
         ),
@@ -107054,7 +108151,7 @@ async function takeFixSnapshot(options) {
         throw error;
       })
     }),
-    designFile: resolve77(
+    designFile: resolve78(
       validated.projectDirectory,
       validated.project.design.specFile ?? "DESIGN.md"
     )
@@ -107083,12 +108180,12 @@ var init_check3 = __esm({
 
 // src/fix/prompt.ts
 import { access as access22 } from "fs/promises";
-import { resolve as resolve78 } from "path";
+import { resolve as resolve79 } from "path";
 async function repairPrompt(snapshot3, selected2, eligible2) {
   if (selected2.length === 0) return "";
   const instructionPaths = [];
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-    const path = resolve78(snapshot3.projectDirectory, name);
+    const path = resolve79(snapshot3.projectDirectory, name);
     try {
       await access22(path);
       instructionPaths.push(path);
@@ -107122,7 +108219,7 @@ async function repairPrompt(snapshot3, selected2, eligible2) {
           doneWhen: acceptanceText(finding2),
           coordinate: tupleCoordinateKey(finding2),
           cropPaths: (crops.length ? crops : screenshots).map(
-            (path) => resolve78(record5.runDirectory, path)
+            (path) => resolve79(record5.runDirectory, path)
           )
         },
         null,
@@ -107631,13 +108728,13 @@ async function discoverFlowRoutes(options) {
     live = await options.open();
     await Promise.race([
       work(live),
-      new Promise((resolve106) => {
+      new Promise((resolve107) => {
         timer = setTimeout(() => {
           expired = true;
           warnings.push(
             "Live discovery reached its overall time limit; remaining routes are unverified."
           );
-          resolve106();
+          resolve107();
         }, options.limits?.totalMs ?? 6e4);
       })
     ]);
@@ -107995,7 +109092,7 @@ var init_viewports = __esm({
 });
 
 // src/skills/migrate-verifier.ts
-import { mkdir as mkdir44, readdir as readdir30, rename as rename38, rm as rm42, rmdir as rmdir4, symlink as symlink2 } from "fs/promises";
+import { mkdir as mkdir44, readdir as readdir32, rename as rename38, rm as rm42, rmdir as rmdir4, symlink as symlink2 } from "fs/promises";
 import { join as join128 } from "path";
 function renamedIdentity(content) {
   return content.replace(
@@ -108039,7 +109136,7 @@ async function planVerifierMigration(root2) {
   async function snapshotTree(path) {
     const state = await inspect2(root2, path, snapshots);
     if (state.kind === "directory") {
-      const names2 = (await readdir30(join128(root2, path))).sort();
+      const names2 = (await readdir32(join128(root2, path))).sort();
       listings.set(path, JSON.stringify(names2));
       for (const name of names2) await snapshotTree(`${path}/${name}`);
     }
@@ -108080,7 +109177,7 @@ async function planVerifierMigration(root2) {
     async apply(configWrites, dependencies) {
       await unchanged(root2, snapshots);
       for (const [path, names2] of listings)
-        if (JSON.stringify((await readdir30(join128(root2, path))).sort()) !== names2)
+        if (JSON.stringify((await readdir32(join128(root2, path))).sort()) !== names2)
           throw new Error(`${path} changed during upgrade`);
       const moved = [];
       const created = [];
@@ -109134,8 +110231,8 @@ var init_drift = __esm({
 });
 
 // src/system/collect.ts
-import { lstat as lstat14, readdir as readdir31, readFile as readFile112 } from "fs/promises";
-import { isAbsolute as isAbsolute29, join as join130, relative as relative52, resolve as resolve79 } from "path";
+import { lstat as lstat14, readdir as readdir33, readFile as readFile112 } from "fs/promises";
+import { isAbsolute as isAbsolute29, join as join130, relative as relative52, resolve as resolve80 } from "path";
 async function requiredText2(path, label9) {
   try {
     return await readFile112(path, "utf8");
@@ -109149,7 +110246,7 @@ async function loadAllFlows(context2) {
   const directory = join130(context2.projectDirectory, ".idiom", "flows");
   let entries3;
   try {
-    entries3 = await readdir31(directory, { withFileTypes: true });
+    entries3 = await readdir33(directory, { withFileTypes: true });
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw new IdiomError(
@@ -109166,7 +110263,7 @@ async function storedRuns(roots) {
   for (const root2 of roots) {
     let entries3;
     try {
-      entries3 = await readdir31(root2, { withFileTypes: true });
+      entries3 = await readdir33(root2, { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") continue;
       throw new IdiomError(
@@ -109174,12 +110271,12 @@ async function storedRuns(roots) {
       );
     }
     for (const entry2 of entries3.filter((candidate2) => candidate2.isDirectory()).sort((left, right) => left.name.localeCompare(right.name))) {
-      if (entry2.name.startsWith(".") || !await isCompleteRun(resolve79(root2, entry2.name)))
+      if (entry2.name.startsWith(".") || !await isCompleteRun(resolve80(root2, entry2.name)))
         continue;
       if (!runs.has(entry2.name))
         runs.set(entry2.name, {
           runId: entry2.name,
-          runDirectory: resolve79(root2, entry2.name)
+          runDirectory: resolve80(root2, entry2.name)
         });
     }
   }
@@ -109188,7 +110285,7 @@ async function storedRuns(roots) {
 async function firstMetadata(runDirectory) {
   let states;
   try {
-    states = await readdir31(runDirectory, { withFileTypes: true });
+    states = await readdir33(runDirectory, { withFileTypes: true });
   } catch (error) {
     throw new IdiomError(
       `cannot inspect stored run ${runDirectory}: ${error instanceof Error ? error.message : String(error)}`
@@ -109197,10 +110294,10 @@ async function firstMetadata(runDirectory) {
   const candidates = [];
   for (const state of states.filter((entry2) => entry2.isDirectory())) {
     const stateDirectory = join130(runDirectory, state.name);
-    for (const viewport of (await readdir31(stateDirectory, { withFileTypes: true })).filter((entry2) => entry2.isDirectory())) {
+    for (const viewport of (await readdir33(stateDirectory, { withFileTypes: true })).filter((entry2) => entry2.isDirectory())) {
       const viewportDirectory = join130(stateDirectory, viewport.name);
       candidates.push(join130(viewportDirectory, "metadata.json"));
-      for (const scheme of (await readdir31(viewportDirectory, { withFileTypes: true })).filter((entry2) => entry2.isDirectory()))
+      for (const scheme of (await readdir33(viewportDirectory, { withFileTypes: true })).filter((entry2) => entry2.isDirectory()))
         candidates.push(join130(viewportDirectory, scheme.name, "metadata.json"));
     }
   }
@@ -109404,7 +110501,7 @@ function aggregateObservedTuples(capture) {
 }
 function safeEvidencePath(runDirectory, path) {
   if (path === "" || isAbsolute29(path) || path.includes("\\")) return void 0;
-  const target3 = resolve79(runDirectory, path);
+  const target3 = resolve80(runDirectory, path);
   const rel = relative52(runDirectory, target3);
   if (rel.startsWith("..") || isAbsolute29(rel)) return void 0;
   return target3;
@@ -109577,9 +110674,9 @@ var init_collect = __esm({
 
 // src/system/learn/dtcg.ts
 import { readFile as readFile113 } from "fs/promises";
-import { resolve as resolve80 } from "path";
+import { resolve as resolve81 } from "path";
 async function extractDtcg(root2, path) {
-  const data = JSON.parse(await readFile113(resolve80(root2, path), "utf8"));
+  const data = JSON.parse(await readFile113(resolve81(root2, path), "utf8"));
   const entries3 = /* @__PURE__ */ new Map();
   const walk3 = (value2, keys, inherited) => {
     if (!object(value2)) return;
@@ -109688,7 +110785,7 @@ var init_dtcg = __esm({
 });
 
 // src/system/learn/tailwind.ts
-import { resolve as resolve81 } from "path";
+import { resolve as resolve82 } from "path";
 import loadConfig from "tailwindcss-v3/loadConfig.js";
 import resolveConfig from "tailwindcss-v3/resolveConfig.js";
 function trackThemeFunctions(config, results, seen = /* @__PURE__ */ new Map()) {
@@ -109744,7 +110841,7 @@ function explicitlyDeclared(config, section4, keys, results, seen = /* @__PURE__
 }
 function extractTailwind(root2, path) {
   try {
-    const loaded = loadConfig(resolve81(root2, path));
+    const loaded = loadConfig(resolve82(root2, path));
     const results = /* @__PURE__ */ new Map();
     const config = trackThemeFunctions(loaded, results);
     const effective = resolveConfig(config);
@@ -110887,7 +111984,7 @@ import { randomBytes as randomBytes2 } from "crypto";
 import {
   lstat as lstat15,
   mkdir as mkdir48,
-  readdir as readdir32,
+  readdir as readdir34,
   readFile as readFile117,
   rename as rename41,
   rm as rm47,
@@ -110896,7 +111993,7 @@ import {
 import { dirname as dirname52, join as join135 } from "path";
 async function entries(directory) {
   try {
-    return await readdir32(directory, { withFileTypes: true });
+    return await readdir34(directory, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -111169,7 +112266,7 @@ var init_run8 = __esm({
 import { randomUUID as randomUUID23 } from "crypto";
 import {
   access as access23,
-  readdir as readdir33,
+  readdir as readdir35,
   readFile as readFile118,
   rename as rename42,
   rm as rm48,
@@ -111323,7 +112420,7 @@ async function planStateIdRenames(projectDirectory) {
     const pixelDirectory = pixelBaselineDirectory(baselines, record5.flow.id);
     let names2 = [];
     try {
-      names2 = await readdir33(pixelDirectory);
+      names2 = await readdir35(pixelDirectory);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
@@ -112115,22 +113212,27 @@ var init_types6 = __esm({
 });
 
 // src/wiring/plan.ts
-import { resolve as resolve82 } from "path";
+import { resolve as resolve83 } from "path";
 import { parse as parse11 } from "smol-toml";
 function validateWiringOptions(options) {
   for (const id2 of options.skipWiring ?? [])
     if (!WIRING_SURFACES.includes(id2))
-      throw new Error(
-        `Unknown wiring surface ${JSON.stringify(id2)}. Choose: ${WIRING_SURFACES.join(", ")}`
+      throw setupRefusal(
+        "invalid-options",
+        `Unknown wiring surface ${JSON.stringify(id2)}`,
+        `choose one of: ${WIRING_SURFACES.join(", ")}`
       );
+  const conflict = (flag2, surface2) => setupRefusal(
+    "invalid-options",
+    `${flag2} conflicts with --skip-wiring ${surface2}`,
+    `drop ${flag2} or --skip-wiring ${surface2}`
+  );
   if (options.nightly && options.skipWiring?.includes("github"))
-    throw new Error("--nightly conflicts with --skip-wiring github");
+    throw conflict("--nightly", "github");
   if (options.advanceBaseline && options.skipWiring?.includes("github"))
-    throw new Error("--advance-baseline conflicts with --skip-wiring github");
+    throw conflict("--advance-baseline", "github");
   if (options.designReview && options.skipWiring?.includes("autobuild-landing"))
-    throw new Error(
-      "--design-review conflicts with --skip-wiring autobuild-landing"
-    );
+    throw conflict("--design-review", "autobuild-landing");
 }
 function managed(detection, path, name, format3 = "hash") {
   const entry2 = detection.signals[path]?.entry;
@@ -112188,7 +113290,11 @@ async function planWiring(root2, options, dependencies = {}, selection2) {
   const choices = selection2 ?? defaultSelection(detection, options);
   for (const id2 of choices.selected)
     if (!WIRING_SURFACES.includes(id2))
-      throw new Error(`Unknown selected wiring surface: ${id2}`);
+      throw setupRefusal(
+        "invalid-options",
+        `Unknown selected wiring surface: ${id2}`,
+        `choose one of: ${WIRING_SURFACES.join(", ")}`
+      );
   const snapshots = /* @__PURE__ */ new Map();
   const proposals = [];
   const writes = /* @__PURE__ */ new Map();
@@ -112250,7 +113356,7 @@ async function planWiring(root2, options, dependencies = {}, selection2) {
     instructionWriter
   );
   const claude = detection.signals["CLAUDE.md"]?.entry;
-  if (claude?.kind === "symlink" && resolve82(root2, claude.target) === resolve82(root2, "AGENTS.md")) {
+  if (claude?.kind === "symlink" && resolve83(root2, claude.target) === resolve83(root2, "AGENTS.md")) {
     const row = {
       surface: "claude",
       path: "CLAUDE.md",
@@ -112469,6 +113575,7 @@ var init_plan3 = __esm({
     init_setup();
     init_version3();
     init_wiring();
+    init_errors();
     init_schedule();
     init_paths();
     init_autobuild_skills();
@@ -112494,12 +113601,16 @@ function validateHookChoice(detection, options, canSelect) {
     detection.signals["lefthook.yml"]?.detected && !options.skipWiring?.includes("lefthook")
   ].filter(Boolean);
   if (options.gitHook && hooks.length === 2 && !canSelect)
-    throw new Error(
-      "Both husky and lefthook detected. Use --git-hook --skip-wiring lefthook (or husky), or choose one interactively."
+    throw setupRefusal(
+      "invalid-options",
+      "Both husky and lefthook detected",
+      "use --git-hook --skip-wiring lefthook (or husky), or choose one interactively"
     );
   if (options.gitHook && !hooks.length)
-    throw new Error(
-      "--git-hook requires an existing, unskipped .husky/ or lefthook.yml. Install a hook manager first."
+    throw setupRefusal(
+      "invalid-options",
+      "--git-hook requires an existing, unskipped .husky/ or lefthook.yml",
+      "install a hook manager first, then rerun"
     );
 }
 function renderWiringPlan(plan) {
@@ -112549,13 +113660,23 @@ async function runWiring(root2, options, dependencies = {}, write3 = (message4) 
       defaults: defaultSelection(plan.detection, options)
     });
     if (choices.nightly && !choices.selected.includes("github"))
-      throw new Error("Nightly requires GitHub wiring selection");
+      throw setupRefusal(
+        "invalid-options",
+        "Nightly requires GitHub wiring selection",
+        "select github as well, or leave nightly off"
+      );
     if (choices.advanceBaseline && !choices.selected.includes("github"))
-      throw new Error(
-        "The baseline advance job requires GitHub wiring selection"
+      throw setupRefusal(
+        "invalid-options",
+        "The baseline advance job requires GitHub wiring selection",
+        "select github as well, or leave advance off"
       );
     if (options.gitHook && plan.detection.signals[".husky"]?.detected && plan.detection.signals["lefthook.yml"]?.detected && !choices.selected.some((id2) => id2 === "husky" || id2 === "lefthook"))
-      throw new Error("--git-hook requires choosing a hook manager");
+      throw setupRefusal(
+        "invalid-options",
+        "--git-hook requires choosing a hook manager",
+        "select husky or lefthook"
+      );
     plan = await planWiring(root2, options, dependencies, choices);
   }
   const preview = renderWiringPlan(plan);
@@ -112584,8 +113705,10 @@ async function runWiring(root2, options, dependencies = {}, write3 = (message4) 
     if (plan.apply) await plan.apply(plan.writes, dependencies.apply);
     else await applyWrites(root2, plan.writes, dependencies.apply);
   } catch (error) {
-    throw new Error(
-      `Wiring was not applied: ${error.message}. Rerun idiom init --wire to review a fresh plan.`
+    throw setupRefusal(
+      "wiring-not-applied",
+      `Wiring was not applied: ${error.message}`,
+      "rerun idiom init --wire to review a fresh plan"
     );
   }
   return report("applied");
@@ -112603,6 +113726,7 @@ var init_run9 = __esm({
   "src/wiring/run.ts"() {
     "use strict";
     init_confirmation();
+    init_errors();
     init_paths();
     init_claude_hook();
     init_plan3();
@@ -112637,7 +113761,11 @@ var init_run9 = __esm({
         const ids = answer === "none" ? [] : answer.split(",").map((id2) => id2.trim());
         for (const id2 of ids)
           if (id2 !== "nightly" && id2 !== "advance" && !WIRING_SURFACES.includes(id2))
-            throw new Error(`Unknown wiring selection: ${id2}`);
+            throw setupRefusal(
+              "invalid-options",
+              `Unknown wiring selection: ${id2}`,
+              `choose from: ${WIRING_SURFACES.join(", ")}, nightly, advance`
+            );
         return {
           selected: ids.filter(
             (id2) => id2 !== "nightly" && id2 !== "advance"
@@ -112796,7 +113924,11 @@ async function entrySnapshot(path) {
 }
 async function atomicReplaceConfig(path, expected, content) {
   if (await readFile119(path, "utf8") !== expected)
-    throw new Error(`${path} changed after confirmation`);
+    throw setupRefusal(
+      "changed-after-confirmation",
+      `${path} changed after confirmation`,
+      "rerun idiom init --flows to review the current file"
+    );
   await applyWrites(dirname53(path), [{ path: basename22(path), content }]);
 }
 async function productComparables(projectDirectory) {
@@ -112856,6 +113988,7 @@ async function initProject(options) {
     stdout10.write(message4);
   });
   const wiringOptions = options.wiring ?? {};
+  validateWiringOptions(wiringOptions);
   const wire = async () => {
     result2.wiring = await runWiring(
       projectDirectory,
@@ -112898,10 +114031,22 @@ async function initProject(options) {
     return withViewportSuggestion(result2);
   }
   if (wiringOptions.wire) {
-    const project = await inspect2(projectDirectory, ".idiom/project.json");
+    let project;
+    try {
+      project = await inspect2(projectDirectory, ".idiom/project.json");
+    } catch (error) {
+      if (!(error instanceof Error) || "code" in error) throw error;
+      throw setupRefusal(
+        "protected-path",
+        `idiom init --wire cannot read .idiom/project.json: ${error.message}`,
+        "make .idiom a regular directory, then rerun idiom init --wire"
+      );
+    }
     if (project.kind !== "file")
-      throw new Error(
-        "idiom init --wire needs an initialized project (.idiom/project.json). Run idiom init first."
+      throw setupRefusal(
+        "no-project",
+        "idiom init --wire needs an initialized project (.idiom/project.json)",
+        "run idiom init first, then rerun idiom init --wire"
       );
     result2.mode = "wire";
     await wire();
@@ -113014,8 +114159,10 @@ async function initProject(options) {
       for (const directory of [".idiom", ".idiom/flows"]) {
         const entry2 = await lstat16(join138(projectDirectory, directory));
         if (!entry2.isDirectory() || entry2.isSymbolicLink())
-          throw new Error(
-            `${directory} must be a regular directory for flow generation`
+          throw setupRefusal(
+            "protected-path",
+            `${directory} must be a regular directory for flow generation`,
+            "replace it with a regular directory (not a symlink), then rerun idiom init --flows"
           );
       }
       const file = join138(projectDirectory, relativePath4);
@@ -113063,8 +114210,10 @@ async function initProject(options) {
         })) {
           const content = await chooseContent();
           if (await entrySnapshot(file) !== snapshot3)
-            throw new Error(
-              `${relativePath4} changed after confirmation; rerun init`
+            throw setupRefusal(
+              "changed-after-confirmation",
+              `${relativePath4} changed after confirmation`,
+              "rerun idiom init --flows to review the current file"
             );
           await atomicReplaceConfig(file, existing, content);
           result2.replaced.push(relativePath4);
@@ -113238,6 +114387,7 @@ var init_init = __esm({
     init_first_baseline();
     init_comparables();
     init_claude_code();
+    init_errors();
     init_generate();
     init_project2();
     init_viewports();
@@ -113255,6 +114405,7 @@ var init_init = __esm({
     init_confirmation();
     init_confirmation();
     init_instructions();
+    init_plan3();
     init_run9();
     directoryNames = [
       join138(".idiom", "flows"),
@@ -113272,7 +114423,7 @@ var init_init = __esm({
 });
 
 // src/setup/facts.ts
-import { readdir as readdir34, readFile as readFile121, stat as stat22 } from "fs/promises";
+import { readdir as readdir36, readFile as readFile121, stat as stat22 } from "fs/promises";
 import { basename as basename23, join as join140 } from "path";
 function setupWiringFacts(detection, report) {
   const { found: found2, agents } = wiringFacts(detection);
@@ -113361,7 +114512,7 @@ async function flowFacts(projectDirectory) {
   const directory = join140(projectDirectory, ".idiom", "flows");
   let names2;
   try {
-    names2 = (await readdir34(directory)).filter((name) => name.endsWith(".json")).sort();
+    names2 = (await readdir36(directory)).filter((name) => name.endsWith(".json")).sort();
   } catch {
     return { flows: [], siteRoutes: [] };
   }
@@ -113737,7 +114888,7 @@ var init_init_validate = __esm({
 });
 
 // src/learn/capture.ts
-import { readdir as readdir35, readFile as readFile122, stat as stat23 } from "fs/promises";
+import { readdir as readdir37, readFile as readFile122, stat as stat23 } from "fs/promises";
 import { join as join141, relative as relative56 } from "path";
 async function exists19(path) {
   try {
@@ -113749,7 +114900,7 @@ async function exists19(path) {
 }
 async function directories(path) {
   try {
-    return (await readdir35(path, { withFileTypes: true })).filter((entry2) => entry2.isDirectory()).map((entry2) => entry2.name).sort();
+    return (await readdir37(path, { withFileTypes: true })).filter((entry2) => entry2.isDirectory()).map((entry2) => entry2.name).sort();
   } catch {
     return [];
   }
@@ -114776,12 +115927,12 @@ var init_match2 = __esm({
 });
 
 // src/learn/place.ts
-import { readdir as readdir36, readFile as readFile125 } from "fs/promises";
+import { readdir as readdir38, readFile as readFile125 } from "fs/promises";
 import { join as join143, relative as relative58 } from "path";
 function contentTokens(text7) {
   return subjectTokens(text7).filter((token2) => !fillerWords.has(token2));
 }
-function tupleLabel3(capture) {
+function tupleLabel4(capture) {
   return `${capture.flow}/${capture.state} @ ${capture.viewport}${capture.colorScheme === void 0 ? "" : ` (${capture.colorScheme})`}`;
 }
 function tieAcrossFlows(items) {
@@ -114846,7 +115997,7 @@ async function proposedStateIds(directory, ownProposal) {
   const ids = /* @__PURE__ */ new Set();
   let names2;
   try {
-    names2 = await readdir36(directory);
+    names2 = await readdir38(directory);
   } catch {
     return ids;
   }
@@ -114942,7 +116093,7 @@ async function placeObservation(options) {
               state: named2.candidate.state,
               capture: named2.candidate,
               placement: placementFor(named2.candidate, named2.similarity, "low"),
-              message: `Matched screenshot to ${tupleLabel3(named2.candidate)} (run ${named2.candidate.runId}), ${percent5(named2.similarity)} similar, low confidence; the words name ${named2.candidate.key} among ${close2.map((item) => `${item.candidate.key} (${percent5(item.similarity)})`).join(", ")}.`
+              message: `Matched screenshot to ${tupleLabel4(named2.candidate)} (run ${named2.candidate.runId}), ${percent5(named2.similarity)} similar, low confidence; the words name ${named2.candidate.key} among ${close2.map((item) => `${item.candidate.key} (${percent5(item.similarity)})`).join(", ")}.`
             }
           };
         }
@@ -114952,7 +116103,7 @@ async function placeObservation(options) {
             state: candidate2.state,
             capture: candidate2,
             placement: placementFor(candidate2, similarity2, confidence),
-            message: `Matched screenshot to ${tupleLabel3(candidate2)} (run ${candidate2.runId}), ${percent5(similarity2)} similar, ${confidence} confidence${runnerUp === void 0 ? "" : `; next closest ${tupleLabel3(runnerUp.candidate)}, ${percent5(runnerUp.similarity)}`}.`
+            message: `Matched screenshot to ${tupleLabel4(candidate2)} (run ${candidate2.runId}), ${percent5(similarity2)} similar, ${confidence} confidence${runnerUp === void 0 ? "" : `; next closest ${tupleLabel4(runnerUp.candidate)}, ${percent5(runnerUp.similarity)}`}.`
           }
         };
       }
@@ -115064,7 +116215,7 @@ async function placeObservation(options) {
     2
   )}
 `;
-  const why = explicit !== void 0 ? "The state cell asks for a new state" : options.screenshot === void 0 ? "No declared state matches the words" : !screenshotTried ? "No stored capture to match the screenshot against, and no declared state matches the words" : `No captured state matches the screenshot well enough${nearest === void 0 ? "" : ` (closest ${tupleLabel3(nearest.candidate)}, ${percent5(nearest.similarity)})`}`;
+  const why = explicit !== void 0 ? "The state cell asks for a new state" : options.screenshot === void 0 ? "No declared state matches the words" : !screenshotTried ? "No stored capture to match the screenshot against, and no declared state matches the words" : `No captured state matches the screenshot well enough${nearest === void 0 ? "" : ` (closest ${tupleLabel4(nearest.candidate)}, ${percent5(nearest.similarity)})`}`;
   return {
     proposed: {
       flowId,
@@ -115182,7 +116333,7 @@ var init_place = __esm({
 
 // src/learn/silence.ts
 import { readFile as readFile126 } from "fs/promises";
-import { dirname as dirname54, join as join144, resolve as resolve83 } from "path";
+import { dirname as dirname54, join as join144, resolve as resolve84 } from "path";
 function coveringCheck(entry2) {
   const learned = learnedRule(entry2)?.check;
   if (learned !== void 0) return learned;
@@ -115332,9 +116483,9 @@ async function explainSilence(options) {
       `could not read run ${capture.runId}: ${error instanceof Error ? error.message : String(error)}`
     );
   }
-  const captureDirectory = resolve83(dirname54(capture.domPath));
+  const captureDirectory = resolve84(dirname54(capture.domPath));
   const tuple = loaded.tuples.find(
-    (candidate3) => candidate3.state === state && resolve83(runDirectory, dirname54(candidate3.metadataPath)) === captureDirectory
+    (candidate3) => candidate3.state === state && resolve84(runDirectory, dirname54(candidate3.metadataPath)) === captureDirectory
   );
   if (tuple === void 0)
     return silence(
@@ -115903,7 +117054,7 @@ __export(run_exports, {
 });
 import { randomUUID as randomUUID24 } from "crypto";
 import { readFile as readFile131, writeFile as writeFile66 } from "fs/promises";
-import { join as join150, resolve as resolve88 } from "path";
+import { join as join150, resolve as resolve89 } from "path";
 async function quickDesignFile(directory, project) {
   let markdown;
   try {
@@ -116183,7 +117334,7 @@ function quickDesignReference(value2, cwd) {
     if (isFigmaHost2(trimmed) || claudeWrapper(trimmed)) return trimmed;
     return { site: trimmed };
   }
-  return resolve88(cwd, trimmed);
+  return resolve89(cwd, trimmed);
 }
 async function runQuick(options) {
   const directory = resolveProjectArgument(options.project, options.cwd);
@@ -116223,7 +117374,7 @@ async function runQuick(options) {
     directory,
     "idiom-quick-reports",
     options.literal ? `${defaultRunName2(startedAt2)}-${randomUUID24().slice(0, 8)}` : defaultRunName2(startedAt2)
-  ) : resolve88(directory, options.out);
+  ) : resolve89(directory, options.out);
   const { runDirectory, loaded, reviewed, counts, probed } = await captureLiteralPages({
     directory,
     finalDirectory,
@@ -116504,7 +117655,7 @@ var init_ruling2 = __esm({
 
 // src/steer/run.ts
 import { mkdir as mkdir58, writeFile as writeFile71 } from "fs/promises";
-import { basename as basename27, join as join161, relative as relative65, resolve as resolve94 } from "path";
+import { basename as basename27, join as join161, relative as relative65, resolve as resolve95 } from "path";
 async function resolveFlow(options) {
   if (options.flow !== void 0) return options.flow;
   const validated = await validateProject({
@@ -116625,7 +117776,7 @@ async function runSteer(options) {
   await writeFile71(planPath, markdown);
   return {
     ...base,
-    planPath: resolve94(planPath),
+    planPath: resolve95(planPath),
     markdown,
     message: `Steer ${options.verb}: ${plan.changes.length} change(s) inside your system \u2014 ${planPath}`,
     next: `idiom verify ${snapshot3.flow.id} --spec ${shownPath}`
@@ -117263,8 +118414,8 @@ var init_sweep = __esm({
 
 // src/next/signals.ts
 import { execFile as execFile18 } from "child_process";
-import { access as access25, readdir as readdir39, readFile as readFile141, stat as stat28 } from "fs/promises";
-import { join as join164, resolve as resolve95 } from "path";
+import { access as access25, readdir as readdir41, readFile as readFile141, stat as stat28 } from "fs/promises";
+import { join as join164, resolve as resolve96 } from "path";
 import { promisify as promisify14 } from "util";
 async function probeServer(urls, options = {}) {
   const get = options.fetch ?? fetch;
@@ -117301,7 +118452,7 @@ async function probeServer(urls, options = {}) {
 }
 async function flowIds(projectDirectory) {
   try {
-    return (await readdir39(join164(projectDirectory, ".idiom", "flows"))).filter((entry2) => entry2.endsWith(".json")).map((entry2) => entry2.slice(0, -".json".length)).sort();
+    return (await readdir41(join164(projectDirectory, ".idiom", "flows"))).filter((entry2) => entry2.endsWith(".json")).map((entry2) => entry2.slice(0, -".json".length)).sort();
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -117422,7 +118573,7 @@ async function collectGit(options) {
 async function digestRecords(reports2) {
   let entries3;
   try {
-    entries3 = await readdir39(reports2);
+    entries3 = await readdir41(reports2);
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -117478,7 +118629,7 @@ async function collectReports(projectDirectory, now2) {
   return { newest: newest2, latest, flows };
 }
 async function collectBaselines(projectDirectory, project, flows) {
-  const directory = project === void 0 ? resolve95(projectDirectory, ".idiom", "baselines") : baselineDirectory(projectDirectory, project);
+  const directory = project === void 0 ? resolve96(projectDirectory, ".idiom", "baselines") : baselineDirectory(projectDirectory, project);
   const present4 = [];
   const missing2 = [];
   for (const flow of flows) {
@@ -117825,7 +118976,7 @@ var init_render7 = __esm({
 
 // src/mcp/binding.ts
 import { access as access27, readFile as readFile152 } from "fs/promises";
-import { join as join177, resolve as resolve103 } from "path";
+import { join as join177, resolve as resolve104 } from "path";
 import { fileURLToPath as fileURLToPath5 } from "url";
 async function isIdiomPluginInstall(directory) {
   if (await exists24(join177(directory, PROJECT_FILE3))) return false;
@@ -117874,7 +119025,7 @@ function projectBinding(server, options) {
     if (server.server.getClientCapabilities()?.roots) {
       fromRoots ??= rootFromClient(server).catch(() => void 0);
       const root2 = await fromRoots;
-      if (root2 !== void 0) return resolve103(root2);
+      if (root2 !== void 0) return resolve104(root2);
     }
     throw new IdiomError(
       `Idiom MCP started in its own plugin directory (${cwd}) and the client did not name a project root. Open your project in the host so it starts the server there or advertises it as an MCP root, or run idiom mcp --project /absolute/project/path.`
@@ -117942,8 +119093,8 @@ var init_execution = __esm({
         const signal = AbortSignal.any([ctx.mcpReq.signal, this.lifetime.signal]);
         const previous = this.tail;
         let release2;
-        this.tail = new Promise((resolve106) => {
-          release2 = resolve106;
+        this.tail = new Promise((resolve107) => {
+          release2 = resolve107;
         });
         let abort;
         const cancelled = new Promise((_, reject) => {
@@ -118074,7 +119225,7 @@ import {
   isAbsolute as isAbsolute32,
   join as join179,
   relative as relative69,
-  resolve as resolve104,
+  resolve as resolve105,
   sep as sep37
 } from "path";
 function result(text7, data) {
@@ -118091,7 +119242,7 @@ function inside6(root2, target3) {
   return path !== ".." && !path.startsWith(`..${sep37}`) && !isAbsolute32(path);
 }
 async function insideRoot(root2, supplied, label9 = "path") {
-  const target3 = resolve104(root2, supplied);
+  const target3 = resolve105(root2, supplied);
   const physicalRoot = await realpath29(root2);
   let existing = target3;
   let rest = "";
@@ -118139,14 +119290,14 @@ function findingDetail(record5, qualify2 = (id2) => id2) {
       combination: finding2.combination
     },
     filmstrip: finding2.evidence.filmstrip,
-    cropPath: crop === void 0 ? void 0 : resolve104(record5.runDirectory, crop),
+    cropPath: crop === void 0 ? void 0 : resolve105(record5.runDirectory, crop),
     evidencePaths: screenshots.map(
-      (path) => resolve104(record5.runDirectory, path)
+      (path) => resolve105(record5.runDirectory, path)
     ),
     evidenceStatus: crop === void 0 ? "unavailable: original finding has no visual evidence" : "available",
     timeline: finding2.evidence.timeline === void 0 ? void 0 : {
       id: finding2.evidence.timeline.id,
-      path: resolve104(
+      path: resolve105(
         record5.runDirectory,
         finding2.evidence.timeline.artifact
       )
@@ -118654,6 +119805,24 @@ var init_outputs = __esm({
           outcome: z58.enum(["stopped", "failed"])
         })
       ).optional(),
+      interruptedRuns: z58.array(
+        z58.looseObject({
+          runId: z58.string(),
+          flow: z58.string(),
+          reason: z58.enum(["signal", "process-gone", "capture-failed"]),
+          endedAt: z58.string().optional(),
+          finished: z58.number().int().nonnegative(),
+          total: z58.number().int().nonnegative(),
+          inProgress: z58.array(
+            z58.looseObject({
+              state: z58.string(),
+              viewport: z58.string(),
+              colorScheme: z58.enum(["light", "dark"]),
+              phase: z58.enum(["capture", "probe", "design"])
+            })
+          )
+        })
+      ).optional(),
       update: updateNoticeContract.optional()
     }).describe(
       "The idiom doctor --json report: pass/fail per boot step with timings and fixes, the run failure when one stopped it, and the surfaces present; update when a newer version is available"
@@ -119029,14 +120198,14 @@ var init_outputs = __esm({
 // src/mcp/tools.ts
 import {
   mkdtemp as mkdtemp20,
-  readdir as readdir43,
+  readdir as readdir45,
   readFile as readFile155,
   rm as rm57,
   stat as stat32,
   writeFile as writeFile78
 } from "fs/promises";
 import { tmpdir as tmpdir16 } from "os";
-import { basename as basename35, isAbsolute as isAbsolute33, join as join180, resolve as resolve105 } from "path";
+import { basename as basename35, isAbsolute as isAbsolute33, join as join180, resolve as resolve106 } from "path";
 import { z as z59 } from "zod";
 function registerIdiomTools(server, binding2, queue, dependencies) {
   const bind = typeof binding2 === "string" ? async () => binding2 : binding2;
@@ -119242,7 +120411,7 @@ function registerIdiomTools(server, binding2, queue, dependencies) {
           finding2.id,
           {
             ...summary3,
-            ...summary3.screenshot === void 0 ? {} : { screenshot: resolve105(root2, summary3.screenshot) }
+            ...summary3.screenshot === void 0 ? {} : { screenshot: resolve106(root2, summary3.screenshot) }
           }
         ];
       })
@@ -119321,7 +120490,7 @@ function registerIdiomTools(server, binding2, queue, dependencies) {
         ),
         preExistingFindings: summary2.preExistingFindings?.map((item) => ({
           ...item,
-          ...item.screenshot === void 0 ? {} : { screenshot: resolve105(root2, item.screenshot) }
+          ...item.screenshot === void 0 ? {} : { screenshot: resolve106(root2, item.screenshot) }
         })),
         fixed: summary2.fixed,
         interactionContract: summary2.interactionContract,
@@ -119698,7 +120867,7 @@ ${JSON.stringify(finding2)}
     true,
     async () => {
       const context2 = await loadProjectContext(configured);
-      const entries3 = await readdir43(
+      const entries3 = await readdir45(
         join180(context2.projectDirectory, ".idiom", "flows")
       ).catch((error) => {
         if (error.code === "ENOENT") return [];
@@ -120056,7 +121225,7 @@ ${JSON.stringify(finding2)}
     async ({ observation, screenshot: screenshot2, selector: selector2, state, flow }) => {
       const shot = screenshot2 === void 0 ? void 0 : await insideRoot(root2, screenshot2, "Screenshot");
       const { projectDirectory } = await loadProjectContext(configured);
-      const absolute = (path) => resolve105(projectDirectory, path);
+      const absolute = (path) => resolve106(projectDirectory, path);
       const ruleLine = (entry3) => entry3.candidate === void 0 ? "" : ` Rule candidate (${entry3.candidate.checkable}): ${entry3.candidate.rule}${/[.!?]$/.test(entry3.candidate.rule) ? "" : "."}`;
       const repeated = await findRepeatedLearning({
         projectDirectory,
@@ -120206,7 +121375,7 @@ ${JSON.stringify(finding2)}
         ...summary2,
         findings: summary2.findings.map((finding2) => ({
           ...finding2,
-          ...finding2.screenshot === void 0 ? {} : { screenshot: resolve105(root2, finding2.screenshot) }
+          ...finding2.screenshot === void 0 ? {} : { screenshot: resolve106(root2, finding2.screenshot) }
         })),
         ..."scope" in summary2 ? {
           flows: summary2.flows.map(
@@ -120216,7 +121385,7 @@ ${JSON.stringify(finding2)}
                 ...entry2.summary,
                 findings: entry2.summary.findings.map((f) => ({
                   ...f,
-                  ...f.screenshot === void 0 ? {} : { screenshot: resolve105(root2, f.screenshot) }
+                  ...f.screenshot === void 0 ? {} : { screenshot: resolve106(root2, f.screenshot) }
                 }))
               }
             }
@@ -120782,7 +121951,7 @@ async function mcpCommand(options = {}) {
 `)
     }
   );
-  await new Promise((resolve106) => {
+  await new Promise((resolve107) => {
     let closing = false;
     const shutdown = () => {
       if (closing) return;
@@ -120799,7 +121968,7 @@ async function mcpCommand(options = {}) {
           process.stderr.write(`Idiom MCP shutdown: ${String(error)}
 `);
         } finally {
-          resolve106();
+          resolve107();
         }
       })();
     };
@@ -121016,7 +122185,7 @@ init_ref_worktree();
 init_run();
 init_errors();
 init_validation();
-import { resolve as resolve44 } from "path";
+import { resolve as resolve45 } from "path";
 async function captureCommand(options) {
   const cwd = options.cwd ?? process.cwd();
   if (options.ref !== void 0)
@@ -121048,7 +122217,7 @@ async function captureCommand(options) {
     executionContext: options.executionContext,
     project: validated.project,
     flow: record5.flow,
-    out: options.out === void 0 ? void 0 : resolve44(cwd, options.out),
+    out: options.out === void 0 ? void 0 : resolve45(cwd, options.out),
     prod: options.prod,
     scope: options.scope,
     port: options.port,
@@ -121287,13 +122456,13 @@ init_project();
 init_select();
 init_validation();
 init_classify();
-import { resolve as resolve55 } from "path";
+import { resolve as resolve56 } from "path";
 
 // src/gate/estimate.ts
 init_run_record();
 init_artifacts2();
 import { readFile as readFile75 } from "fs/promises";
-import { join as join83, resolve as resolve52 } from "path";
+import { join as join83, resolve as resolve53 } from "path";
 var GATE_DEFAULTS = {
   tupleCaptureMs: 2e4,
   controlProbeMs: 1500,
@@ -121312,7 +122481,7 @@ async function readJson2(path) {
   }
 }
 async function loadFlowHistory(projectDirectory, flow, limit = 5, accept2) {
-  const reports2 = resolve52(projectDirectory, ".idiom", "reports");
+  const reports2 = resolve53(projectDirectory, ".idiom", "reports");
   const runs = [];
   for (const runId of await storedRunsNewestFirst(reports2)) {
     if (runs.length >= limit) break;
@@ -121488,7 +122657,7 @@ init_rendered_surface();
 init_run_record();
 init_artifacts2();
 import { readFile as readFile76 } from "fs/promises";
-import { join as join84, resolve as resolve53 } from "path";
+import { join as join84, resolve as resolve54 } from "path";
 var EVIDENCE_RUN_LIMIT = 20;
 async function readJson3(path) {
   try {
@@ -121543,7 +122712,7 @@ function evidenceElements(observation) {
 }
 async function loadRenderedEvidence(projectDirectory, flow, states, defaults) {
   const found2 = /* @__PURE__ */ new Map();
-  const reports2 = resolve53(projectDirectory, ".idiom", "reports");
+  const reports2 = resolve54(projectDirectory, ".idiom", "reports");
   let scanned = 0;
   for (const runId of await storedRunsNewestFirst(reports2)) {
     if (found2.size >= states.length || scanned >= EVIDENCE_RUN_LIMIT) break;
@@ -121760,7 +122929,7 @@ async function leaseServer(options) {
 init_process();
 import { existsSync as existsSync3 } from "fs";
 import { readFile as readFile77, stat as stat16 } from "fs/promises";
-import { join as join86, resolve as resolve54 } from "path";
+import { join as join86, resolve as resolve55 } from "path";
 function servedBuildId(html) {
   return /"buildId"\s*:\s*"([^"]+)"/.exec(html)?.[1] ?? /\/_next\/static\/([^/"']+)\/_(?:buildManifest|ssgManifest)/.exec(html)?.[1];
 }
@@ -121779,7 +122948,7 @@ async function planServerReuse(options) {
   if (!await serverAnswers(readyUrl, { fetch: options.fetch }))
     return { mode: "fresh", reason: `nothing answers at ${readyUrl}` };
   const distDir = options.project.server.production?.distDir;
-  const buildIdPath = distDir === void 0 ? void 0 : join86(resolve54(options.projectDirectory, distDir), "BUILD_ID");
+  const buildIdPath = distDir === void 0 ? void 0 : join86(resolve55(options.projectDirectory, distDir), "BUILD_ID");
   if (buildIdPath === void 0 || !existsSync3(buildIdPath))
     return {
       mode: "reused",
@@ -122791,7 +123960,7 @@ async function planGate(options) {
     project,
     reuse,
     production,
-    changedFiles: uiFiles.map((file) => resolve55(changes2.repository, file.path)),
+    changedFiles: uiFiles.map((file) => resolve56(changes2.repository, file.path)),
     fetch: options.dependencies?.fetch
   });
   const budgetMs = options.budgetMs ?? gate.budgetMs;
@@ -123075,12 +124244,12 @@ init_run4();
 init_host_pressure();
 init_maintainer_report();
 init_severity();
-import { readdir as readdir24, readFile as readFile84, stat as stat17 } from "fs/promises";
-import { join as join93, resolve as resolve57 } from "path";
+import { readdir as readdir25, readFile as readFile84, stat as stat17 } from "fs/promises";
+import { join as join93, resolve as resolve58 } from "path";
 var MAX_RUNS = 50;
 async function runNamesNewestFirst(reports2) {
   try {
-    return (await readdir24(reports2, { withFileTypes: true })).filter(
+    return (await readdir25(reports2, { withFileTypes: true })).filter(
       (entry2) => entry2.isDirectory() && /^\d{4}-\d{2}-\d{2}T/.test(entry2.name)
     ).map((entry2) => entry2.name).sort().reverse();
   } catch {
@@ -123089,7 +124258,7 @@ async function runNamesNewestFirst(reports2) {
 }
 async function verifyNamesNewestFirst(reports2) {
   try {
-    return (await readdir24(reports2, { withFileTypes: true })).filter(
+    return (await readdir25(reports2, { withFileTypes: true })).filter(
       (entry2) => entry2.isDirectory() && /^verify-\d{4}-\d{2}-\d{2}T/.test(entry2.name)
     ).map((entry2) => entry2.name).sort().reverse().slice(0, 5);
   } catch {
@@ -123178,7 +124347,7 @@ async function collectRun(options) {
   };
   const verdict = verdictFor(facts2.mode, exitCode, options.verdict);
   if (verdict !== void 0) run2.verdict = verdict;
-  const reports2 = resolve57(options.projectDirectory, ".idiom", "reports");
+  const reports2 = resolve58(options.projectDirectory, ".idiom", "reports");
   const names2 = await runNamesNewestFirst(reports2);
   const phases = {};
   const states = /* @__PURE__ */ new Set();
@@ -123452,6 +124621,7 @@ async function checkGate(options) {
       serverFailed = true;
     }
   }
+  let signalled = false;
   try {
     for (const { flow } of serverFailed ? [] : execution.validated.flows) {
       const scope = execution.scopes.get(flow.id);
@@ -123465,6 +124635,14 @@ async function checkGate(options) {
         continue;
       }
       options.dependencies?.capture?.signal?.throwIfAborted();
+      if (signalled) {
+        checks.push({
+          flow: flow.id,
+          status: "not-checked",
+          reason: "run interrupted before this flow started"
+        });
+        continue;
+      }
       let result2;
       try {
         result2 = await checkChanged({
@@ -123500,6 +124678,9 @@ async function checkGate(options) {
       }
       checks.push(...result2.checks);
       checkedStates += result2.checkedStates;
+      signalled = result2.checks.some(
+        (entry2) => entry2.status === "checked" && entry2.summary.interruption?.reason === "signal"
+      );
       findingNameWarning ??= result2.findingNameWarning;
     }
   } finally {
@@ -123718,7 +124899,11 @@ init_render5();
 init_condition();
 init_design_verdict();
 function checkJson(summary2, options) {
-  return { ...summary2, designVerdict: checkDesignVerdict(summary2, options) };
+  return {
+    ...summary2,
+    ...summary2.interruption === void 0 ? {} : { incomplete: true },
+    designVerdict: checkDesignVerdict(summary2, options)
+  };
 }
 function aggregateDeferral(checked) {
   const timedOutTuples = checked.flatMap(
@@ -123738,6 +124923,21 @@ function aggregateDeferral(checked) {
     ...timedOutTuples.length ? { timedOutTuples } : {},
     ...budgetTuples.length ? { budgetTuples } : {}
   } : {};
+}
+function aggregateErrored(checked) {
+  const erroredStates = checked.flatMap(
+    (entry2) => (entry2.summary.erroredStates ?? []).map((state) => ({
+      flow: entry2.flow,
+      ...state
+    }))
+  );
+  return erroredStates.length ? { erroredStates } : {};
+}
+function aggregateIncomplete(checked) {
+  const interruptions = checked.flatMap(
+    (entry2) => entry2.summary.interruption === void 0 ? [] : [{ flow: entry2.flow, ...entry2.summary.interruption }]
+  );
+  return interruptions.length ? { incomplete: true, interruptions } : {};
 }
 function aggregateProbeCoverage(checked) {
   return sumProbeReach(checked.map((entry2) => entry2.summary.probeCoverage));
@@ -123767,6 +124967,8 @@ function selectionJson(output2) {
 function changedCheckJson(output2, options) {
   return {
     ...aggregateDeferral(checkedEntries(output2)),
+    ...aggregateErrored(checkedEntries(output2)),
+    ...aggregateIncomplete(checkedEntries(output2)),
     ...selectionJson(output2),
     ...probeCoverageJson(output2),
     ...output2.budget === void 0 ? {} : { budget: output2.budget },
@@ -123837,6 +125039,8 @@ function gateRunJson(result2, options) {
       )
     },
     ...aggregateDeferral(checkedEntries(output2)),
+    ...aggregateErrored(checkedEntries(output2)),
+    ...aggregateIncomplete(checkedEntries(output2)),
     ...verdictJson(result2),
     decisionNeeded,
     decisionQuestion: decisionQuestion(decisionNeeded),
@@ -123878,13 +125082,13 @@ init_compare();
 init_evaluate();
 init_output();
 import { mkdir as mkdir31, mkdtemp as mkdtemp13, readFile as readFile87, rm as rm31, writeFile as writeFile43 } from "fs/promises";
-import { basename as basename16, dirname as dirname41, join as join96, resolve as resolve60 } from "path";
+import { basename as basename16, dirname as dirname41, join as join96, resolve as resolve61 } from "path";
 
 // src/compare/report.ts
 function cell4(value2) {
   return value2.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
-function tupleLabel2(tuple) {
+function tupleLabel3(tuple) {
   return [
     tuple.state,
     tuple.viewport,
@@ -123907,7 +125111,7 @@ function tupleList(heading, tuples) {
     `## ${heading}`,
     "",
     ...tuples.map(
-      (tuple) => `- ${tupleLabel2(tuple)}${tuple.reason === void 0 ? "" : ` \u2014 ${tuple.reason}`}`
+      (tuple) => `- ${tupleLabel3(tuple)}${tuple.reason === void 0 ? "" : ` \u2014 ${tuple.reason}`}`
     ),
     ""
   ];
@@ -123933,7 +125137,7 @@ function renderCompareReport(input) {
     ],
     "## Unchanged tuples",
     "",
-    ...input.unchanged.length === 0 ? ["None.", ""] : [...input.unchanged.map((tuple) => `- ${tupleLabel2(tuple)}`), ""],
+    ...input.unchanged.length === 0 ? ["None.", ""] : [...input.unchanged.map((tuple) => `- ${tupleLabel3(tuple)}`), ""],
     ...tupleList("Only in before", input.onlyBefore),
     ...tupleList("Only in after", input.onlyAfter),
     ...tupleList("Not comparable", input.notComparable),
@@ -124012,7 +125216,7 @@ async function runCompare(options) {
   const before = await loadRunTuples(validated, flow, beforeDirectory);
   const after = await loadRunTuples(validated, flow, afterDirectory);
   const now2 = options.now?.() ?? /* @__PURE__ */ new Date();
-  const outputDirectory = options.out === void 0 ? defaultOutput(validated.projectDirectory, now2) : resolve60(validated.projectDirectory, options.out);
+  const outputDirectory = options.out === void 0 ? defaultOutput(validated.projectDirectory, now2) : resolve61(validated.projectDirectory, options.out);
   if (options.out === void 0 && await exists14(outputDirectory))
     throw new IdiomError(
       `default compare output already exists; retry with --out for atomic replacement: ${outputDirectory}`
@@ -125642,7 +126846,7 @@ init_resolve();
 init_run();
 init_errors();
 import { mkdir as mkdir39, rm as rm39 } from "fs/promises";
-import { basename as basename18, join as join113, resolve as resolve74 } from "path";
+import { basename as basename18, join as join113, resolve as resolve75 } from "path";
 import { stdin as stdin5, stdout as stdout5 } from "process";
 import { createInterface as createInterface4 } from "readline/promises";
 
@@ -125657,21 +126861,21 @@ import {
   rm as rm35,
   writeFile as writeFile46
 } from "fs/promises";
-import { isAbsolute as isAbsolute21, join as join106, relative as relative42, resolve as resolve66 } from "path";
+import { isAbsolute as isAbsolute21, join as join106, relative as relative42, resolve as resolve67 } from "path";
 function runPath(projectDirectory, runId) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === "." || runId === "..")
     throw new IdiomError(
       "exploration run must be a simple run ID beneath .idiom/reports"
     );
-  const reports2 = resolve66(projectDirectory, ".idiom", "reports");
-  const directory = resolve66(reports2, runId);
+  const reports2 = resolve67(projectDirectory, ".idiom", "reports");
+  const directory = resolve67(reports2, runId);
   const escaped = relative42(reports2, directory);
   if (escaped.startsWith("..") || isAbsolute21(escaped))
     throw new IdiomError("exploration run must remain beneath .idiom/reports");
   return directory;
 }
 function contained4(directory, item) {
-  const path = resolve66(directory, item);
+  const path = resolve67(directory, item);
   const escaped = relative42(directory, path);
   if (escaped.startsWith("..") || isAbsolute21(escaped))
     throw new IdiomError(
@@ -125701,7 +126905,7 @@ async function parse9(path, unknownRun) {
 }
 async function loadExplorationRun(options) {
   const lexicalRun = runPath(options.projectDirectory, options.runId);
-  const reportsDirectory = resolve66(
+  const reportsDirectory = resolve67(
     options.projectDirectory,
     ".idiom",
     "reports"
@@ -125890,7 +127094,7 @@ init_claude_code();
 init_errors();
 import { randomUUID as randomUUID19 } from "crypto";
 import { mkdir as mkdir34, rename as rename32, unlink as unlink2, writeFile as writeFile47 } from "fs/promises";
-import { resolve as resolve67 } from "path";
+import { resolve as resolve68 } from "path";
 
 // src/explore/schema.ts
 init_exploration();
@@ -126095,9 +127299,9 @@ function repairedDiagnostic(kind, value2) {
   return `repaired output returned ${shape(value2)}`;
 }
 async function preserveRejectedOutput(options) {
-  const directory = resolve67(options.evidence.runDirectory, "provider-output");
-  const target3 = resolve67(directory, `${options.kind}-rejected.json`);
-  const temporary = resolve67(
+  const directory = resolve68(options.evidence.runDirectory, "provider-output");
+  const target3 = resolve68(directory, `${options.kind}-rejected.json`);
+  const temporary = resolve68(
     directory,
     `.${options.kind}-rejected.${process.pid}.${randomUUID19()}.tmp`
   );
@@ -126180,7 +127384,7 @@ init_anthropic();
 init_claude_code();
 init_errors();
 import { readFile as readFile96, realpath as realpath22 } from "fs/promises";
-import { isAbsolute as isAbsolute22, relative as relative43, resolve as resolve68, sep as sep25 } from "path";
+import { isAbsolute as isAbsolute22, relative as relative43, resolve as resolve69, sep as sep25 } from "path";
 import Anthropic3 from "@anthropic-ai/sdk";
 
 // src/explore/prompt.ts
@@ -126283,7 +127487,7 @@ async function contained5(root2, requested) {
   if (isAbsolute22(requested) || requested.includes("\\") || requested.split("/").includes(".."))
     throw new IdiomError("provider requested an unsafe source path");
   const realRoot = await realpath22(root2);
-  const target3 = await realpath22(resolve68(realRoot, requested));
+  const target3 = await realpath22(resolve69(realRoot, requested));
   const escaped = relative43(realRoot, target3);
   if (escaped === "" || isAbsolute22(escaped) || escaped === ".." || escaped.startsWith(`..${sep25}`))
     throw new IdiomError(
@@ -126296,7 +127500,7 @@ async function mirrorManifest(root2, paths) {
   const absolute = [];
   const relativePaths = [];
   for (const path of paths) {
-    const realEntry = await realpath22(resolve68(path));
+    const realEntry = await realpath22(resolve69(path));
     const escaped = relative43(realRoot, realEntry);
     if (escaped === "" || isAbsolute22(escaped) || escaped === ".." || escaped.startsWith(`..${sep25}`))
       throw new IdiomError(
@@ -126555,7 +127759,7 @@ init_subscription_environment();
 init_errors();
 import { realpath as realpath23 } from "fs/promises";
 import { tmpdir as tmpdir11 } from "os";
-import { isAbsolute as isAbsolute23, relative as relative44, resolve as resolve69, sep as sep26 } from "path";
+import { isAbsolute as isAbsolute23, relative as relative44, resolve as resolve70, sep as sep26 } from "path";
 function structuredOutput2(source) {
   let envelope;
   try {
@@ -126582,7 +127786,7 @@ async function canonicalReadablePaths(root2, paths) {
   const realRoot = await realpath23(root2);
   const output2 = [];
   for (const item of paths) {
-    const realEntry = await realpath23(resolve69(item));
+    const realEntry = await realpath23(resolve70(item));
     const escaped = relative44(realRoot, realEntry);
     if (escaped === "" || isAbsolute23(escaped) || escaped === ".." || escaped.startsWith(`..${sep26}`))
       throw new IdiomError(
@@ -126875,7 +128079,7 @@ init_render3();
 init_spec();
 init_emit();
 import { access as access21, mkdir as mkdir35, readFile as readFile98, writeFile as writeFile49 } from "fs/promises";
-import { isAbsolute as isAbsolute24, join as join109, resolve as resolve70 } from "path";
+import { isAbsolute as isAbsolute24, join as join109, resolve as resolve71 } from "path";
 async function exists16(path) {
   try {
     await access21(path);
@@ -126897,7 +128101,7 @@ function lifecycleResolutionStatus(lineage) {
   return void 0;
 }
 function outputPath(out, cwd) {
-  return isAbsolute24(out) ? resolve70(out) : resolve70(cwd ?? process.cwd(), out);
+  return isAbsolute24(out) ? resolve71(out) : resolve71(cwd ?? process.cwd(), out);
 }
 function canonicalTicketOptions(catalog, record5, ticketDirectory) {
   const lineage = findCatalogLineage(catalog, record5.finding.id);
@@ -126958,7 +128162,7 @@ async function ticketsCommand(options) {
   const defaultRoot = join109(catalog.projectDirectory, ".autobuild", "tickets");
   const defaultTriage = join109(defaultRoot, "triage");
   const outputDirectory = options.out === void 0 ? defaultTriage : outputPath(options.out, options.cwd);
-  const trackerOutput = resolve70(outputDirectory) === resolve70(defaultTriage);
+  const trackerOutput = resolve71(outputDirectory) === resolve71(defaultTriage);
   const selected2 = options.findingIds === void 0 || options.findingIds.length === 0 ? catalog.findings : options.findingIds.map((id2) => findCatalogFinding(catalog, id2));
   const unique7 = new Map(
     selected2.map((record5) => {
@@ -127199,12 +128403,12 @@ init_findings();
 init_fingerprint();
 init_names();
 init_finding();
-import { relative as relative46, resolve as resolve71, sep as sep28 } from "path";
+import { relative as relative46, resolve as resolve72, sep as sep28 } from "path";
 function key3(tuple) {
   return `${tuple.state}\0${tuple.viewport}\0${tuple.colorScheme ?? "light"}`;
 }
 function reportPath2(root2, directory, path) {
-  return relative46(resolve71(root2), resolve71(directory, path)).split(sep28).join("/");
+  return relative46(resolve72(root2), resolve72(directory, path)).split(sep28).join("/");
 }
 async function publishExplorationRepairs(options) {
   const catalog = await loadReviewCatalog({
@@ -127492,7 +128696,7 @@ var ExplorationSession = class {
 // src/explore/validate.ts
 init_errors();
 import { readFile as readFile101 } from "fs/promises";
-import { resolve as resolve72 } from "path";
+import { resolve as resolve73 } from "path";
 import pixelmatch2 from "pixelmatch";
 import { PNG as PNG11 } from "pngjs";
 
@@ -127786,7 +128990,7 @@ async function dom(runDirectory, tuple) {
     throw new IdiomError(
       `capture tuple ${tuple.state}/${tuple.viewport} has no DOM artifact`
     );
-  return readFile101(resolve72(runDirectory, path), "utf8");
+  return readFile101(resolve73(runDirectory, path), "utf8");
 }
 async function screenshot(runDirectory, tuple) {
   if (tuple.screenshotPath === void 0)
@@ -127795,7 +128999,7 @@ async function screenshot(runDirectory, tuple) {
     );
   try {
     return PNG11.sync.read(
-      await readFile101(resolve72(runDirectory, tuple.screenshotPath))
+      await readFile101(resolve73(runDirectory, tuple.screenshotPath))
     );
   } catch (error) {
     throw new IdiomError(
@@ -127906,7 +129110,7 @@ import {
   lstat as lstat12,
   mkdir as mkdir38,
   mkdtemp as mkdtemp15,
-  readdir as readdir26,
+  readdir as readdir28,
   readFile as readFile102,
   readlink as readlink3,
   realpath as realpath24,
@@ -127922,7 +129126,7 @@ import {
   isAbsolute as isAbsolute25,
   join as join112,
   relative as relative47,
-  resolve as resolve73,
+  resolve as resolve74,
   sep as sep29
 } from "path";
 import { promisify as promisify10 } from "util";
@@ -127954,7 +129158,7 @@ async function reflink(source, target3) {
 }
 async function copyTree(source, target3, root2 = source) {
   await mkdir38(target3, { recursive: true });
-  for (const entry2 of await readdir26(source, { withFileTypes: true })) {
+  for (const entry2 of await readdir28(source, { withFileTypes: true })) {
     const from = join112(source, entry2.name);
     const relativePath4 = relative47(root2, from);
     if (excludedRuntime(relativePath4) || EXCLUDED_ROOTS.has(relativePath4))
@@ -127998,7 +129202,7 @@ function assertEditPath(path) {
 async function containedRegular(root2, path) {
   assertEditPath(path);
   const realRoot = await realpath24(root2);
-  const target3 = resolve73(realRoot, path);
+  const target3 = resolve74(realRoot, path);
   let status2;
   try {
     status2 = await lstat12(target3);
@@ -128192,7 +129396,7 @@ async function exploreCommand(options) {
     throw new IdiomError(
       `baseline exploration capture failed ${baselineCapture.counts.failed} declared tuple(s)`
     );
-  const runDirectory = resolve74(baselineCapture.runDirectory);
+  const runDirectory = resolve75(baselineCapture.runDirectory);
   const baseline = await loadCaptureRun(loadedOptions(context2, runDirectory));
   const createWorkspace = dependencies?.workspace ?? createExplorationWorkspace;
   let workspace;
@@ -128592,7 +129796,7 @@ async function exploreCommand(options) {
 init_resolve();
 init_run_lifecycle();
 init_errors();
-import { readdir as readdir27 } from "fs/promises";
+import { readdir as readdir29 } from "fs/promises";
 import { join as join114 } from "path";
 init_artifacts2();
 init_artifacts4();
@@ -128611,7 +129815,7 @@ function assertGrid(label9, tuples, expected) {
 async function assertLegacySteeringIsUnambiguous(projectDirectory, question) {
   let entries3;
   try {
-    entries3 = await readdir27(join114(projectDirectory, ".idiom", "reports"));
+    entries3 = await readdir29(join114(projectDirectory, ".idiom", "reports"));
   } catch {
     return;
   }
@@ -130154,7 +131358,7 @@ init_silence();
 init_validation();
 init_learn();
 import { lstat as lstat17, mkdir as mkdir51, readFile as readFile129, rm as rm49, writeFile as writeFile63 } from "fs/promises";
-import { join as join147, resolve as resolve85 } from "path";
+import { join as join147, resolve as resolve86 } from "path";
 
 // src/commands/learn-import.ts
 init_errors();
@@ -130168,12 +131372,12 @@ import {
   isAbsolute as isAbsolute30,
   join as join146,
   relative as relative61,
-  resolve as resolve84,
+  resolve as resolve85,
   sep as sep32
 } from "path";
 
 // src/learn/import-table.ts
-init_types2();
+init_types();
 init_errors();
 init_misses();
 var importRoles = [
@@ -130457,7 +131661,7 @@ async function isFile2(path) {
   }
 }
 async function resolveImportName(value2, entries3, cwd) {
-  const name = await isFile2(resolve84(cwd, value2)) || /\.(?:md|markdown)$/i.test(value2) ? importNameOf(value2) : importNameOf(`${value2}.md`);
+  const name = await isFile2(resolve85(cwd, value2)) || /\.(?:md|markdown)$/i.test(value2) ? importNameOf(value2) : importNameOf(`${value2}.md`);
   if (entries3.some((entry2) => entry2.import?.name === name)) return name;
   const known = [
     ...new Set(entries3.flatMap((entry2) => entry2.import?.name ?? []))
@@ -130546,7 +131750,7 @@ async function learnImportCommand(options) {
   const { projectDirectory, flows } = await validateProject(options);
   if (options.flow !== void 0 && !flows.some((record5) => record5.flow.id === options.flow))
     throw new IdiomError(`no flow ${JSON.stringify(options.flow)}`);
-  const path = resolve84(options.cwd ?? process.cwd(), options.file);
+  const path = resolve85(options.cwd ?? process.cwd(), options.file);
   let text7;
   try {
     text7 = await readFile128(path, "utf8");
@@ -131102,7 +132306,7 @@ async function learnFixtureCommand(options) {
   if (!options.out.trim())
     throw new IdiomError("pass --out <dir> for the fixture");
   const directory = join147(
-    resolve85(options.cwd ?? process.cwd(), options.out),
+    resolve86(options.cwd ?? process.cwd(), options.out),
     entry2.id
   );
   const paths = [
@@ -131431,7 +132635,7 @@ function renderConfirm(outcomes) {
 init_probe();
 init_build();
 import { readFile as readFile130 } from "fs/promises";
-import { basename as basename26, relative as relative63, resolve as resolve87 } from "path";
+import { basename as basename26, relative as relative63, resolve as resolve88 } from "path";
 
 // src/digest/render.ts
 init_render2();
@@ -131710,7 +132914,7 @@ init_spec();
 init_ledger();
 import { createHash as createHash38 } from "crypto";
 import { mkdir as mkdir53, stat as stat25, writeFile as writeFile65 } from "fs/promises";
-import { basename as basename25, dirname as dirname57, join as join149, relative as relative62, resolve as resolve86, sep as sep33 } from "path";
+import { basename as basename25, dirname as dirname57, join as join149, relative as relative62, resolve as resolve87, sep as sep33 } from "path";
 var unique6 = (values) => [...new Set(values)];
 var sameSet = (left, right) => unique6(left).sort().join("\0") === unique6(right).sort().join("\0");
 var code3 = (value2) => `\`${value2}\``;
@@ -132129,7 +133333,7 @@ async function fileToDirectory(options) {
     replaceEntry(ledger, entry2, next);
     return outcome3;
   }
-  const existing = resolve86(projectDirectory, entry2.ticket);
+  const existing = resolve87(projectDirectory, entry2.ticket);
   const rendered = render(item, {
     // The file keeps its name; its front matter id stays the filename's.
     id: basename25(existing, ".md"),
@@ -132493,10 +133697,20 @@ async function nightlyCommand(options) {
     const file = validated.flows.find((entry2) => entry2.flow.id === id2)?.file;
     return file === void 0 ? void 0 : relative63(projectDirectory, file);
   };
+  let signalled = false;
   for (const flow of flows) {
+    if (signalled) {
+      unchecked.push({
+        flow,
+        cause: "interrupted",
+        detail: "run interrupted before this flow started"
+      });
+      continue;
+    }
     try {
       const { summary: summary2, review } = await check({
         flow,
+        salvageInterrupted: true,
         project: projectDirectory,
         cwd: options.cwd,
         sinceBaseline: true,
@@ -132505,6 +133719,7 @@ async function nightlyCommand(options) {
         recordAgentCheck: false,
         dependencies: options.dependencies
       });
+      if (summary2.interruption?.reason === "signal") signalled = true;
       const findings = findingSchema.array().parse(JSON.parse(await readFile130(review.findingsPath, "utf8")));
       inputs.push(clusterInputsFromCheck(summary2, review, findings));
       appStarted = true;
@@ -132541,7 +133756,7 @@ async function nightlyCommand(options) {
         flow,
         status: "checked",
         newFindings: summary2.findings.length,
-        ...summary2.verdict === "deferred" ? { deferred: true } : {},
+        ...summary2.verdict === "deferred" || summary2.erroredStates?.length ? { deferred: true } : {},
         ...summary2.probeCoverage === void 0 ? {} : { probeCoverage: summary2.probeCoverage }
       });
     } catch (error) {
@@ -132663,7 +133878,7 @@ async function resolveFiling(input) {
       throw new IdiomError(
         `invalid label ${JSON.stringify(label9)}: start with a letter or digit and use only letters, digits, :, ., _ or -`
       );
-  const outDirectory = options.out !== void 0 ? resolve87(options.cwd ?? process.cwd(), options.out) : resolve87(projectDirectory, config?.out ?? NIGHTLY_DEFAULT_OUT);
+  const outDirectory = options.out !== void 0 ? resolve88(options.cwd ?? process.cwd(), options.out) : resolve88(projectDirectory, config?.out ?? NIGHTLY_DEFAULT_OUT);
   const sink = await resolveSink({
     tracker: options.tracker ?? "auto",
     projectDirectory,
@@ -132817,7 +134032,7 @@ init_project2();
 init_record5();
 import { randomUUID as randomUUID25 } from "crypto";
 import { mkdir as mkdir54, readFile as readFile132, rename as rename43, rm as rm51, writeFile as writeFile67 } from "fs/promises";
-import { join as join151, resolve as resolve89 } from "path";
+import { join as join151, resolve as resolve90 } from "path";
 import { PNG as PNG13 } from "pngjs";
 
 // src/receipt/render.ts
@@ -132954,7 +134169,7 @@ async function receiptCommand(options) {
       }
     })
   )).filter((t) => t !== void 0);
-  const output2 = resolve89(projectDirectory, options.out ?? ".idiom/receipt");
+  const output2 = resolve90(projectDirectory, options.out ?? ".idiom/receipt");
   await mkdir54(output2, { recursive: true });
   const markdownPath2 = join151(output2, "receipt.md"), htmlPath = join151(output2, "receipt.html");
   for (const [path, content] of [
@@ -132982,7 +134197,7 @@ async function receiptCommand(options) {
 // src/commands/reference.ts
 init_run3();
 init_validation();
-import { resolve as resolve90 } from "path";
+import { resolve as resolve91 } from "path";
 function polarity(anti) {
   return anti === true ? "anti-reference" : "reference";
 }
@@ -132991,7 +134206,7 @@ async function addReferenceCommand(options) {
   return await addReference({
     projectDirectory: validated.projectDirectory,
     project: validated.project,
-    cwd: resolve90(options.cwd ?? process.cwd()),
+    cwd: resolve91(options.cwd ?? process.cwd()),
     name: options.name,
     note: options.note,
     url: options.url,
@@ -133022,7 +134237,7 @@ init_run_lifecycle();
 init_errors();
 init_project2();
 import { spawn as spawn7 } from "child_process";
-import { lstat as lstat18, readdir as readdir37 } from "fs/promises";
+import { lstat as lstat18, readdir as readdir39 } from "fs/promises";
 import { join as join152 } from "path";
 function validateRunId(runId) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === "." || runId === "..") {
@@ -133068,7 +134283,7 @@ async function resolveHtmlReport(options) {
   }
   let entries3;
   try {
-    entries3 = await readdir37(reportsDirectory, { withFileTypes: true });
+    entries3 = await readdir39(reportsDirectory, { withFileTypes: true });
   } catch {
     throw new IdiomError(
       `no HTML reports found beneath ${reportsDirectory}; run idiom review or idiom verify first`
@@ -133166,7 +134381,7 @@ init_crops();
 init_findings();
 init_run2();
 import { readFile as readFile133 } from "fs/promises";
-import { join as join153, resolve as resolve91 } from "path";
+import { join as join153, resolve as resolve92 } from "path";
 var DEFAULT_MAX_FINDINGS = 10;
 function numberedLines(source) {
   const lines3 = source.split(/\r\n?|\n/);
@@ -133175,7 +134390,7 @@ function numberedLines(source) {
 }
 async function readInput(cwd, path, label9) {
   try {
-    return { path, text: await readFile133(resolve91(cwd, path), "utf8") };
+    return { path, text: await readFile133(resolve92(cwd, path), "utf8") };
   } catch (error) {
     throw new IdiomError(
       `cannot read ${label9} ${path}: ${error instanceof Error ? error.message : String(error)}`
@@ -133206,7 +134421,7 @@ function defaultRunName3(now2) {
   return now2.toISOString().replaceAll(":", "-").replaceAll(".", "-");
 }
 async function runPageReview(options) {
-  const cwd = resolve91(options.cwd ?? process.cwd());
+  const cwd = resolve92(options.cwd ?? process.cwd());
   const directory = resolveProjectArgument(options.project, cwd);
   const projectDirectory = await findOptionalProjectDirectory(directory);
   const project = projectDirectory === void 0 ? void 0 : (await validateProjectConfiguration({ project: projectDirectory })).project;
@@ -133219,7 +134434,7 @@ async function runPageReview(options) {
     page: project?.checks.page ?? {}
   });
   const configuration = createQuickConfiguration([options.url], {
-    design: options.design === void 0 ? void 0 : /^https?:/i.test(designSourceSchema.parse(options.design)) ? options.design : resolve91(cwd, options.design),
+    design: options.design === void 0 ? void 0 : /^https?:/i.test(designSourceSchema.parse(options.design)) ? options.design : resolve92(cwd, options.design),
     flowId: "page-review",
     title: "Page review",
     colorSchemes: ["light"],
@@ -133231,7 +134446,7 @@ async function runPageReview(options) {
     checks.page = { ...checks.page, brief: { text: brief.text } };
   const now2 = options.dependencies?.capture?.now ?? (() => /* @__PURE__ */ new Date());
   const startedAt2 = now2();
-  const finalDirectory = options.out === void 0 ? join153(directory, "idiom-page-reviews", defaultRunName3(startedAt2)) : resolve91(directory, options.out);
+  const finalDirectory = options.out === void 0 ? join153(directory, "idiom-page-reviews", defaultRunName3(startedAt2)) : resolve92(directory, options.out);
   const { runDirectory, loaded, reviewed, counts } = await captureLiteralPages({
     directory,
     finalDirectory,
@@ -134070,7 +135285,7 @@ init_record2();
 init_misses();
 init_ledger();
 import { access as access24 } from "fs/promises";
-import { join as join158, resolve as resolve92 } from "path";
+import { join as join158, resolve as resolve93 } from "path";
 init_artifacts2();
 init_validation();
 
@@ -134239,7 +135454,7 @@ async function loadScorecardInputs(options) {
   const { projectDirectory } = options;
   const git2 = options.git ?? readGit;
   const warnings = [];
-  const runRoots = [resolve92(projectDirectory, ".idiom", "reports")];
+  const runRoots = [resolve93(projectDirectory, ".idiom", "reports")];
   const watchRoot = await watchReportRoot(projectDirectory, git2);
   if (watchRoot !== void 0) runRoots.push(watchRoot);
   const runs = [];
@@ -134380,7 +135595,7 @@ init_write();
 init_project2();
 import { createHash as createHash40 } from "crypto";
 import { mkdir as mkdir57, readFile as readFile139, stat as stat27 } from "fs/promises";
-import { join as join160, resolve as resolve93 } from "path";
+import { join as join160, resolve as resolve94 } from "path";
 import { createInterface as createInterface9 } from "readline";
 
 // src/start/answers.ts
@@ -134466,7 +135681,7 @@ init_surface_kind3();
 init_facts();
 init_extract2();
 init_templates();
-import { readdir as readdir38, readFile as readFile138, stat as stat26 } from "fs/promises";
+import { readdir as readdir40, readFile as readFile138, stat as stat26 } from "fs/promises";
 import { join as join159 } from "path";
 import loadConfig2 from "tailwindcss-v3/loadConfig.js";
 
@@ -134740,7 +135955,7 @@ _Source: ${values["anti-references"].source}._` : open5("Add explicit product-sp
 
 // src/start/facts.ts
 var clip5 = (text7, n = 300) => text7.length > n ? `${text7.slice(0, n - 1)}\u2026` : text7;
-var entries2 = async (path) => (await readdir38(path, { withFileTypes: true }).catch(() => [])).sort(
+var entries2 = async (path) => (await readdir40(path, { withFileTypes: true }).catch(() => [])).sort(
   (a, b) => a.name.localeCompare(b.name)
 );
 async function read2(root2, path) {
@@ -135116,7 +136331,7 @@ async function startCommand(options = {}) {
   if (options.answers) {
     try {
       reply = await readFile139(
-        resolve93(options.cwd ?? process.cwd(), options.answers),
+        resolve94(options.cwd ?? process.cwd(), options.answers),
         "utf8"
       );
     } catch {
@@ -135505,14 +136720,14 @@ init_turn_end_blocking();
 import { createHash as createHash41 } from "crypto";
 import {
   mkdir as mkdir61,
-  readdir as readdir40,
+  readdir as readdir42,
   readFile as readFile142,
   rename as rename47,
   rm as rm53,
   writeFile as writeFile73
 } from "fs/promises";
 import { tmpdir as tmpdir15 } from "os";
-import { join as join165, relative as relative67, resolve as resolve96 } from "path";
+import { join as join165, relative as relative67, resolve as resolve97 } from "path";
 var MAX_DEADLINE_MS = 108e3;
 var DEADLINE_SLACK_MS = 15e3;
 var SETTLE_GRACE_MS = 3e3;
@@ -135775,7 +136990,7 @@ function classifyChangedCheck(result2, failOn, cwd) {
   };
 }
 function displayed(cwd, path) {
-  const absolute = resolve96(cwd, path);
+  const absolute = resolve97(cwd, path);
   const local = relative67(cwd, absolute);
   return local.startsWith("..") ? absolute : local;
 }
@@ -135813,7 +137028,7 @@ async function projectTurnEnd(projectDirectory, options, dependencies) {
     line: "",
     mode
   };
-  const manifests = await readdir40(
+  const manifests = await readdir42(
     join165(projectDirectory, ".idiom", "flows")
   ).catch(() => []);
   if (!manifests.some((name) => name.endsWith(".json"))) return reminder;
@@ -135929,8 +137144,8 @@ async function boundedLoosened(task) {
   try {
     return await Promise.race([
       task.catch(() => []),
-      new Promise((resolve106) => {
-        timer = setTimeout(() => resolve106([]), LOOSENED_DEADLINE_MS);
+      new Promise((resolve107) => {
+        timer = setTimeout(() => resolve107([]), LOOSENED_DEADLINE_MS);
         timer.unref();
       })
     ]);
@@ -135965,7 +137180,7 @@ async function settleSkipped(result2, persistence) {
   }));
   return result2;
 }
-async function settle(mode, classified, settings, persistence, bare = false) {
+async function settle(mode, classified, settings, persistence, bare3 = false) {
   switch (classified.kind) {
     case "busy-host":
       return settleSkipped(
@@ -136018,7 +137233,7 @@ async function settle(mode, classified, settings, persistence, bare = false) {
       return { rounds: round5, open: open7, digest: digest3, settled: !block };
     });
     if (recorded && block)
-      return failResult(mode, classified, round5, settings.rounds, bare);
+      return failResult(mode, classified, round5, settings.rounds, bare3);
     return {
       status: "open",
       block: false,
@@ -136038,7 +137253,7 @@ async function settle(mode, classified, settings, persistence, bare = false) {
   const after = await persistence.read();
   if (!(classified.kind === "pass" && after?.published))
     await persistence.write((record5) => ({
-      rounds: bare && classified.kind === "pass" ? 0 : record5?.rounds ?? 0,
+      rounds: bare3 && classified.kind === "pass" ? 0 : record5?.rounds ?? 0,
       open: 0,
       digest: digest3,
       settled: true
@@ -136051,7 +137266,7 @@ async function settle(mode, classified, settings, persistence, bare = false) {
     mode
   };
 }
-function failResult(mode, classified, round5, rounds, bare) {
+function failResult(mode, classified, round5, rounds, bare3) {
   const line4 = turnEndLine({
     kind: "fail",
     failing: classified.failing,
@@ -136070,7 +137285,7 @@ function failResult(mode, classified, round5, rounds, bare) {
       rounds,
       findings: classified.findings,
       reportPaths: classified.reportPaths,
-      bare
+      bare: bare3
     }),
     findings: classified.findings,
     reportPaths: classified.reportPaths,
@@ -136113,7 +137328,7 @@ async function writeBareState(path, state) {
   const sessions = Object.entries(state.sessions).filter(([, entry2]) => typeof entry2?.at === "number" && entry2.at > week).sort((left, right) => right[1].at - left[1].at).slice(0, 64);
   const serialized = `${JSON.stringify({ version: 1, sessions: Object.fromEntries(sessions) })}
 `;
-  const directory = resolve96(path, "..");
+  const directory = resolve97(path, "..");
   await mkdir61(directory, { recursive: true });
   const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -136125,7 +137340,7 @@ async function writeBareState(path, state) {
 }
 async function pruneReports(directory) {
   try {
-    const entries3 = (await readdir40(directory)).sort();
+    const entries3 = (await readdir42(directory)).sort();
     await Promise.all(
       entries3.slice(0, Math.max(0, entries3.length - BARE_REPORTS_KEPT)).map(
         (entry2) => rm53(join165(directory, entry2), { recursive: true, force: true })
@@ -136139,7 +137354,7 @@ async function touchedRoutes(tree2, files2) {
   const routes = /* @__PURE__ */ new Set();
   for (const file of files2)
     for (const root2 of roots) {
-      const route = routeForFile(root2, resolve96(tree2, file));
+      const route = routeForFile(root2, resolve97(tree2, file));
       if (route !== void 0 && !route.includes("[")) routes.add(route);
     }
   return [...routes].slice(0, MAX_ROUTES);
@@ -136315,11 +137530,11 @@ init_blocking();
 import {
   copyFile as copyFile10,
   mkdir as mkdir62,
-  readdir as readdir41,
+  readdir as readdir43,
   readFile as readFile144,
   writeFile as writeFile74
 } from "fs/promises";
-import { basename as basename31, join as join166, resolve as resolve98 } from "path";
+import { basename as basename31, join as join166, resolve as resolve99 } from "path";
 
 // src/fix/handoff/fix.ts
 var measuredProperty = {
@@ -136563,7 +137778,7 @@ init_misses();
 init_rules2();
 init_law();
 import { readFile as readFile143 } from "fs/promises";
-import { resolve as resolve97 } from "path";
+import { resolve as resolve98 } from "path";
 async function loadDirectorSources(projectDirectory, designFile = "DESIGN.md") {
   const learned = await readLearnedLog(projectDirectory).catch(() => []);
   const rules = await readRules(projectDirectory).catch(
@@ -136577,7 +137792,7 @@ async function loadDirectorSources(projectDirectory, designFile = "DESIGN.md") {
   let design = [];
   try {
     design = parseRulingBlocks(
-      await readFile143(resolve97(projectDirectory, designFile), "utf8")
+      await readFile143(resolve98(projectDirectory, designFile), "utf8")
     ).resolutions;
   } catch {
   }
@@ -136648,7 +137863,7 @@ var severityOrder7 = {
 async function readRounds(dir) {
   let names2 = [];
   try {
-    names2 = await readdir41(dir);
+    names2 = await readdir43(dir);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
@@ -136739,7 +137954,7 @@ function handoffFinding(options) {
   };
 }
 async function writeHandoffRound(options) {
-  const dir = resolve98(options.cwd, options.dir);
+  const dir = resolve99(options.cwd, options.dir);
   const previous = await readRounds(dir);
   const number4 = options.checked === void 0 ? 0 : previous.length === 0 ? 0 : Math.max(...previous.map((round6) => round6.round)) + 1;
   const head = options.head ?? await readGit(options.cwd, ["rev-parse", "HEAD"]).then((value2) => value2.trim()).catch(() => "HEAD");
@@ -136794,7 +138009,7 @@ async function writeHandoffRound(options) {
           const name = `${finding2.id}-${basename31(crop)}`;
           try {
             await copyFile10(
-              resolve98(options.cwd, crop),
+              resolve99(options.cwd, crop),
               join166(roundDir, "crops", name)
             );
             crops.push(`round-${number4}/crops/${name}`);
@@ -137107,7 +138322,7 @@ function consentLine(outcome2) {
 
 // src/maintainer-report/document.ts
 import { readFile as readFile146 } from "fs/promises";
-import { join as join168, resolve as resolve99 } from "path";
+import { join as join168, resolve as resolve100 } from "path";
 init_log();
 init_version();
 init_misses();
@@ -137140,7 +138355,7 @@ async function decisionCounts(projectDirectory) {
   const decisions = await readDecisionLog(projectDirectory).catch(() => []);
   if (decisions.length === 0) return void 0;
   const rules = /* @__PURE__ */ new Map();
-  const reports2 = resolve99(projectDirectory, ".idiom", "reports");
+  const reports2 = resolve100(projectDirectory, ".idiom", "reports");
   const names2 = await runNamesNewestFirst(reports2);
   for (const name of names2.slice(0, DECISION_RUNS)) {
     let items;
@@ -137373,7 +138588,7 @@ import { randomBytes as randomBytes4 } from "crypto";
 import {
   mkdir as mkdir63,
   open as open6,
-  readdir as readdir42,
+  readdir as readdir44,
   readFile as readFile147,
   rename as rename49,
   rm as rm54,
@@ -137405,7 +138620,7 @@ async function writeAtomic2(path, text7) {
 }
 async function queuedFiles(directory) {
   try {
-    return (await readdir42(directory)).filter((name) => ENTRY.test(name)).sort();
+    return (await readdir44(directory)).filter((name) => ENTRY.test(name)).sort();
   } catch {
     return [];
   }
@@ -137637,7 +138852,7 @@ async function sendQueued(options) {
 // src/maintainer-report/stack.ts
 init_version2();
 import { realpathSync as realpathSync2 } from "fs";
-import { basename as basename32, relative as relative68, resolve as resolve100, sep as sep36 } from "path";
+import { basename as basename32, relative as relative68, resolve as resolve101, sep as sep36 } from "path";
 import { fileURLToPath as fileURLToPath4 } from "url";
 var MAX_FRAMES = 30;
 var SAFE_NAME = /^[\w$.<> ]{1,80}$/;
@@ -137645,7 +138860,7 @@ function real(path) {
   try {
     return realpathSync2(path);
   } catch {
-    return resolve100(path);
+    return resolve101(path);
   }
 }
 function filePath(location2) {
@@ -137812,7 +139027,7 @@ init_interaction();
 
 // src/rate/hint.ts
 import { readFile as readFile148, stat as stat30 } from "fs/promises";
-import { join as join170, resolve as resolve101 } from "path";
+import { join as join170, resolve as resolve102 } from "path";
 init_project2();
 
 // src/rate/person.ts
@@ -137871,7 +139086,7 @@ async function storedFindings(directories2, since2) {
 function createRateHint(options = {}) {
   let session;
   const now2 = options.now ?? Date.now;
-  const cwd = resolve101(options.cwd ?? process.cwd());
+  const cwd = resolve102(options.cwd ?? process.cwd());
   return {
     start(command, startOptions) {
       if (!HINT_COMMANDS.has(command) || startOptions.json) return;
@@ -137900,7 +139115,7 @@ function createRateHint(options = {}) {
         if (!check.person) return;
         let directories2;
         if (command === "quick") {
-          if (out !== void 0) directories2 = [resolve101(start, out)];
+          if (out !== void 0) directories2 = [resolve102(start, out)];
           else {
             if (projectDirectory !== void 0) return;
             const root2 = join170(start, "idiom-quick-reports");
@@ -137926,7 +139141,7 @@ init_summary();
 init_errors();
 init_presentation();
 import { readFile as readFile149, stat as stat31 } from "fs/promises";
-import { basename as basename33, join as join171, resolve as resolve102 } from "path";
+import { basename as basename33, join as join171, resolve as resolve103 } from "path";
 init_project2();
 init_artifacts2();
 init_finding();
@@ -137976,7 +139191,7 @@ async function resolveRateRun(options) {
   if (options.runId !== void 0) {
     const candidates = [
       ...isSimpleRunId(options.runId) ? [join171(root2, options.runId)] : [],
-      resolve102(options.cwd, options.runId)
+      resolve103(options.cwd, options.runId)
     ];
     for (const runDirectory of candidates) {
       if (!await isDirectory2(runDirectory)) continue;
@@ -138006,7 +139221,7 @@ function evidencePath2(finding2, run2, cwd) {
   const screenshot2 = finding2.evidence.screenshots.find((path) => path.includes("/crops/")) ?? finding2.evidence.screenshots[0];
   return displayPath(
     cwd,
-    resolve102(run2.runDirectory, screenshot2 ?? "report.html")
+    resolve103(run2.runDirectory, screenshot2 ?? "report.html")
   );
 }
 function whyText(finding2) {
@@ -138152,7 +139367,7 @@ Rated ${count8} (${real2} real, ${wrong} wrong, ${unsure} unsure), skipped ${sum
 
 // src/receipt/build.ts
 init_coordinate();
-init_types2();
+init_types();
 init_pending();
 init_record2();
 init_blocking();
@@ -138181,14 +139396,17 @@ function coverage2(flow, c) {
 }
 function gateReceipt(o) {
   const deferred = o.checked.some((e) => e.summary.verdict === "deferred");
+  const errored = o.checked.some(
+    (e) => (e.summary.erroredStates?.length ?? 0) > 0
+  );
   const blockers = blockingFindings(o.gated, o);
   const pending2 = o.gatedDecisions.length;
   const allPending = mergePending(
     o.checked.flatMap((e) => e.summary.decisionNeeded ?? [])
   );
   const verdictBinds = o.verdict !== void 0 && (o.deferredPolicy === "fail" || (o.verdict.loosened?.length ?? 0) > 0 || (o.verdict.unjudgedStates?.length ?? 0) > 0);
-  const exitCode = deferred && o.deferredPolicy === "fail" ? 3 : blockers.length ? 1 : verdictBinds ? 3 : pending2 && o.failOn !== "never" ? 4 : 0;
-  const outcome2 = exitCode === 1 ? "failed" : exitCode === 4 ? "decision-needed" : deferred ? "deferred" : o.verdict ? "not-judged" : "passed";
+  const exitCode = deferred && o.deferredPolicy === "fail" ? 3 : blockers.length ? 1 : errored || verdictBinds ? 3 : pending2 && o.failOn !== "never" ? 4 : 0;
+  const outcome2 = exitCode === 1 ? "failed" : exitCode === 4 ? "decision-needed" : deferred && !errored ? "deferred" : errored || o.verdict ? "not-judged" : "passed";
   const notes = [
     ...deferred ? ["Capture incomplete: host or budget deferral"] : [],
     ...o.verdict ? [o.verdict.line] : [],
@@ -138765,7 +139983,8 @@ var defaultWatchSteps = {
       eligible2 += summary2.findings.filter(
         (finding2) => severityGateEligible(finding2, context2.filing.severity)
       ).length;
-      if (summary2.verdict === "deferred") deferred = true;
+      if (summary2.verdict === "deferred" || summary2.erroredStates?.length)
+        deferred = true;
       notRecorded ??= summary2.baselineNotRecorded?.message;
     }
     const conditions = result2.conditions.map(conditionLine).join("; ");
@@ -140517,6 +141736,7 @@ function createProgram(dependencies = {}, notices2 = createUpdateNotices(depende
           () => checkGate({
             ...options,
             stress: void 0,
+            salvageInterrupted: true,
             flow,
             changed,
             project: shared.project,
@@ -140702,6 +141922,7 @@ function createProgram(dependencies = {}, notices2 = createUpdateNotices(depende
           gated,
           gatedDecisions,
           decisionIds,
+          checked,
           failOn: options.failOn,
           failOnJudged: options.failOnJudged,
           deferred: options.deferred,
@@ -140717,6 +141938,7 @@ function createProgram(dependencies = {}, notices2 = createUpdateNotices(depende
           () => checkChanged({
             ...options,
             stress: void 0,
+            salvageInterrupted: true,
             flow,
             changed,
             project: shared.project,
@@ -140820,6 +142042,7 @@ function createProgram(dependencies = {}, notices2 = createUpdateNotices(depende
           throw new IdiomError(
             `check failed: ${failing2.length} new/open finding(s) at or above ${options.failOn}`
           );
+        handleErrored(checked, writeErr);
         return;
       }
       if (!flow)
@@ -140833,6 +142056,7 @@ function createProgram(dependencies = {}, notices2 = createUpdateNotices(depende
         () => checkCommand({
           flow,
           ref: options.ref,
+          salvageInterrupted: true,
           ...stress === void 0 ? {} : { stress },
           project: shared.project,
           cwd: dependencies.cwd,
@@ -140903,6 +142127,7 @@ function createProgram(dependencies = {}, notices2 = createUpdateNotices(depende
         throw new IdiomError(
           `check failed: ${failing.length} ${summary2.baseline !== void 0 || summary2.preExisting !== void 0 ? "new" : "open"} finding(s) at or above ${options.failOn}`
         );
+      handleErrored([{ flow, summary: summary2 }], writeErr);
     }
   );
   program.command("sweep").description(
@@ -142595,22 +143820,22 @@ ${result2.next}` : "Cancelled; no files changed."
   return program;
 }
 async function run(argv = process.argv, dependencies = {}) {
-  const bare = bareInvocation(argv.slice(2));
-  if (bare !== void 0) {
+  const bare3 = bareInvocation(argv.slice(2));
+  if (bare3 !== void 0) {
     const writeOut = lineWriter(
       dependencies.stdout ?? ((message4) => process.stdout.write(message4))
     );
     const report = await nextSteps({
-      project: bare.project,
+      project: bare3.project,
       cwd: dependencies.cwd ?? process.cwd(),
       dependencies: dependencies.next
     });
     const interactive = dependencies.next?.interactive ?? process.stdout.isTTY === true;
-    if (bare.json || !interactive) writeOut(jsonPayload(report));
+    if (bare3.json || !interactive) writeOut(jsonPayload(report));
     else {
       writeOut(renderNext(report).join("\n"));
       const corrections = await bareCorrections(
-        resolveProjectArgument(bare.project, dependencies.cwd ?? process.cwd()),
+        resolveProjectArgument(bare3.project, dependencies.cwd ?? process.cwd()),
         dependencies.corrections
       );
       if (corrections !== void 0) writeOut(corrections);

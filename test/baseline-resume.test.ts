@@ -398,6 +398,24 @@ test("a state over capture.stateMaxMinutes fails alone and the others record", a
   );
   const recorded = await baselineTuples(out);
   expect(recorded.tuples.map((tuple) => tuple.state)).toEqual(["home", "home"]);
+  const validated = await validateProject({ project, flow: "home" });
+  const flow = validated.flows[0]?.flow;
+  if (flow === undefined) throw new Error("no flow");
+  const runId = (await runs(project)).at(-1)?.runId;
+  if (runId === undefined) throw new Error("no captured run");
+  const loaded = await loadRunTuples(
+    validated,
+    flow,
+    join(project, ".idiom/reports", runId),
+  );
+  expect(
+    loaded.tuples
+      .filter((tuple) => tuple.state === "slow")
+      .map((tuple) => tuple.failure),
+  ).toEqual([
+    expect.objectContaining({ stage: "state-budget", errored: true }),
+    expect.objectContaining({ stage: "state-budget", errored: true }),
+  ]);
 }, 180_000);
 
 // Unit coverage of the resume decisions, on hand-built records.
@@ -664,7 +682,7 @@ test("resume keeps final tuples only, never a state over its budget, and whole t
   ]);
 });
 
-test("the composed run rebuilds combinations.json from both runs, with or without an early copy", async () => {
+test("the composed run rebuilds combinations and preserves healthy carried layouts when a representative expires", async () => {
   const toggled = flowSchema.parse({
     id: "home",
     title: "Home",
@@ -700,7 +718,11 @@ test("the composed run rebuilds combinations.json from both runs, with or withou
     combination: label(open),
     sameAs: { state: closed, combination: label(closed) },
   });
-  for (const early of [true, false]) {
+  for (const { early, expired } of [
+    { early: true, expired: false },
+    { early: false, expired: false },
+    { early: true, expired: true },
+  ]) {
     const reports = await temporary("idiom-resume-reports-");
     const interrupted = await storedRun(
       reports,
@@ -727,6 +749,15 @@ test("the composed run rebuilds combinations.json from both runs, with or withou
           notes: ["a note"],
         }),
       );
+    const representative = join(interrupted.directory, closed, "desktop/light");
+    if (expired) {
+      await writeFile(join(representative, "screenshot.png"), "carried image");
+      await mkdir(join(representative, "design"));
+      await writeFile(
+        join(representative, "design/reference.png"),
+        "stale design",
+      );
+    }
     const remaining = all.slice(2);
     const partialRecord = record({
       runId: "partial",
@@ -737,8 +768,16 @@ test("the composed run rebuilds combinations.json from both runs, with or withou
       finalTuples: remaining,
     });
     const partial = await storedRun(reports, partialRecord, [
-      { coordinate: all[2] ?? coordinate("x") },
-      { coordinate: all[3] ?? coordinate("x"), layoutRepresentative: closed },
+      {
+        coordinate: all[2] ?? coordinate("x"),
+        ...(expired
+          ? { failure: { stage: "state-budget", message: "heap watchdog" } }
+          : {}),
+      },
+      {
+        coordinate: all[3] ?? coordinate("x"),
+        ...(expired ? {} : { layoutRepresentative: closed }),
+      },
     ]);
     await writeFile(
       join(partial.directory, "combinations.json"),
@@ -746,7 +785,7 @@ test("the composed run rebuilds combinations.json from both runs, with or withou
         version: 1,
         evidence: "per-combination",
         captured: 1,
-        collapsed: [collapsedEntry("dark")],
+        collapsed: expired ? [] : [collapsedEntry("dark")],
         notes: ["a note"],
       }),
     );
@@ -762,8 +801,10 @@ test("the composed run rebuilds combinations.json from both runs, with or withou
       await readFile(join(composed.directory, "combinations.json"), "utf8"),
     );
     expect(combinations).toMatchObject({
-      captured: 2,
-      collapsed: [collapsedEntry("light"), collapsedEntry("dark")],
+      captured: expired ? 4 : 2,
+      collapsed: expired
+        ? []
+        : [collapsedEntry("light"), collapsedEntry("dark")],
       notes: early ? ["a note"] : ["a note"],
     });
     expect(await readFile(join(composed.directory, "server.log"), "utf8")).toBe(
@@ -774,6 +815,28 @@ test("the composed run rebuilds combinations.json from both runs, with or withou
       selected: all,
       resumedFrom: ["interrupted", "partial"],
     });
+    if (expired) {
+      const victim = join(composed.directory, closed, "desktop/light");
+      const healthy = join(composed.directory, open, "desktop/light");
+      expect(
+        JSON.parse(await readFile(join(victim, "metadata.json"), "utf8")),
+      ).toMatchObject({
+        failure: { stage: "state-budget", message: "heap watchdog" },
+        expectations: { passed: false },
+        colorScheme: "light",
+      });
+      expect(await readdir(victim)).toEqual(["console.jsonl", "metadata.json"]);
+      expect(await readFile(join(healthy, "screenshot.png"), "utf8")).toBe(
+        "carried image",
+      );
+      expect(
+        JSON.parse(await readFile(join(healthy, "metadata.json"), "utf8"))
+          .layoutRepresentative,
+      ).toBeUndefined();
+      expect(
+        await readFile(join(representative, "screenshot.png"), "utf8"),
+      ).toBe("carried image");
+    }
   }
 });
 

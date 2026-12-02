@@ -14,7 +14,13 @@ import {
 import {
   assertCompleteRun,
   completeRunNames,
+  interruptedRunGranted,
 } from "../capture/run-lifecycle.js";
+import {
+  runProgress,
+  type UnfinishedTuple,
+  unfinishedMessage,
+} from "../capture/run-progress.js";
 import {
   loadRunRecord,
   timeoutDiagnosticSchema,
@@ -31,7 +37,7 @@ import {
   screenshotGeometrySchema,
 } from "../checks/artifact-schema.js";
 import { filmstripManifestSchema } from "../checks/filmstrip-schema.js";
-import type { CheckTuple } from "../checks/types.js";
+import { type CheckTuple, ERRORED_STAGE } from "../checks/types.js";
 import { loadDesignArtifacts } from "../design/artifacts.js";
 import { IdiomError } from "../errors.js";
 import { annotateDeclaredExpectations } from "../findings/settings.js";
@@ -612,6 +618,7 @@ export async function loadCaptureRun(options: {
   collapsedCount: number;
   build?: ProductionBuild;
   record?: import("../capture/run-record.js").RunRecord | undefined;
+  incomplete?: LoadedIncomplete | undefined;
 }> {
   const runDirectory = resolve(options.runDirectory);
   await assertCompleteRun(runDirectory);
@@ -626,6 +633,15 @@ export async function loadCaptureRun(options: {
   const runRecord = await loadRunRecord(runDirectory);
   if (runRecord && runRecord.flow !== options.expectedFlow)
     throw new IdiomError("run.json flow disagrees with requested flow");
+  // An interrupted run reaches here only inside check's salvage scope: load
+  // the tuples that finished and stand the rest in as unjudged.
+  const salvage =
+    runRecord?.status === "interrupted" && interruptedRunGranted(runDirectory)
+      ? { record: runRecord, progress: runProgress(runRecord) }
+      : undefined;
+  const finishedKeys = new Set(salvage?.progress.finished.map(captureTupleKey));
+  /** Finished tuples whose evidence did not load: they join the unfinished. */
+  const demoted = new Set<string>();
   const combinationsPath = join(runDirectory, "combinations.json");
   let collapsedTupleKeys: string[] = [];
   let combinations: z.infer<typeof combinationsReportSchema> | undefined;
@@ -678,7 +694,23 @@ export async function loadCaptureRun(options: {
       }
     }
   }
-  if (tupleDirectories.length === 0) {
+  if (salvage !== undefined) {
+    // Keep only finished tuples' directories, matched by their path.
+    const kept = tupleDirectories.filter((directory) => {
+      const [state, viewport, scheme] = relative(runDirectory, directory).split(
+        sep,
+      );
+      return salvage.record.selected.some(
+        (tuple) =>
+          tuple.state === state &&
+          tuple.viewport === viewport &&
+          (scheme === undefined || tuple.colorScheme === scheme) &&
+          finishedKeys.has(captureTupleKey(tuple)),
+      );
+    });
+    tupleDirectories.splice(0, tupleDirectories.length, ...kept);
+  }
+  if (tupleDirectories.length === 0 && salvage === undefined) {
     if (!(await exists(join(runDirectory, "baseline.md")))) {
       throw new IdiomError(
         `capture run has no tuple metadata: ${runDirectory}`,
@@ -717,261 +749,333 @@ export async function loadCaptureRun(options: {
       viewport: record.viewport.name,
       colorScheme: record.colorScheme ?? options.legacyColorScheme ?? "light",
     });
+  if (salvage !== undefined)
+    // A collapsed tuple reads its representative's evidence: both or neither.
+    for (const entry of records)
+      if (
+        entry.record.layoutRepresentative !== undefined &&
+        !finishedKeys.has(
+          recordKey(entry.record, entry.record.layoutRepresentative),
+        )
+      )
+        demoted.add(recordKey(entry.record));
   const recordsByKey = new Map(
-    records.map((entry) => [recordKey(entry.record), entry]),
+    records
+      .filter((entry) => !demoted.has(recordKey(entry.record)))
+      .map((entry) => [recordKey(entry.record), entry]),
   );
   for (const { directory, metadataPath, record } of records) {
-    if (runRecord) {
-      const viewport = runRecord.viewports.find(
-        (v) => v.name === record.viewport.name,
-      );
-      if (
-        record.source.commit !== runRecord.source.commit ||
-        record.source.dirty !== runRecord.source.dirty ||
-        !runRecord.selected.some(
-          (tuple) => captureTupleKey(tuple) === recordKey(record),
-        ) ||
-        viewport?.width !== record.viewport.width ||
-        viewport.height !== record.viewport.height
-      )
-        throw new IdiomError(
-          `run.json disagrees with capture metadata in ${metadataPath}`,
+    if (demoted.has(recordKey(record))) continue;
+    try {
+      if (runRecord) {
+        const viewport = runRecord.viewports.find(
+          (v) => v.name === record.viewport.name,
         );
-    }
-    if (record.flow.id !== options.expectedFlow) {
-      throw new IdiomError(
-        `stored capture flow ${JSON.stringify(record.flow.id)} does not match requested flow ${JSON.stringify(options.expectedFlow)}`,
-      );
-    }
-    if (storedCommit !== undefined && storedCommit !== record.source.commit) {
-      throw new IdiomError("stored capture tuples disagree on source commit");
-    }
-    if (
-      !first &&
-      (build?.kind !== record.build?.kind || build?.id !== record.build?.id)
-    )
-      throw new IdiomError(
-        "stored capture tuples disagree on production build",
-      );
-    first = false;
-    build = record.build;
-    storedCommit = record.source.commit;
-    const artifactNames = [
-      "metadata.json",
-      "screenshot.png",
-      "dom.html",
-      "console.jsonl",
-      "axe.json",
-      "observations.json",
-    ];
-    const present: Record<string, string> = {};
-    for (const name of artifactNames) {
-      const path = join(directory, name);
-      if (await exists(path)) present[name] = path;
-    }
-    if (record.layoutRepresentative !== undefined) {
-      const entry = combinations?.collapsed.find(
-        (entry) => captureTupleKey(entry) === recordKey(record),
-      );
-      const representative = recordsByKey.get(
-        recordKey(record, record.layoutRepresentative),
-      );
-      if (
-        combinations?.evidence !== "per-combination" ||
-        entry?.sameAs.state !== record.layoutRepresentative ||
-        representative === undefined ||
-        representative.record.layoutRepresentative !== undefined
-      )
+        if (
+          record.source.commit !== runRecord.source.commit ||
+          record.source.dirty !== runRecord.source.dirty ||
+          !runRecord.selected.some(
+            (tuple) => captureTupleKey(tuple) === recordKey(record),
+          ) ||
+          viewport?.width !== record.viewport.width ||
+          viewport.height !== record.viewport.height
+        )
+          throw new IdiomError(
+            `run.json disagrees with capture metadata in ${metadataPath}`,
+          );
+      }
+      if (record.flow.id !== options.expectedFlow) {
         throw new IdiomError(
-          `invalid layout representative in ${metadataPath}`,
-        );
-      const screenshot = join(representative.directory, "screenshot.png");
-      if (await exists(screenshot)) present["screenshot.png"] = screenshot;
-    }
-    if (record.failure === null) {
-      const missing = artifactNames.filter(
-        (name) => present[name] === undefined,
-      );
-      if (missing.length > 0) {
-        const coordinate = `${record.state.id}/${record.viewport.name}${record.colorSchemeAxis ? `/${record.colorScheme}` : ""}`;
-        throw new IdiomError(
-          `successful capture tuple ${coordinate} is stale or corrupt; missing ${missing.join(", ")}; recapture the flow`,
+          `stored capture flow ${JSON.stringify(record.flow.id)} does not match requested flow ${JSON.stringify(options.expectedFlow)}`,
         );
       }
-    }
-    // Optional: runs captured before action timelines load unchanged.
-    const timelinesCandidate = join(directory, "timelines.json");
-    if (await exists(timelinesCandidate))
-      present["timelines.json"] = timelinesCandidate;
-    const filmstripPath = join(directory, "filmstrips.json");
-    let filmstrips:
-      | import("../checks/filmstrip-schema.js").FilmstripManifest
-      | undefined;
-    if (await exists(filmstripPath)) {
-      const parsed = filmstripManifestSchema.safeParse(
-        await parseJson(filmstripPath),
-      );
-      if (!parsed.success)
+      if (storedCommit !== undefined && storedCommit !== record.source.commit) {
+        throw new IdiomError("stored capture tuples disagree on source commit");
+      }
+      if (
+        !first &&
+        (build?.kind !== record.build?.kind || build?.id !== record.build?.id)
+      )
         throw new IdiomError(
-          `invalid filmstrips in ${filmstripPath}: ${parsed.error.message}; recapture the flow`,
+          "stored capture tuples disagree on production build",
         );
-      filmstrips = parsed.data;
-      present["filmstrips.json"] = filmstripPath;
-      for (const action of filmstrips.actions)
-        for (const frame of action.frames)
-          if (frame.path) {
-            const path = join(directory, frame.path);
-            // resolve + realpath confinement is checked again before reading image bytes.
-            if (!(await exists(path)))
-              throw new IdiomError(
-                `missing filmstrip frame ${path}; recapture the flow`,
-              );
-            await assertEvidencePaths(runDirectory, [
-              reportPath(runDirectory, path),
-            ]);
-            present[frame.path] = path;
-          }
-    }
-    const consolePath = present["console.jsonl"];
-    const axePath = present["axe.json"];
-    const observationsPath = present["observations.json"];
-    const timelinesPath = present["timelines.json"];
-    const expectedStatus = options.expectedStatusByState?.get(record.state.id);
-    const url = documentUrl(record.url);
-    tuples.push({
-      ...(runRecord?.captureSettingsIdentity
-        ? { captureSettingsIdentity: runRecord.captureSettingsIdentity }
-        : {}),
-      ...(record.layoutRepresentative === undefined
-        ? {}
-        : { layoutRepresentative: record.layoutRepresentative }),
-      ...(record.combination === undefined
-        ? {}
-        : {
-            combination: record.combination.label,
-            combinationBase: record.combination.base,
-            combinationOptions: { ...record.combination.options },
-          }),
-      ...(record.state.from?.[0] === undefined
-        ? {}
-        : { from: record.state.from[0] }),
-      flow: record.flow.id,
-      state: record.state.id,
-      ...(record.state.formerIds === undefined
-        ? {}
-        : { formerStates: [...record.state.formerIds] }),
-      ...(record.state.siblingGroup !== undefined
-        ? { siblings: `sibling:${record.state.siblingGroup}` }
-        : record.state.group !== undefined
-          ? { siblings: `group:${record.flow.id}:${record.state.group}` }
-          : {}),
-      viewport: record.viewport.name,
-      colorScheme: record.colorScheme ?? options.legacyColorScheme ?? "light",
-      colorSchemeAxis: record.colorSchemeAxis ?? false,
-      ...(runRecord?.viewports.find(
-        (viewport) => viewport.name === record.viewport.name,
-      )?.intermediate === true
-        ? { intermediateWidth: true as const }
-        : {}),
-      ...stressTag(runRecord, record.viewport.name),
-      width: record.viewport.width,
-      height: record.viewport.height,
-      metadataPath: reportPath(runDirectory, metadataPath),
-      ...(present["screenshot.png"] === undefined
-        ? {}
-        : {
-            screenshotPath: reportPath(runDirectory, present["screenshot.png"]),
-          }),
-      artifactPaths: Object.values(present)
-        .map((path) => reportPath(runDirectory, path))
-        .sort(),
-      filmstrips,
-      commit: record.source.commit,
-      createdAt: record.timestamps.startedAt,
-      ...(observationsPath === undefined
-        ? {}
-        : {
-            observations: parseObservations(
-              await parseJson(observationsPath),
-              observationsPath,
-            ),
-          }),
-      ...(timelinesPath === undefined
-        ? {}
-        : {
-            timelines: parseTimelines(
-              await parseJson(timelinesPath),
-              timelinesPath,
-            ),
-          }),
-      ...(axePath === undefined
-        ? {}
-        : { axe: parseAxe(await parseJson(axePath), axePath) }),
-      console:
-        consolePath === undefined
-          ? []
-          : parseConsole(await readFile(consolePath, "utf8"), consolePath),
-      consoleAvailable: consolePath !== undefined,
-      ...(serverLog === undefined ? {} : { serverLog }),
-      ...(typeof record.documentUrl === "string"
-        ? { documentUrl: record.documentUrl }
-        : {}),
-      ...(record.consoleProvenance === true ? { consoleProvenance: true } : {}),
-      ...(typeof record.status === "number" &&
-      expectedStatus !== undefined &&
-      url !== undefined
-        ? {
-            documentResponse: {
-              url,
-              actualStatus: record.status,
-              expectedStatus,
-              ...(typeof record.documentUrl === "string"
-                ? { finalUrl: record.documentUrl }
-                : {}),
-            },
-          }
-        : {}),
-      mismatches: record.expectations.mismatches,
-      ...(record.screenshot === undefined
-        ? {}
-        : {
-            screenshotGeometry: record.screenshot,
-          }),
-      ...(record.failure === null
-        ? {}
-        : {
-            failure: {
-              stage: record.failure.stage,
-              message: record.failure.message,
-              ...(record.failure.timeout
-                ? { timeout: record.failure.timeout }
-                : {}),
-            },
-          }),
-      ...(record.platform === undefined || record.browserVersion === undefined
-        ? {}
-        : {
-            platform: {
-              ...record.platform,
-              browserVersion: record.browserVersion,
-            },
-          }),
-    });
-    const tuple = tuples.at(-1);
-    if (tuple && Array.isArray(record.designs) && record.designs.length) {
-      tuple.designs = [];
-      for (const raw of record.designs)
-        tuple.designs.push(await loadDesignArtifacts(runDirectory, raw, tuple));
-      tuple.design = tuple.designs[0];
-    } else if (record.design !== undefined && tuple)
-      tuple.design = await loadDesignArtifacts(
-        runDirectory,
-        record.design,
-        tuple,
+      first = false;
+      build = record.build;
+      storedCommit = record.source.commit;
+      const artifactNames = [
+        "metadata.json",
+        "screenshot.png",
+        "dom.html",
+        "console.jsonl",
+        "axe.json",
+        "observations.json",
+      ];
+      const present: Record<string, string> = {};
+      for (const name of artifactNames) {
+        const path = join(directory, name);
+        if (await exists(path)) present[name] = path;
+      }
+      if (record.layoutRepresentative !== undefined) {
+        const entry = combinations?.collapsed.find(
+          (entry) => captureTupleKey(entry) === recordKey(record),
+        );
+        const representative = recordsByKey.get(
+          recordKey(record, record.layoutRepresentative),
+        );
+        if (
+          combinations?.evidence !== "per-combination" ||
+          entry?.sameAs.state !== record.layoutRepresentative ||
+          representative === undefined ||
+          representative.record.layoutRepresentative !== undefined
+        )
+          throw new IdiomError(
+            `invalid layout representative in ${metadataPath}`,
+          );
+        const screenshot = join(representative.directory, "screenshot.png");
+        if (await exists(screenshot)) present["screenshot.png"] = screenshot;
+      }
+      if (record.failure === null) {
+        const missing = artifactNames.filter(
+          (name) => present[name] === undefined,
+        );
+        if (missing.length > 0) {
+          const coordinate = `${record.state.id}/${record.viewport.name}${record.colorSchemeAxis ? `/${record.colorScheme}` : ""}`;
+          throw new IdiomError(
+            `successful capture tuple ${coordinate} is stale or corrupt; missing ${missing.join(", ")}; recapture the flow`,
+          );
+        }
+      }
+      // Optional: runs captured before action timelines load unchanged.
+      const timelinesCandidate = join(directory, "timelines.json");
+      if (await exists(timelinesCandidate))
+        present["timelines.json"] = timelinesCandidate;
+      const filmstripPath = join(directory, "filmstrips.json");
+      let filmstrips:
+        | import("../checks/filmstrip-schema.js").FilmstripManifest
+        | undefined;
+      if (await exists(filmstripPath)) {
+        const parsed = filmstripManifestSchema.safeParse(
+          await parseJson(filmstripPath),
+        );
+        if (!parsed.success)
+          throw new IdiomError(
+            `invalid filmstrips in ${filmstripPath}: ${parsed.error.message}; recapture the flow`,
+          );
+        filmstrips = parsed.data;
+        present["filmstrips.json"] = filmstripPath;
+        for (const action of filmstrips.actions)
+          for (const frame of action.frames)
+            if (frame.path) {
+              const path = join(directory, frame.path);
+              // resolve + realpath confinement is checked again before reading image bytes.
+              if (!(await exists(path)))
+                throw new IdiomError(
+                  `missing filmstrip frame ${path}; recapture the flow`,
+                );
+              await assertEvidencePaths(runDirectory, [
+                reportPath(runDirectory, path),
+              ]);
+              present[frame.path] = path;
+            }
+      }
+      const consolePath = present["console.jsonl"];
+      const axePath = present["axe.json"];
+      const observationsPath = present["observations.json"];
+      const timelinesPath = present["timelines.json"];
+      const expectedStatus = options.expectedStatusByState?.get(
+        record.state.id,
       );
-    if (tuple && typeof record.designNotApplicable === "string")
-      tuple.designNotApplicable = record.designNotApplicable;
+      const url = documentUrl(record.url);
+      tuples.push({
+        ...(runRecord?.captureSettingsIdentity
+          ? { captureSettingsIdentity: runRecord.captureSettingsIdentity }
+          : {}),
+        ...(record.layoutRepresentative === undefined
+          ? {}
+          : { layoutRepresentative: record.layoutRepresentative }),
+        ...(record.combination === undefined
+          ? {}
+          : {
+              combination: record.combination.label,
+              combinationBase: record.combination.base,
+              combinationOptions: { ...record.combination.options },
+            }),
+        ...(record.state.from?.[0] === undefined
+          ? {}
+          : { from: record.state.from[0] }),
+        flow: record.flow.id,
+        state: record.state.id,
+        ...(record.state.formerIds === undefined
+          ? {}
+          : { formerStates: [...record.state.formerIds] }),
+        ...(record.state.siblingGroup !== undefined
+          ? { siblings: `sibling:${record.state.siblingGroup}` }
+          : record.state.group !== undefined
+            ? { siblings: `group:${record.flow.id}:${record.state.group}` }
+            : {}),
+        viewport: record.viewport.name,
+        colorScheme: record.colorScheme ?? options.legacyColorScheme ?? "light",
+        colorSchemeAxis: record.colorSchemeAxis ?? false,
+        ...(runRecord?.viewports.find(
+          (viewport) => viewport.name === record.viewport.name,
+        )?.intermediate === true
+          ? { intermediateWidth: true as const }
+          : {}),
+        ...stressTag(runRecord, record.viewport.name),
+        width: record.viewport.width,
+        height: record.viewport.height,
+        metadataPath: reportPath(runDirectory, metadataPath),
+        ...(present["screenshot.png"] === undefined
+          ? {}
+          : {
+              screenshotPath: reportPath(
+                runDirectory,
+                present["screenshot.png"],
+              ),
+            }),
+        artifactPaths: Object.values(present)
+          .map((path) => reportPath(runDirectory, path))
+          .sort(),
+        filmstrips,
+        commit: record.source.commit,
+        createdAt: record.timestamps.startedAt,
+        ...(observationsPath === undefined
+          ? {}
+          : {
+              observations: parseObservations(
+                await parseJson(observationsPath),
+                observationsPath,
+              ),
+            }),
+        ...(timelinesPath === undefined
+          ? {}
+          : {
+              timelines: parseTimelines(
+                await parseJson(timelinesPath),
+                timelinesPath,
+              ),
+            }),
+        ...(axePath === undefined
+          ? {}
+          : { axe: parseAxe(await parseJson(axePath), axePath) }),
+        console:
+          consolePath === undefined
+            ? []
+            : parseConsole(await readFile(consolePath, "utf8"), consolePath),
+        consoleAvailable: consolePath !== undefined,
+        ...(serverLog === undefined ? {} : { serverLog }),
+        ...(typeof record.documentUrl === "string"
+          ? { documentUrl: record.documentUrl }
+          : {}),
+        ...(record.consoleProvenance === true
+          ? { consoleProvenance: true }
+          : {}),
+        ...(typeof record.status === "number" &&
+        expectedStatus !== undefined &&
+        url !== undefined
+          ? {
+              documentResponse: {
+                url,
+                actualStatus: record.status,
+                expectedStatus,
+                ...(typeof record.documentUrl === "string"
+                  ? { finalUrl: record.documentUrl }
+                  : {}),
+              },
+            }
+          : {}),
+        mismatches: record.expectations.mismatches,
+        ...(record.screenshot === undefined
+          ? {}
+          : {
+              screenshotGeometry: record.screenshot,
+            }),
+        ...(record.failure === null
+          ? {}
+          : {
+              failure: {
+                stage: record.failure.stage,
+                message: record.failure.message,
+                ...(record.failure.timeout
+                  ? { timeout: record.failure.timeout }
+                  : {}),
+              },
+            }),
+        ...(record.platform === undefined || record.browserVersion === undefined
+          ? {}
+          : {
+              platform: {
+                ...record.platform,
+                browserVersion: record.browserVersion,
+              },
+            }),
+      });
+      const tuple = tuples.at(-1);
+      if (tuple && Array.isArray(record.designs) && record.designs.length) {
+        tuple.designs = [];
+        for (const raw of record.designs)
+          tuple.designs.push(
+            await loadDesignArtifacts(runDirectory, raw, tuple),
+          );
+        tuple.design = tuple.designs[0];
+      } else if (record.design !== undefined && tuple)
+        tuple.design = await loadDesignArtifacts(
+          runDirectory,
+          record.design,
+          tuple,
+        );
+      if (tuple && typeof record.designNotApplicable === "string")
+        tuple.designNotApplicable = record.designNotApplicable;
+    } catch (error) {
+      // A checkpoint snapshot that does not load is unjudged, not fatal.
+      if (salvage === undefined || !(error instanceof IdiomError)) throw error;
+      const key = recordKey(record);
+      demoted.add(key);
+      const at = tuples.findIndex(
+        (tuple) =>
+          captureTupleKey({
+            state: tuple.state,
+            viewport: tuple.viewport,
+            colorScheme:
+              tuple.colorScheme ?? options.legacyColorScheme ?? "light",
+          }) === key,
+      );
+      if (at >= 0) tuples.splice(at, 1);
+    }
   }
+  const unfinished: UnfinishedTuple[] =
+    salvage === undefined
+      ? []
+      : salvage.record.selected.flatMap((tuple): UnfinishedTuple[] => {
+          const key = captureTupleKey(tuple);
+          const listed = salvage.progress.unfinished.find(
+            (entry) => captureTupleKey(entry) === key,
+          );
+          if (listed !== undefined) return [listed];
+          const loadedTuple = tuples.some(
+            (loaded) =>
+              captureTupleKey({
+                state: loaded.state,
+                viewport: loaded.viewport,
+                colorScheme:
+                  loaded.colorScheme ?? options.legacyColorScheme ?? "light",
+              }) === key,
+          );
+          // Finished but without loadable evidence.
+          return loadedTuple || !finishedKeys.has(key)
+            ? []
+            : [
+                {
+                  state: tuple.state,
+                  viewport: tuple.viewport,
+                  colorScheme: tuple.colorScheme,
+                  kind: "captured-incomplete",
+                },
+              ];
+        });
+  if (salvage !== undefined)
+    for (const entry of unfinished)
+      tuples.push(await unfinishedTuple(runDirectory, salvage.record, entry));
   const capturedKeys = new Set(
     tuples.map((tuple) =>
       captureTupleKey({
@@ -982,6 +1086,15 @@ export async function loadCaptureRun(options: {
     ),
   );
   for (const entry of combinations?.collapsed ?? []) {
+    if (
+      salvage !== undefined &&
+      (!recordsByKey.has(captureTupleKey(entry)) ||
+        demoted.has(captureTupleKey(entry)) ||
+        !finishedKeys.has(
+          captureTupleKey({ ...entry, state: entry.sameAs.state }),
+        ))
+    )
+      continue;
     const representative = tuples.find(
       (tuple) =>
         tuple.state === entry.sameAs.state &&
@@ -1077,6 +1190,11 @@ export async function loadCaptureRun(options: {
       )
     )
       tuple.failure = { ...tuple.failure, budgetDeferred: true };
+    if (
+      tuple.failure?.stage === ERRORED_STAGE ||
+      tuple.failure?.stage === "state-budget"
+    )
+      tuple.failure = { ...tuple.failure, errored: true };
   }
   return {
     tuples,
@@ -1086,6 +1204,89 @@ export async function loadCaptureRun(options: {
     record: runRecord,
     ...(build === undefined ? {} : { build }),
     runId: runDirectory.split(sep).at(-1) ?? "run",
+    ...(salvage === undefined
+      ? {}
+      : {
+          incomplete: {
+            reason: salvage.record.interruption?.reason ?? "capture-failed",
+            ...(salvage.record.interruption?.signal === undefined
+              ? {}
+              : { signal: salvage.record.interruption.signal }),
+            finished: salvage.progress.total - unfinished.length,
+            total: salvage.progress.total,
+            inProgress: salvage.progress.inProgress,
+            unfinished,
+          },
+        }),
+  };
+}
+
+/** What a salvaged interrupted run finished, beside its loaded tuples. */
+export type LoadedIncomplete = {
+  reason: NonNullable<
+    import("../capture/run-record.js").RunRecord["interruption"]
+  >["reason"];
+  signal?: "SIGINT" | "SIGTERM" | undefined;
+  finished: number;
+  total: number;
+  inProgress: import("../capture/run-progress.js").RunProgress["inProgress"];
+  unfinished: UnfinishedTuple[];
+};
+
+/** An unfinished coordinate in the shape of an errored state: no evidence, unjudged. */
+async function unfinishedTuple(
+  runDirectory: string,
+  record: import("../capture/run-record.js").RunRecord,
+  entry: UnfinishedTuple,
+): Promise<CheckTuple> {
+  const viewport = record.viewports.find((v) => v.name === entry.viewport);
+  const schemes = new Set(
+    record.selected
+      .filter(
+        (tuple) =>
+          tuple.state === entry.state && tuple.viewport === entry.viewport,
+      )
+      .map((tuple) => tuple.colorScheme),
+  );
+  const directory = join(
+    runDirectory,
+    entry.state,
+    entry.viewport,
+    ...(schemes.size > 1 ? [entry.colorScheme] : []),
+  );
+  const metadataPath = join(directory, "metadata.json");
+  return {
+    ...(record.captureSettingsIdentity
+      ? { captureSettingsIdentity: record.captureSettingsIdentity }
+      : {}),
+    flow: record.flow,
+    state: entry.state,
+    viewport: entry.viewport,
+    colorScheme: entry.colorScheme,
+    colorSchemeAxis: schemes.size > 1,
+    ...(viewport?.intermediate === true
+      ? { intermediateWidth: true as const }
+      : {}),
+    ...stressTag(record, entry.viewport),
+    width: viewport?.width ?? 0,
+    height: viewport?.height ?? 0,
+    metadataPath: reportPath(
+      runDirectory,
+      (await exists(metadataPath))
+        ? metadataPath
+        : join(runDirectory, "run.json"),
+    ),
+    artifactPaths: [],
+    commit: record.source.commit,
+    createdAt: record.startedAt ?? new Date(0).toISOString(),
+    console: [],
+    consoleAvailable: false,
+    mismatches: [],
+    failure: {
+      stage: ERRORED_STAGE,
+      message: unfinishedMessage(entry.kind, entry.phase),
+      unfinished: entry.kind,
+    },
   };
 }
 

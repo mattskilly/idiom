@@ -124,6 +124,30 @@ export const runFailureJsonContract = z.looseObject({
 });
 
 /** In-scope probe reach: the `probe coverage:` line's numbers. */
+const unfinishedKindContract = z.enum([
+  "in-progress",
+  "captured-probe-incomplete",
+  "captured-incomplete",
+  "not-started",
+]);
+
+/** Why a check's capture stopped, and how far it got. */
+const interruptionContract = z.looseObject({
+  reason: z.enum(["signal", "process-gone", "capture-failed"]),
+  signal: z.enum(["SIGINT", "SIGTERM"]).optional(),
+  cause: z.string(),
+  finished: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  inProgress: z.array(
+    z.looseObject({
+      state: z.string(),
+      viewport: z.string(),
+      colorScheme: z.enum(["light", "dark"]),
+      phase: z.enum(["capture", "probe", "design"]),
+    }),
+  ),
+});
+
 const probeReachContract = z.looseObject({
   reached: z.number().nonnegative(),
   candidates: z.number().nonnegative(),
@@ -173,6 +197,19 @@ export const checkSummaryContract = z.looseObject({
       }),
     )
     .optional(),
+  erroredStates: z
+    .array(
+      z.object({
+        state: z.string(),
+        viewport: z.string(),
+        colorScheme: z.enum(["light", "dark"]),
+        message: z.string(),
+        unfinished: unfinishedKindContract.optional(),
+      }),
+    )
+    .optional(),
+  incomplete: z.literal(true).optional(),
+  interruption: interruptionContract.optional(),
   decisionNeeded: z.array(pendingDecisionSchema).optional(),
   decisionQuestion: z.string().optional(),
   captureFailures: z
@@ -185,6 +222,8 @@ export const checkSummaryContract = z.looseObject({
         message: z.string(),
         hostDeferred: z.boolean().optional(),
         budgetDeferred: z.boolean().optional(),
+        errored: z.boolean().optional(),
+        unfinished: unfinishedKindContract.optional(),
       }),
     )
     .optional(),
@@ -273,6 +312,20 @@ const deferralContract = {
   verdict: z.literal("deferred").optional(),
   timedOutTuples: z.array(flowTupleContract).optional(),
   budgetTuples: z.array(flowTupleContract).optional(),
+  /** States Idiom threw on, every flow: unjudged (exit 3), never deferred. */
+  erroredStates: z
+    .array(
+      flowTupleContract.extend({
+        message: z.string(),
+        unfinished: unfinishedKindContract.optional(),
+      }),
+    )
+    .optional(),
+  /** A flow's capture was interrupted; only its finished states were judged. */
+  incomplete: z.literal(true).optional(),
+  interruptions: z
+    .array(interruptionContract.extend({ flow: z.string() }))
+    .optional(),
 };
 
 /** `check --changed`'s enforced run budget (`--budget`, default checks.gate.budgetMs). */
