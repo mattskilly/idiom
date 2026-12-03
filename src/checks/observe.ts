@@ -7587,19 +7587,49 @@ async function observeWithTokens(
           }
           return "";
         };
+        // Per-item structure lets the gate see one change made to every
+        // item at once (a preview added to every card).
+        let signed = 0;
+        const signature = (item: Element) => {
+          const types = new Set<string>();
+          let descendants = 0;
+          for (const child of item.querySelectorAll("*")) {
+            if (!renderedPaths.has(child)) continue;
+            descendants += 1;
+            if (types.size < 32) types.add(child.tagName.toLowerCase());
+            if (descendants >= 500) break;
+          }
+          return {
+            rect: rectOf(item),
+            descendants,
+            types: [...types].sort(),
+          };
+        };
         const record = (
           region: Element,
           kind: RepeatedContainerObservation["kind"],
-          items: number,
+          items: Element[] | number,
           selector = selectorFor(region),
         ) => {
           if (repeatedContainers.length >= 100) return;
           recorded.add(region);
+          const sign =
+            Array.isArray(items) &&
+            kind !== "editor" &&
+            items.length >= 3 &&
+            signed < 30;
+          if (sign) signed += 1;
           repeatedContainers.push({
             selector,
             kind,
             name: containerName(region),
-            items,
+            items: Array.isArray(items) ? items.length : items,
+            ...(sign
+              ? {
+                  rect: rectOf(region),
+                  itemSignatures: items.slice(0, 50).map(signature),
+                }
+              : {}),
           });
         };
         const present = (region: Element) =>
@@ -7610,7 +7640,7 @@ async function observeWithTokens(
           )) {
             const found = queryAll(region, items);
             if (found !== undefined)
-              record(region, "configured", found.filter(renderedItem).length);
+              record(region, "configured", found.filter(renderedItem));
           }
         for (const { selector } of collectionInput) {
           const matches = queryAll(document, selector);
@@ -7626,7 +7656,7 @@ async function observeWithTokens(
         const repeatedKinds: Array<{
           kind: "list" | "table" | "grid" | "feed";
           selector: string;
-          items: (region: Element) => number;
+          items: (region: Element) => Element[];
         }> = [
           {
             kind: "list",
@@ -7636,7 +7666,7 @@ async function observeWithTokens(
                 (item) =>
                   renderedItem(item) &&
                   item.parentElement?.closest("ul, ol, [role=list]") === region,
-              ).length,
+              ),
           },
           ...(["table", "grid"] as const).map((kind) => ({
             kind,
@@ -7654,7 +7684,7 @@ async function observeWithTokens(
                       "td, [role=cell], [role=gridcell], [role=rowheader]",
                     ),
                   ),
-              ).length,
+              ),
           })),
           {
             kind: "feed",
@@ -7662,7 +7692,7 @@ async function observeWithTokens(
             items: (region) =>
               [...region.querySelectorAll("article, [role=article]")].filter(
                 renderedItem,
-              ).length,
+              ),
           },
         ];
         const autoCandidate = (region: Element) =>

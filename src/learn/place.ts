@@ -306,6 +306,11 @@ export async function placeObservation(options: {
    * matching and draft this state.
    */
   proposeState?: string | undefined;
+  /**
+   * `false`: never place from the words; the caller places from the words
+   * itself (`learn --feedback`). Default `true`.
+   */
+  words?: boolean | undefined;
 }): Promise<Placement> {
   const { projectDirectory } = options;
   if (
@@ -368,6 +373,8 @@ export async function placeObservation(options: {
         const close = contenders(match.ranked);
         if (confidence === "low" && flowsOf(close).size >= 2) {
           // Too close to call between flows: let the words settle it.
+          if (options.words === false)
+            return { ambiguous: screenshotAmbiguity(close, true) };
           const closeFlows = flowsOf(close);
           const words = wordMatch(
             flows.filter((record) => closeFlows.has(record.flow.id)),
@@ -411,7 +418,10 @@ export async function placeObservation(options: {
   }
 
   if (!screenshotTried && explicit === undefined) {
-    const words = wordMatch(flows, options.observation);
+    const words =
+      options.words === false
+        ? undefined
+        : wordMatch(flows, options.observation);
     if (words?.kind === "tied") {
       const keys = words.candidates.map(
         (item) => `${item.flow.flow.id}/${item.state}`,

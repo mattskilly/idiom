@@ -12,7 +12,7 @@ export function run(context) {
   return runAgentSetup(context, {
     id: "claude-code",
     tool: "claude",
-    keyVariables: ["ANTHROPIC_API_KEY"],
+    keyVariables: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
     signalsKind: "claude-code",
     reminderRequired: true,
     substitutions: [

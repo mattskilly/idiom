@@ -254,6 +254,8 @@ export async function writeTupleArtifacts(options: {
   fallbackTimestamp: string;
   build?: ProductionBuild | undefined;
   snapshot?: boolean | undefined;
+  /** Nightly's checkout record: the HEAD checked against its base. */
+  checkout?: import("../nightly/checkout.js").CheckoutRecord | undefined;
 }): Promise<void> {
   const { tuple } = options;
   const directory = join(
@@ -379,6 +381,7 @@ export async function writeTupleArtifacts(options: {
       ? {}
       : { layoutRepresentative: tuple.layoutRepresentative }),
     source: options.source,
+    ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
     ...(options.build === undefined ? {} : { build: options.build }),
     flow: { id: tuple.flow.id, title: tuple.flow.title },
     state: {

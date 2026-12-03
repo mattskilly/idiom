@@ -211,6 +211,7 @@ export async function checkChanged(
         validated,
         flow,
         resolveStoredRun(validated.projectDirectory, options.baseline),
+        { lazyEvidence: true },
       );
     }
   }

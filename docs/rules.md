@@ -904,3 +904,21 @@ There are three answers. `idiom ruling --decision ruling-N --add-step [--token <
 - **Severity:** minor.
 - **Source:** Craft convention: gather facts before layout, and mark anything assumed so it can be replaced with real content.
 - **Configure or decide:** On by default; `checks.inventedContent.enabled` turns it off. Declare real names that look like stock ones in `checks.copy.properNouns`, or as a glossary `term` or `preferred` word in `checks.copy.glossary`; a declared term is never matched, so declaring `Acme` exempts `Acme Inc`. Mark content still waiting on real data with `data-assumed` (any value) on the element or a wrapper. The Idiom design floor, which `idiom context` always carries, states the law, and `idiom brief plan` lists the facts a content request needs. Decide findings with `idiom decide` or a `.idiom/rules.json` override. Recapture to pick this up.
+
+## Gate questions
+
+Some changes are not defects but still need a person. The gate asks about them as decision questions instead of findings, so `check --gate` exits `4` when nothing else blocks.
+
+**A large change to every item of a repeated component.** A build that adds a preview image to every card in a drawer changes the product's design language in one go, and no rule will ever list it. `check --changed` and `check --gate` compare each repeated container (a list, table, grid, feed or configured region with 3 or more items) with the same container in the comparison base. They ask when:
+
+- **most items changed the same way:** at least 75% of the items, and at least 3, gained or lost the same child element type (such as `img`, `svg`, `canvas` or `video`), gained or lost child elements, or changed height by at least 30% or 24px;
+- **the change is large:** the changed items' pixels differ from the base by more than `minAreaRatio` (default 10%) of the container's former area. Without retained base pixels, the change in the items' area stands in;
+- **no new finding explains it:** a new finding on the container is already the thing to fix.
+
+The question names the container (its name, selector and item count), the states and viewports, what changed ("a preview image (`img`) was added to 6 of 6 items; item height +60px (median) in 6 of 6 items"), and before and after crops. When a recorded ruling names the container's selector, or its name appears in a ruling, the question quotes the ruling, since the change may contradict it. Answer with `idiom decide --repeated-change <id>` and a `--reason`:
+
+- `--keep` records that the change is intended; the same change is not asked again.
+- `--revert` records that the change will be undone; the gate keeps asking while the change is still there.
+- `--wording "<rule>"` records a ruling on the container, which later questions about it quote. It does not answer this question: keep or revert it too.
+
+Plain `idiom check` lists the question without changing its exit code. Set `checks.gate.repeatedChange.enabled` to `false` to turn it off, or `checks.gate.repeatedChange.minAreaRatio` (above 0, at most 1) to change what counts as large ([configuration](configuration.md#build-gate)). Baselines recorded by an older Idiom carry no container inventory, so nothing is asked against them until they are re-recorded.

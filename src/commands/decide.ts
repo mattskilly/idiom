@@ -19,12 +19,13 @@ import {
   appendDecision,
   appendDecisionBatch,
   appendRatifications,
+  appendRepeatedChangeDecision,
   appendRulingDecision,
   decisionLogPath,
   judgments,
   readDecisionLogEntries,
 } from "../decisions/log.js";
-import { pendingDecisions } from "../decisions/pending.js";
+import { pendingDecisions, readRepeatedChanges } from "../decisions/pending.js";
 import { decisionQuestion } from "../decisions/question.js";
 import { MIN_ACCEPT_REASON, requireWaiverReason } from "../decisions/reason.js";
 import { reattributeDecisions } from "../decisions/reattribute.js";
@@ -52,7 +53,13 @@ import {
 } from "../review/lifecycle.js";
 import { type RulingAnswer, rulingAnswer } from "../rulings/answer.js";
 import { readEffectiveLaw } from "../rulings/effective.js";
+import { rulingFingerprint } from "../rulings/fingerprint.js";
 import { lookupUnruledDecision } from "../rulings/lookup.js";
+import {
+  loadRulingNames,
+  persistRulingNames,
+  reserveRulingFingerprint,
+} from "../rulings/names.js";
 import type { Decision } from "../schemas/decision.js";
 import { contractRemovalDecisionSchema } from "../schemas/decision.js";
 import type { Finding } from "../schemas/finding.js";
@@ -918,4 +925,144 @@ export async function contractRemovalCommand(options: {
       ...newActor(attribution),
     }),
   ]);
+}
+
+/**
+ * `decide --repeated-change <id>`: answer a large change made the same way
+ * to most items of a repeated container. Keep records a decision so the same
+ * change is not asked again; revert is recorded for the agent and the gate
+ * keeps asking while the change remains; `--wording` records a ruling on the
+ * container, which later questions about it quote.
+ */
+export async function repeatedChangeCommand(options: {
+  id: string;
+  keep?: boolean | undefined;
+  revert?: boolean | undefined;
+  wording?: string | undefined;
+  reason?: string | undefined;
+  build?: string | undefined;
+  escalation?: string | undefined;
+  actor?: Actor | undefined;
+  project?: string | undefined;
+  cwd?: string | undefined;
+  dependencies?: DecideDependencies | undefined;
+}): Promise<{ path: string; outcome: "keep" | "revert" | "ruling" }> {
+  const modes = [
+    options.keep === true,
+    options.revert === true,
+    options.wording !== undefined,
+  ].filter(Boolean).length;
+  if (modes !== 1)
+    throw new IdiomError(
+      "--repeated-change needs exactly one of --keep, --revert or --wording <text>",
+    );
+  if (options.escalation !== undefined && options.build === undefined)
+    throw new IdiomError("--escalation requires --build");
+  const reason = requireWaiverReason(options.reason, "repeated-change");
+  const question = (await pendingDecisions(options)).find(
+    (candidate) =>
+      candidate.kind === "repeated-change" && candidate.id === options.id,
+  );
+  if (!question)
+    throw new IdiomError(
+      `no pending repeated-change question ${options.id}; list them with idiom decide --pending`,
+    );
+  const change = (await readRepeatedChanges(question.artifact)).find(
+    (candidate) => candidate.id === options.id,
+  );
+  if (!change)
+    throw new IdiomError(
+      `repeated-change question ${options.id} is missing from ${question.artifact}`,
+    );
+  const context = await loadProjectContext(options);
+  const state = context.stateProjectDirectory ?? context.projectDirectory;
+  const attribution = await resolveActor({
+    actor: options.actor,
+    projectDirectory: context.projectDirectory,
+    cwd: options.cwd,
+    dependencies: options.dependencies?.actor,
+  });
+  let commit = "unknown";
+  try {
+    commit = (
+      await readGit(context.projectDirectory, ["rev-parse", "HEAD"])
+    ).trim();
+  } catch {
+    /* Git is optional. */
+  }
+  const at = (options.dependencies?.now?.() ?? new Date()).toISOString();
+  const provenance = options.build
+    ? {
+        build: options.build,
+        ...(options.escalation ? { escalation: options.escalation } : {}),
+      }
+    : undefined;
+  if (options.wording === undefined) {
+    const outcome = options.keep === true ? "keep" : "revert";
+    const path = await appendRepeatedChangeDecision(state, {
+      at,
+      commit,
+      findingId: `repeated-change:${change.fingerprint}`,
+      fingerprint: change.fingerprint,
+      decision: "repeated-change",
+      outcome,
+      subject: {
+        flow: change.flow,
+        selector: change.container.selector,
+        name: change.container.name,
+        kinds: change.kinds,
+      },
+      reason,
+      ...newActor(attribution),
+      ...(provenance ? { provenance } : {}),
+    });
+    return { path, outcome };
+  }
+  const wording = options.wording.trim();
+  if (!wording) throw new IdiomError("--wording must not be blank");
+  const designPath = join(
+    context.projectDirectory,
+    context.project.design.designFile,
+  );
+  const choiceKey = `repeated-change: ${change.container.selector}`;
+  const fingerprint = rulingFingerprint(choiceKey);
+  const law = await readEffectiveLaw(designPath, state);
+  const entries = await readDecisionLogEntries(state);
+  const retry =
+    provenance?.escalation &&
+    entries.some(
+      (entry) =>
+        entry.decision === "ruling" &&
+        entry.fingerprint === fingerprint &&
+        entry.provenance?.build === provenance.build &&
+        entry.provenance?.escalation === provenance.escalation,
+    );
+  const recorded = law.resolutions.find((r) => r.fingerprint === fingerprint);
+  if (!retry && recorded)
+    throw new IdiomError(
+      `the container ${change.container.selector} already has ruling ${recorded.id}; edit it in the design file`,
+    );
+  const names = await loadRulingNames({ projectDirectory: state });
+  const id = reserveRulingFingerprint(names, fingerprint);
+  await persistRulingNames(names);
+  const path = await appendRulingDecision(state, {
+    at,
+    commit,
+    findingId: id,
+    fingerprint,
+    decision: "ruling",
+    ...newActor(attribution),
+    reason,
+    resolution: {
+      id,
+      fingerprint,
+      choiceKey,
+      outcome: "rule",
+      wording,
+      selector: change.container.selector,
+      recordedAt: at,
+    },
+    ...(provenance ? { provenance } : {}),
+  });
+  return { path, outcome: "ruling" };
 }

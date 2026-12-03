@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { access, readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { tupleCoordinate } from "../baseline/coordinate.js";
@@ -31,11 +31,7 @@ import type {
   ExpectationMismatch,
   ProductionBuild,
 } from "../capture/types.js";
-import {
-  actionTimelineArtifactSchema,
-  observationArtifactSchema,
-  screenshotGeometrySchema,
-} from "../checks/artifact-schema.js";
+import { screenshotGeometrySchema } from "../checks/artifact-schema.js";
 import { filmstripManifestSchema } from "../checks/filmstrip-schema.js";
 import { type CheckTuple, ERRORED_STAGE } from "../checks/types.js";
 import { loadDesignArtifacts } from "../design/artifacts.js";
@@ -45,6 +41,12 @@ import { type Flow, isPublishedFlow, type WebFlow } from "../schemas/flow.js";
 import type { ColorScheme } from "../schemas/project.js";
 import type { ValidationResult } from "../validation.js";
 import { diffImages } from "../verify/compare.js";
+import {
+  defineLazyEvidence,
+  type EvidenceKind,
+  newEvidenceScope,
+  readEvidence,
+} from "./evidence.js";
 
 const storedCombinationSchema = z
   .object({
@@ -368,57 +370,57 @@ export function parseConsole(source: string, path: string): ConsoleRecord[] {
     });
 }
 
-function parseAxe(value: unknown, path: string): unknown {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    !Array.isArray((value as { violations?: unknown }).violations)
-  ) {
-    throw new IdiomError(
-      `invalid axe results in ${path}: violations must be an array`,
-    );
-  }
-  for (const [index, violation] of (
-    value as { violations: unknown[] }
-  ).violations.entries()) {
-    if (
-      violation === null ||
-      typeof violation !== "object" ||
-      typeof (violation as { id?: unknown }).id !== "string" ||
-      !Array.isArray((violation as { nodes?: unknown }).nodes)
-    ) {
-      throw new IdiomError(
-        `invalid axe results in ${path}: violations[${index}] must have an id and nodes array`,
-      );
-    }
-  }
-  return value;
+/** A tuple's capture coordinate, without spreading (and so reading) its evidence. */
+function coordinateOf(tuple: CheckTuple) {
+  return {
+    state: tuple.state,
+    viewport: tuple.viewport,
+    colorScheme: tuple.colorScheme ?? "light",
+  };
 }
 
-function parseTimelines(value: unknown, path: string) {
-  const parsed = actionTimelineArtifactSchema.safeParse(value);
-  if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
-      .join("; ");
-    throw new IdiomError(
-      `invalid action timelines in ${path}: ${issues}; recapture the flow`,
+/** The run-level record of states the check phase errored on. */
+export const CHECK_ERRORS_FILE = "check-errors.json";
+
+export type CheckErrorEntry = { state: string; message: string };
+
+const checkErrorsSchema = z.object({
+  version: z.literal(1),
+  errors: z.array(z.object({ state: z.string(), message: z.string() })),
+});
+
+/** `check-errors.json` as a state → message map; absent or invalid reads empty. */
+async function readCheckErrors(
+  runDirectory: string,
+): Promise<Map<string, string>> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(
+      await readFile(join(runDirectory, CHECK_ERRORS_FILE), "utf8"),
     );
+  } catch {
+    return new Map();
   }
-  return parsed.data;
+  const parsed = checkErrorsSchema.safeParse(raw);
+  const errored = new Map<string, string>();
+  if (parsed.success)
+    for (const { state, message } of parsed.data.errors)
+      if (!errored.has(state)) errored.set(state, message);
+  return errored;
 }
 
-function parseObservations(value: unknown, path: string) {
-  const parsed = observationArtifactSchema.safeParse(value);
-  if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
-      .join("; ");
-    throw new IdiomError(
-      `invalid observations in ${path}: ${issues}; recapture the flow`,
-    );
-  }
-  return parsed.data;
+/** Records the states this check errored on so later readers agree. */
+export async function writeCheckErrors(
+  runDirectory: string,
+  errors: readonly CheckErrorEntry[],
+): Promise<void> {
+  const unique = new Map<string, string>();
+  for (const { state, message } of errors)
+    if (!unique.has(state)) unique.set(state, message);
+  await writeFile(
+    join(runDirectory, CHECK_ERRORS_FILE),
+    `${JSON.stringify({ version: 1, errors: [...unique].map(([state, message]) => ({ state, message })) }, null, 2)}\n`,
+  );
 }
 
 /** Whether `name` is a simple run ID: one path segment, no leading dot. */
@@ -610,6 +612,17 @@ export async function loadCaptureRun(options: {
   viewportOrder?: string[] | undefined;
   colorSchemeOrder?: ColorScheme[] | undefined;
   legacyColorScheme?: ColorScheme | undefined;
+  /**
+   * What an evidence file that fails to load does: `throw` (the default)
+   * refuses the run; `errored` marks that state errored and loads the rest.
+   */
+  evidenceErrors?: "throw" | "errored" | undefined;
+  /**
+   * Keep only each evidence file's path and read it on demand through a
+   * small cache, so a run's evidence is never all in memory at once. The run
+   * directory must outlive the tuples; the default parses evidence eagerly.
+   */
+  lazyEvidence?: boolean | undefined;
 }): Promise<{
   tuples: CheckTuple[];
   commit: string;
@@ -619,9 +632,12 @@ export async function loadCaptureRun(options: {
   build?: ProductionBuild;
   record?: import("../capture/run-record.js").RunRecord | undefined;
   incomplete?: LoadedIncomplete | undefined;
+  /** States errored by the check phase: evidence that did not load, or `check-errors.json`. */
+  evidenceErrors?: CheckErrorEntry[] | undefined;
 }> {
   const runDirectory = resolve(options.runDirectory);
   await assertCompleteRun(runDirectory);
+  const evidenceScope = newEvidenceScope();
   let stateEntries: Dirent[];
   try {
     stateEntries = await readdir(runDirectory, { withFileTypes: true });
@@ -666,6 +682,9 @@ export async function loadCaptureRun(options: {
       throw new IdiomError(`invalid production build in ${buildPath}`);
     runBuild = value;
   }
+  // States an earlier check of this run errored stay errored for every reader.
+  const checkErrored = await readCheckErrors(runDirectory);
+  const loadErrored = new Map<string, string>();
   const serverLogPath = join(runDirectory, "server.log");
   const serverLog = (await exists(serverLogPath))
     ? parseServerLog(await readFile(serverLogPath, "utf8"))
@@ -886,6 +905,33 @@ export async function loadCaptureRun(options: {
         record.state.id,
       );
       const url = documentUrl(record.url);
+      // Evidence is validated now. Lazily loaded, it is read again on demand
+      // and only its path stays on the tuple.
+      const evidence: Array<[EvidenceKind, string, unknown]> = [];
+      const erroredMessage = checkErrored.get(record.state.id);
+      if (erroredMessage === undefined)
+        for (const [kind, path] of [
+          ["observations", observationsPath],
+          ["timelines", timelinesPath],
+          ["axe", axePath],
+        ] as const) {
+          if (path === undefined || loadErrored.has(record.state.id)) continue;
+          try {
+            const value = await readEvidence(kind, path);
+            evidence.push([
+              kind,
+              path,
+              options.lazyEvidence ? undefined : value,
+            ]);
+          } catch (error) {
+            if (
+              options.evidenceErrors !== "errored" ||
+              !(error instanceof IdiomError)
+            )
+              throw error;
+            loadErrored.set(record.state.id, error.message);
+          }
+        }
       tuples.push({
         ...(runRecord?.captureSettingsIdentity
           ? { captureSettingsIdentity: runRecord.captureSettingsIdentity }
@@ -939,25 +985,9 @@ export async function loadCaptureRun(options: {
         filmstrips,
         commit: record.source.commit,
         createdAt: record.timestamps.startedAt,
-        ...(observationsPath === undefined
-          ? {}
-          : {
-              observations: parseObservations(
-                await parseJson(observationsPath),
-                observationsPath,
-              ),
-            }),
-        ...(timelinesPath === undefined
-          ? {}
-          : {
-              timelines: parseTimelines(
-                await parseJson(timelinesPath),
-                timelinesPath,
-              ),
-            }),
-        ...(axePath === undefined
-          ? {}
-          : { axe: parseAxe(await parseJson(axePath), axePath) }),
+        // In place, where the evidence always sat; lazy accessors replace
+        // these placeholders below without moving them.
+        ...Object.fromEntries(evidence.map(([kind, , value]) => [kind, value])),
         console:
           consolePath === undefined
             ? []
@@ -1010,7 +1040,21 @@ export async function loadCaptureRun(options: {
               },
             }),
       });
-      const tuple = tuples.at(-1);
+      const pushed = tuples.at(-1);
+      if (pushed && options.lazyEvidence)
+        for (const [kind, path] of evidence)
+          defineLazyEvidence(pushed, kind, path, evidenceScope);
+      if (pushed && erroredMessage !== undefined)
+        pushed.failure = {
+          stage: ERRORED_STAGE,
+          message: erroredMessage,
+          errored: true,
+        };
+      // An errored state is unjudged: its designs are not compared.
+      const tuple =
+        erroredMessage === undefined && !loadErrored.has(record.state.id)
+          ? pushed
+          : undefined;
       if (tuple && Array.isArray(record.designs) && record.designs.length) {
         tuple.designs = [];
         for (const raw of record.designs)
@@ -1076,6 +1120,14 @@ export async function loadCaptureRun(options: {
   if (salvage !== undefined)
     for (const entry of unfinished)
       tuples.push(await unfinishedTuple(runDirectory, salvage.record, entry));
+  // A state whose evidence did not load is errored at every tuple, unjudged.
+  for (const tuple of tuples) {
+    const message = loadErrored.get(tuple.state);
+    if (message === undefined) continue;
+    for (const kind of ["observations", "timelines", "axe"] as const)
+      delete tuple[kind];
+    tuple.failure = { stage: ERRORED_STAGE, message, errored: true };
+  }
   const capturedKeys = new Set(
     tuples.map((tuple) =>
       captureTupleKey({
@@ -1159,22 +1211,14 @@ export async function loadCaptureRun(options: {
   for (const tuple of tuples) {
     const retry = runRecord?.retries?.find(
       (retry) =>
-        captureTupleKey(retry) ===
-        captureTupleKey({
-          ...tuple,
-          colorScheme: tuple.colorScheme ?? "light",
-        }),
+        captureTupleKey(retry) === captureTupleKey(coordinateOf(tuple)),
     );
     if (
       tuple.failure?.timeout &&
       retry?.outcome === "timed-out" &&
       runRecord?.deferredTuples?.some(
         (coordinate) =>
-          captureTupleKey(coordinate) ===
-          captureTupleKey({
-            ...tuple,
-            colorScheme: tuple.colorScheme ?? "light",
-          }),
+          captureTupleKey(coordinate) === captureTupleKey(coordinateOf(tuple)),
       )
     )
       tuple.failure = { ...tuple.failure, hostDeferred: true };
@@ -1182,11 +1226,7 @@ export async function loadCaptureRun(options: {
       tuple.failure !== undefined &&
       runRecord?.budgetTuples?.some(
         (coordinate) =>
-          captureTupleKey(coordinate) ===
-          captureTupleKey({
-            ...tuple,
-            colorScheme: tuple.colorScheme ?? "light",
-          }),
+          captureTupleKey(coordinate) === captureTupleKey(coordinateOf(tuple)),
       )
     )
       tuple.failure = { ...tuple.failure, budgetDeferred: true };
@@ -1204,6 +1244,13 @@ export async function loadCaptureRun(options: {
     record: runRecord,
     ...(build === undefined ? {} : { build }),
     runId: runDirectory.split(sep).at(-1) ?? "run",
+    ...(checkErrored.size + loadErrored.size === 0
+      ? {}
+      : {
+          evidenceErrors: [...checkErrored, ...loadErrored].map(
+            ([state, message]) => ({ state, message }),
+          ),
+        }),
     ...(salvage === undefined
       ? {}
       : {
@@ -1380,6 +1427,10 @@ export async function loadRunTuples(
   validated: ValidationResult,
   flow: Flow,
   runDirectory: string,
+  options: {
+    evidenceErrors?: "throw" | "errored" | undefined;
+    lazyEvidence?: boolean | undefined;
+  } = {},
 ) {
   const loaded = await loadCaptureRun({
     runDirectory,
@@ -1391,6 +1442,8 @@ export async function loadRunTuples(
       validated.project.viewports.map((viewport) => viewport.name),
     colorSchemeOrder: selectColorSchemes(validated.project, flow),
     legacyColorScheme: validated.project.capture.colorScheme,
+    evidenceErrors: options.evidenceErrors,
+    lazyEvidence: options.lazyEvidence,
   });
   const record = loaded.record;
   annotateDeclaredExpectations(loaded.tuples, flow);

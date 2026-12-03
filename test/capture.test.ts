@@ -1373,6 +1373,14 @@ test("two full captures remain equivalent and ignore prior managed reports in so
     },
     async close() {},
   });
+  // Nightly's checkout record lands verbatim in each tuple's metadata.json.
+  const checkout = {
+    head: "0".repeat(40),
+    base: "origin/main",
+    behind: 3,
+    ahead: 0,
+    fetched: true,
+  };
   try {
     runNumber = 2;
     const first = await runCapture({
@@ -1389,6 +1397,7 @@ test("two full captures remain equivalent and ignore prior managed reports in so
         },
         now: () => new Date("2026-08-14T12:00:00.000Z"),
       },
+      checkout,
     });
     const afterFirst = await snapshotSource(projectDirectory, {
       excludedPaths: [join(projectDirectory, ".idiom", "reports")],
@@ -1417,6 +1426,7 @@ test("two full captures remain equivalent and ignore prior managed reports in so
         },
         now: () => new Date("2026-08-14T13:00:00.000Z"),
       },
+      checkout,
     });
     expect(navigations).toEqual([
       `http://127.0.0.1:${port}/book/first-private-value`,
@@ -1439,6 +1449,10 @@ test("two full captures remain equivalent and ignore prior managed reports in so
     );
     expect(firstMetadata.source.dirty).toBe(false);
     expect(secondMetadata.source.dirty).toBe(false);
+    // The capture HEAD, in full.
+    expect(secondMetadata.source.commit).toBe(afterSystemPage.commit);
+    expect(secondMetadata.source.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(secondMetadata.checkout).toEqual(checkout);
     expect(JSON.stringify(secondMetadata)).not.toContain(
       "second-private-value",
     );

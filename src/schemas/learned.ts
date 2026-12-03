@@ -171,6 +171,24 @@ export const learnedImportSchema = z
 export type LearnedImport = z.infer<typeof learnedImportSchema>;
 
 /**
+ * Where a miss read from written feedback came from (`learn --feedback`): the
+ * file, the item it was split into, and a key over the item's normalised
+ * words, which makes re-reading the same feedback idempotent.
+ */
+export const learnedFeedbackSchema = z
+  .object({
+    source: z.string().trim().min(1),
+    item: z.string().regex(/^item-[1-9]\d*$/),
+    line: z.number().int().positive(),
+    key: z.string().regex(/^feedback:[0-9a-f]{12}$/),
+    section: z.string().trim().min(1).optional(),
+    images: z.array(z.string().trim().min(1)).optional(),
+    confidence: z.enum(["high", "low"]).optional(),
+  })
+  .strict();
+export type LearnedFeedback = z.infer<typeof learnedFeedbackSchema>;
+
+/**
  * One line of `.idiom/learned.jsonl`: a human-found miss and the rule or
  * configuration it became, with the capture it was observed on so the next
  * review can be checked against it. Optional coverage marks retain the human's
@@ -226,6 +244,8 @@ export const learnedEntrySchema = z
     harvest: learnedHarvestSchema.optional(),
     /** The catalog row this record was imported from (`learn --import`). */
     import: learnedImportSchema.optional(),
+    /** The written feedback item this miss was read from (`learn --feedback`). */
+    feedback: learnedFeedbackSchema.optional(),
     /** Why the covering rule stayed silent on the capture this miss was recorded against. */
     silence: learnedSilenceSchema.optional(),
   })

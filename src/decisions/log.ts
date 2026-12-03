@@ -18,8 +18,10 @@ import {
   isAcknowledgement,
   type OrdinaryDecision,
   type Ratification,
+  type RepeatedChangeDecision,
   type RulingDecision,
   ratificationSchema,
+  repeatedChangeDecisionSchema,
   rulingDecisionSchema,
 } from "../schemas/decision.js";
 import type { Finding } from "../schemas/finding.js";
@@ -49,6 +51,7 @@ export const knownDecisionTypes: readonly string[] = [
   "contract-removal",
   "intent",
   "correction",
+  "repeated-change",
   ...decisionSchema.shape.decision.options,
   ...acknowledgementSchema.shape.decision.options,
 ];
@@ -125,9 +128,11 @@ export function entryIssues(
               ? intentDecisionSchema
               : kind === "correction"
                 ? correctionDecisionSchema
-                : kind === "ruling"
-                  ? rulingDecisionSchema
-                  : decisionSchema;
+                : kind === "repeated-change"
+                  ? repeatedChangeDecisionSchema
+                  : kind === "ruling"
+                    ? rulingDecisionSchema
+                    : decisionSchema;
   const branch = schema.safeParse(value);
   return branch.success ? issues : branch.error.issues;
 }
@@ -382,6 +387,24 @@ export async function appendCorrectionDecision(
 ): Promise<string> {
   return appendDecisionBatch(projectDirectory, [
     correctionDecisionSchema.parse(record),
+  ]);
+}
+
+/** Answers to repeated-change questions, in log order. */
+export async function readRepeatedChangeDecisions(
+  projectDirectory: string,
+): Promise<RepeatedChangeDecision[]> {
+  return (await readRawDecisionLog(projectDirectory)).flatMap(({ record }) =>
+    record.decision === "repeated-change" ? [record] : [],
+  );
+}
+
+export async function appendRepeatedChangeDecision(
+  projectDirectory: string,
+  record: RepeatedChangeDecision,
+): Promise<string> {
+  return appendDecisionBatch(projectDirectory, [
+    repeatedChangeDecisionSchema.parse(record),
   ]);
 }
 

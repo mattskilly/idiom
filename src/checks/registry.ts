@@ -10,6 +10,7 @@ import { briefMismatchCheck } from "./brief-mismatch.js";
 import { brokenImageCheck } from "./broken-image.js";
 import { brokenLinkCheck } from "./broken-link.js";
 import { browserDefaultStyleCheck } from "./browser-default-style.js";
+import type { CheckUnit, CheckWatch } from "./check-watch.js";
 import { clippedTextCheck } from "./clipped-text.js";
 import { collectionActionsCheck } from "./collection-actions.js";
 import { componentSizeCheck } from "./component-size.js";
@@ -112,9 +113,10 @@ import type {
   ChecksConfig,
   CheckTuple,
   DeterministicCheck,
+  DeterministicCheckId,
   FindingCandidate,
 } from "./types.js";
-import { deterministicCheckIds } from "./types.js";
+import { deterministicCheckIds, ERRORED_STAGE } from "./types.js";
 import { unexplainedControlCheck } from "./unexplained-control.js";
 import { unusedTokenCheck } from "./unused-token.js";
 import { visualBlankCheck } from "./visual-blank.js";
@@ -457,13 +459,7 @@ export function minimumCapturedWidth(tuples: CheckTuple[]): number | undefined {
     : Math.min(...tuples.map((tuple) => tuple.width));
 }
 
-export function runDeterministicChecks(
-  allTuples: CheckTuple[],
-  allExpectedTupleKeys?: readonly string[],
-  config: ChecksConfig = checksConfigFrom(),
-  /** Measures each tuple's per-tuple checks into `tupleMs` when given. */
-  clock?: () => number,
-): {
+export type DeterministicChecksResult = {
   candidates: Array<{
     tuple: CheckTuple;
     candidate: FindingCandidate;
@@ -474,7 +470,40 @@ export function runDeterministicChecks(
   narrowWidth?: number | undefined;
   /** Per-tuple check time, keyed `state\0viewport\0scheme`; with `clock` only. */
   tupleMs?: Map<string, number> | undefined;
-} {
+};
+
+export function runDeterministicChecks(
+  allTuples: CheckTuple[],
+  allExpectedTupleKeys?: readonly string[],
+  config: ChecksConfig = checksConfigFrom(),
+  /** Measures each tuple's per-tuple checks into `tupleMs` when given. */
+  clock?: () => number,
+): DeterministicChecksResult {
+  const units = deterministicCheckUnits(
+    allTuples,
+    allExpectedTupleKeys,
+    config,
+    clock,
+    new Set(),
+  );
+  for (;;) {
+    const next = units.next();
+    if (next.done) return next.value;
+  }
+}
+
+/**
+ * The deterministic checks one unit at a time: one tuple's work in a
+ * per-tuple pass, or one whole-run pass. Tuples in `skip` are passed over by
+ * every later per-tuple pass and by the whole-run spacing pass.
+ */
+export function* deterministicCheckUnits(
+  allTuples: CheckTuple[],
+  allExpectedTupleKeys: readonly string[] | undefined,
+  config: ChecksConfig,
+  clock: (() => number) | undefined,
+  skip: ReadonlySet<CheckTuple>,
+): Generator<CheckUnit, DeterministicChecksResult, void> {
   // Intermediate widths run only the per-tuple layout set, after the
   // declared tuples; every other pass sees the declared tuples alone.
   const intermediate = allTuples.filter(
@@ -506,10 +535,11 @@ export function runDeterministicChecks(
           reason: "the capture has no viewport tuples",
         }))
       : [];
-  const candidates = [];
-  const coverage = [];
+  const candidates: DeterministicChecksResult["candidates"] = [];
+  const coverage: DeterministicChecksResult["coverage"] = [];
   const tupleMs = clock === undefined ? undefined : new Map<string, number>();
   for (const tuple of tuples) {
+    if (skip.has(tuple)) continue;
     const started = clock?.();
     for (const [checkOrder, check] of deterministicChecks.entries()) {
       const result = check.run({
@@ -532,8 +562,23 @@ export function runDeterministicChecks(
         `${tuple.state}\0${tuple.viewport}\0${tuple.colorScheme ?? "light"}`,
         Math.max(0, clock() - started),
       );
+    yield { kind: "tuple", tuple, pass: "deterministic" };
   }
-  const spacing = spacingRhythmCheck.run(tuples);
+  const runUnit = (
+    check: DeterministicCheckId,
+    candidatesFrom: number,
+    coverageFrom: number,
+  ): CheckUnit => ({
+    kind: "run",
+    check,
+    candidates: [candidatesFrom, candidates.length],
+    coverage: [coverageFrom, coverage.length],
+  });
+  let candidatesFrom = candidates.length;
+  let coverageFrom = coverage.length;
+  const spacing = spacingRhythmCheck.run(
+    skip.size === 0 ? tuples : tuples.filter((tuple) => !skip.has(tuple)),
+  );
   coverage.push(...spacing.coverage);
   candidates.push(
     ...spacing.candidates.map(({ tuple, candidate }) => ({
@@ -542,8 +587,13 @@ export function runDeterministicChecks(
       checkOrder: deterministicChecks.length,
     })),
   );
+  yield runUnit(spacingRhythmCheck.id, candidatesFrom, coverageFrom);
+  candidatesFrom = candidates.length;
+  coverageFrom = coverage.length;
   candidates.push(...missingColorSchemeCandidates(tuples, expectedTupleKeys));
+  yield runUnit("missing-state", candidatesFrom, coverageFrom);
   for (const tuple of tuples) {
+    if (skip.has(tuple)) continue;
     for (const [order, check] of signalChecks.entries()) {
       const result = check.run({
         tuple,
@@ -560,6 +610,7 @@ export function runDeterministicChecks(
         })),
       );
     }
+    yield { kind: "tuple", tuple, pass: "signal" };
   }
   // Revealed states report only what the reveal introduced, attributed to
   // the tuple that opened them so flow, state and baseline lookups hold.
@@ -570,12 +621,16 @@ export function runDeterministicChecks(
       : deterministicChecks.length + 1 + signalChecks.indexOf(check);
   };
   for (const tuple of tuples) {
+    if (skip.has(tuple)) continue;
     const revealed = revealedTuples(tuple).sort(
       (a, b) =>
         a.revealed.name.split(" › ").length -
         b.revealed.name.split(" › ").length,
     );
-    if (revealed.length === 0) continue;
+    if (revealed.length === 0) {
+      yield { kind: "tuple", tuple, pass: "revealed" };
+      continue;
+    }
     const parentKeys = new Set(
       candidates
         .filter((entry) => entry.tuple === tuple)
@@ -612,8 +667,10 @@ export function runDeterministicChecks(
         }
       }
     }
+    yield { kind: "tuple", tuple, pass: "revealed" };
   }
   for (const tuple of intermediate) {
+    if (skip.has(tuple)) continue;
     for (const check of intermediateWidthChecks) {
       const result = check.run({
         tuple,
@@ -630,6 +687,7 @@ export function runDeterministicChecks(
         })),
       );
     }
+    yield { kind: "tuple", tuple, pass: "intermediate" };
   }
   // A stress tuple reports what its profile caused: a finding its base tuple
   // (same state and scheme, the viewport it derives from) already has is
@@ -654,7 +712,7 @@ export function runDeterministicChecks(
   );
   for (const tuple of stress) {
     const tag = tuple.stress;
-    if (tag === undefined) continue;
+    if (tag === undefined || skip.has(tuple)) continue;
     for (const check of stressChecks) {
       // DOM substitution itself moves content after load; its shift is not
       // the page's. `rtl` is applied before the app's scripts and stays.
@@ -696,6 +754,7 @@ export function runDeterministicChecks(
         candidates.push({ tuple, candidate, checkOrder: orderOf(check) });
       }
     }
+    yield { kind: "tuple", tuple, pass: "stress" };
   }
   return {
     candidates,
@@ -703,5 +762,119 @@ export function runDeterministicChecks(
     captureCoverage,
     ...(narrowWidth === undefined ? {} : { narrowWidth }),
     ...(tupleMs === undefined ? {} : { tupleMs }),
+  };
+}
+
+/**
+ * The deterministic checks with a turn of the event loop between units, so
+ * the heap watchdog can run. A trip on a tuple's unit errors that tuple's
+ * state: its candidates and coverage are dropped, later passes skip it and
+ * later comparisons see it failed. A trip on a whole-run pass drops that
+ * pass's candidates and marks its coverage unavailable. Tuples compared
+ * against an errored state before its trip keep what they found.
+ */
+export async function runDeterministicChecksBounded(
+  allTuples: CheckTuple[],
+  allExpectedTupleKeys: readonly string[] | undefined,
+  config: ChecksConfig,
+  clock: (() => number) | undefined,
+  options: {
+    watch?: CheckWatch | undefined;
+    /** Called after each unit, before its trip is read. */
+    onUnit?: ((unit: CheckUnit) => void | Promise<void>) | undefined;
+  } = {},
+): Promise<
+  DeterministicChecksResult & {
+    erroredStates: Array<{ state: string; message: string }>;
+  }
+> {
+  const skip = new Set<CheckTuple>();
+  const errored = new Map<string, string>();
+  const stoppedRuns: Array<{
+    unit: Extract<CheckUnit, { kind: "run" }>;
+    message: string;
+  }> = [];
+  const units = deterministicCheckUnits(
+    allTuples,
+    allExpectedTupleKeys,
+    config,
+    clock,
+    skip,
+  );
+  let result: DeterministicChecksResult;
+  for (;;) {
+    const next = units.next();
+    if (next.done) {
+      result = next.value;
+      break;
+    }
+    const unit = next.value;
+    options.watch?.begin(unit);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await options.onUnit?.(unit);
+    const trip = options.watch?.takeTrip();
+    if (trip === undefined) continue;
+    if (trip.unit.kind === "run") {
+      stoppedRuns.push({ unit: trip.unit, message: trip.message });
+      continue;
+    }
+    const state = trip.unit.tuple.state;
+    if (errored.has(state)) continue;
+    errored.set(state, trip.message);
+    for (const tuple of allTuples)
+      if (tuple.state === state) {
+        skip.add(tuple);
+        tuple.failure = {
+          stage: ERRORED_STAGE,
+          message: trip.message,
+          errored: true,
+        };
+      }
+  }
+  if (errored.size === 0 && stoppedRuns.length === 0)
+    return { ...result, erroredStates: [] };
+  const droppedCandidates = new Set<number>();
+  const replacedCoverage = new Map<number, string>();
+  for (const { unit, message } of stoppedRuns) {
+    for (let at = unit.candidates[0]; at < unit.candidates[1]; at++)
+      droppedCandidates.add(at);
+    for (let at = unit.coverage[0]; at < unit.coverage[1]; at++)
+      replacedCoverage.set(at, message);
+  }
+  const kept = (tuple: CheckTuple) => !errored.has(tuple.state);
+  return {
+    ...result,
+    candidates: result.candidates.filter(
+      (entry, at) => kept(entry.tuple) && !droppedCandidates.has(at),
+    ),
+    coverage: result.coverage.flatMap((entry, at) => {
+      if (!kept(entry.tuple)) return [];
+      const message = replacedCoverage.get(at);
+      return message === undefined
+        ? [entry]
+        : [
+            {
+              tuple: entry.tuple,
+              coverage: {
+                check: entry.coverage.check,
+                status: "unavailable" as const,
+                reason: `not evaluated: ${message}`,
+              },
+            },
+          ];
+    }),
+    ...(result.tupleMs === undefined
+      ? {}
+      : {
+          tupleMs: new Map(
+            [...result.tupleMs].filter(
+              ([key]) => !errored.has(key.split("\0")[0] ?? ""),
+            ),
+          ),
+        }),
+    erroredStates: [...errored].map(([state, message]) => ({
+      state,
+      message,
+    })),
   };
 }

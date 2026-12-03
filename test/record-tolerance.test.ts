@@ -26,6 +26,7 @@ import {
   decisionSchema,
   intentDecisionSchema,
   ratificationSchema,
+  repeatedChangeDecisionSchema,
   rulingDecisionSchema,
 } from "../src/schemas/decision.js";
 import { findingSchema } from "../src/schemas/finding.js";
@@ -112,6 +113,7 @@ test("the known decision types are exactly the schema's", () => {
       intentDecisionSchema.shape.decision.value,
       correctionDecisionSchema.shape.decision.value,
       contractRemovalDecisionSchema.shape.decision.value,
+      repeatedChangeDecisionSchema.shape.decision.value,
       ...decisionSchema.shape.decision.options,
       ...acknowledgementSchema.shape.decision.options,
     ].sort(),

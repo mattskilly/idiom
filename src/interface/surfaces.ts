@@ -409,6 +409,9 @@ export const checkGateJsonContract = z.union([
       skipped: z.literal(true),
       reason: z.string(),
       base: z.string(),
+      /** The full base commit and the full capture HEAD compared. */
+      resolvedBase: z.string(),
+      head: z.string(),
       line: z.string(),
       files: z.array(z.looseObject({ path: z.string() })),
       allFlows: z.array(z.string()),

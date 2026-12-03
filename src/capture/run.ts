@@ -814,6 +814,8 @@ type CaptureOptions = {
   deduplicateCombinations?: boolean | undefined;
   /** Refetch pinned Figma frames instead of reusing the cache. */
   refreshDesign?: boolean | undefined;
+  /** Nightly's checkout record, written to each tuple's metadata.json. */
+  checkout?: import("../nightly/checkout.js").CheckoutRecord | undefined;
   /** Overrides checks.probe.flowBudgetMs for this run (`--probe-budget`); 0 = no target. */
   probeBudgetMs?: number | undefined;
   /** The build gate trimmed the probe away: no tuple is probed this run. */
@@ -1347,6 +1349,7 @@ async function captureOwned(
               fallbackTimestamp: now().toISOString(),
               build,
               snapshot: true,
+              checkout: options.checkout,
             });
             if (borrowed !== undefined)
               await rm(borrowed.path, { force: true });
@@ -3247,6 +3250,7 @@ async function captureOwned(
         browserVersion,
         fallbackTimestamp,
         build,
+        checkout: options.checkout,
       });
       coverageTuples.push({
         state: tuple.state.id,

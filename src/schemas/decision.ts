@@ -270,6 +270,41 @@ export const correctionDecisionSchema = z
   .strict();
 export type CorrectionDecision = z.infer<typeof correctionDecisionSchema>;
 
+/**
+ * `decide --repeated-change --keep|--revert`: a person's answer to a large
+ * change made the same way to most items of a repeated container. Not a
+ * finding decision: finding views and reattribution skip it. A keep stops
+ * the same question; a revert is recorded for the agent and asks again
+ * while the change remains.
+ */
+export const repeatedChangeDecisionSchema = z
+  .object({
+    at: z.iso.datetime(),
+    commit: z.string(),
+    /** `repeated-change:<fingerprint>` */
+    findingId: z.string().regex(/^repeated-change:[a-f0-9]{64}$/),
+    /** sha256 of the flow, container selector and change kinds. */
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    decision: z.literal("repeated-change"),
+    outcome: z.enum(["keep", "revert"]),
+    subject: z
+      .object({
+        flow: z.string(),
+        selector: z.string().min(1),
+        name: z.string(),
+        kinds: z.array(z.string().min(1)).min(1),
+      })
+      .strict(),
+    reason: z.string().trim().min(12),
+    actor: actorSchema,
+    agent: z.string().min(1).optional(),
+    provenance: decisionProvenanceSchema.optional(),
+  })
+  .strict();
+export type RepeatedChangeDecision = z.infer<
+  typeof repeatedChangeDecisionSchema
+>;
+
 /** Every known physical log record, including attribution corrections. */
 export const decisionLogEntrySchema = z.union([
   decisionSchema,
@@ -280,6 +315,7 @@ export const decisionLogEntrySchema = z.union([
   contractRemovalDecisionSchema,
   intentDecisionSchema,
   correctionDecisionSchema,
+  repeatedChangeDecisionSchema,
 ]);
 
 export type DecisionLogEntry = z.infer<typeof decisionLogEntrySchema>;

@@ -1,6 +1,6 @@
 {
   "name": "@mattskilly/idiom",
-  "version": "0.26.1",
+  "version": "0.26.2",
   "description": "Design acceptance for AI-built software.",
   "type": "module",
   "license": "Apache-2.0",
@@ -51,6 +51,7 @@
     "measure:hosted-review": "node scripts/hosted/measure.mjs",
     "measure:first-run": "node scripts/first-run.mjs",
     "check:pipelines": "node scripts/check-pipelines.mjs",
+    "check:partner-kit": "node scripts/partner-kit.mjs",
     "generate:skill": "node scripts/generate-skill.mjs",
     "bench": "node bench/run.mjs",
     "check:plugins": "node scripts/check-plugins.mjs",

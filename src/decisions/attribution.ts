@@ -29,7 +29,8 @@ export function effectiveAttribution(
       correction.decision === "ratify" ||
       correction.decision === "contract-removal" ||
       correction.decision === "intent" ||
-      correction.decision === "correction"
+      correction.decision === "correction" ||
+      correction.decision === "repeated-change"
     )
       continue;
     if (correction.decision !== "reattribute") {

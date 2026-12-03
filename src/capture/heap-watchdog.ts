@@ -1,6 +1,4 @@
 import { getHeapStatistics } from "node:v8";
-import type { StateBudgets } from "./state-budget.js";
-
 export type HeapReader = () => { used: number; limit: number };
 
 const readHeap: HeapReader = () => {
@@ -8,7 +6,17 @@ const readHeap: HeapReader = () => {
   return { used: heap.used_heap_size, limit: heap.heap_size_limit };
 };
 
-const timers = {
+/** What the watchdog expires when the heap crosses its threshold. */
+export type HeapTarget = {
+  expireLongest(used: number, limit: number, threshold: number): unknown;
+};
+
+export type WatchdogScheduler = {
+  set(callback: () => void): unknown;
+  clear(handle: unknown): void;
+};
+
+const timers: WatchdogScheduler = {
   set(callback: () => void) {
     const timer = setInterval(callback, 250);
     timer.unref();
@@ -21,12 +29,9 @@ const timers = {
 
 /** Cooperative and best effort: this cannot preempt synchronous allocation. */
 export function heapWatchdog(
-  budgets: StateBudgets,
+  target: HeapTarget,
   reader: HeapReader = readHeap,
-  scheduler: {
-    set(callback: () => void): unknown;
-    clear(handle: unknown): void;
-  } = timers,
+  scheduler: WatchdogScheduler = timers,
 ): { dispose(): void } {
   let disposed = false;
   const timer = scheduler.set(() => {
@@ -40,9 +45,9 @@ export function heapWatchdog(
         limit <= 0
       )
         return;
-      if (used > limit * 0.85) budgets.expireLongest(used, limit, 0.85);
+      if (used > limit * 0.85) target.expireLongest(used, limit, 0.85);
     } catch {
-      // Reader failures must never end a capture.
+      // Reader failures must never end a capture or a check.
     }
   });
   return {

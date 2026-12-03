@@ -78,6 +78,8 @@ function stateSegment(status: ListedStatus): string {
 /** ` from <build> <escalation>` or ` from PR #n` for a harvested record. */
 function harvestedFrom(entry: ListedStatus["entry"]): string {
   const harvest = entry.harvest;
+  if (entry.feedback !== undefined)
+    return ` from feedback ${entry.feedback.source}#${entry.feedback.item}`;
   if (harvest === undefined) return "";
   return harvest.source === "escalation"
     ? ` from ${harvest.build ?? "autobuild"} ${harvest.escalation ?? ""}`.trimEnd()

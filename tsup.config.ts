@@ -1,6 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "tsup";
+import {
+  parseChangelogFixes,
+  parseRuleDocs,
+} from "./src/learn/feedback-knowledge-parse.js";
 
 const repositoryRoot = fileURLToPath(new URL(".", import.meta.url));
 let buildCommit: string;
@@ -30,6 +36,17 @@ if (engineIdentity !== "" && !/^source:[0-9a-f]{20}$/.test(engineIdentity)) {
   );
 }
 
+// What `idiom learn --feedback` matches written feedback against: the rule
+// docs and released fixes. The npm package ships neither file, so embed them.
+const feedbackKnowledge = {
+  rules: parseRuleDocs(
+    readFileSync(join(repositoryRoot, "docs", "rules.md"), "utf8"),
+  ),
+  fixes: parseChangelogFixes(
+    readFileSync(join(repositoryRoot, "CHANGELOG.md"), "utf8"),
+  ),
+};
+
 export default defineConfig({
   // Development builds write the untracked build/; `bun run build:release` writes the tracked dist/ from this same config.
   // cli.js is the bin: a launcher that checks the Node version with no imports, then loads main.js.
@@ -43,5 +60,8 @@ export default defineConfig({
   define: {
     __IDIOM_BUILD_COMMIT__: JSON.stringify(buildCommit),
     __IDIOM_ENGINE_IDENTITY__: JSON.stringify(engineIdentity),
+    __IDIOM_FEEDBACK_KNOWLEDGE__: JSON.stringify(
+      JSON.stringify(feedbackKnowledge),
+    ),
   },
 });

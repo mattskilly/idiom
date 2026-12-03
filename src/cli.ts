@@ -94,6 +94,7 @@ import {
   type DecideDependencies,
   decideCommand,
   ratifyCommand,
+  repeatedChangeCommand,
 } from "./commands/decide.js";
 import { addDesignCommand } from "./commands/design.js";
 import { renderDoctorReport, runDoctor } from "./commands/doctor.js";
@@ -131,6 +132,10 @@ import {
   learnCorrectionsCommand,
   renderLearnCorrections,
 } from "./commands/learn-corrections.js";
+import {
+  learnFeedbackCommand,
+  renderLearnFeedback,
+} from "./commands/learn-feedback.js";
 import {
   learnConfirmCommand,
   learnHarvestCommand,
@@ -2837,6 +2842,11 @@ export function createProgram(
       "--dry-run",
       "print what would be filed or updated; write no ticket, proposal or ledger",
     )
+    .option(
+      "--require-current",
+      "check and file nothing when HEAD is behind the base (default nightly.requireCurrent)",
+    )
+    .option("--file-stale", "file findings even when HEAD is behind the base")
     .addOption(
       new Option(
         "--deferred <policy>",
@@ -2867,6 +2877,8 @@ export function createProgram(
           out?: string;
           triageState?: string;
           dryRun?: boolean;
+          requireCurrent?: boolean;
+          fileStale?: boolean;
           deferred: "fail" | "warn";
           probeBudget?: number;
           printSchedule?: "cron" | "launchd";
@@ -2901,6 +2913,8 @@ export function createProgram(
           out: options.out,
           triageState: options.triageState,
           dryRun: options.dryRun,
+          ...(options.requireCurrent === true ? { requireCurrent: true } : {}),
+          fileStale: options.fileStale,
           probeBudgetMs: options.probeBudget,
           dependencies: {
             ...reviewDependencies,
@@ -2908,16 +2922,33 @@ export function createProgram(
             environment,
           },
         });
+        const stale = result.checkout?.warning;
+        // A stale checkout is the first thing printed: stdout's first line,
+        // or stderr's ahead of the JSON.
+        if (options.json === true && stale !== undefined) writeErr(stale);
         writeOut(
           options.json === true ? jsonPayload(result) : renderNightly(result),
         );
         for (const message of result.conditionMessages) writeErr(message);
-        // Exit: 2 a setup break, a flow could not run or filing was skipped,
-        // 3 deferred, 1 a filing failed, else 0. Invariant: any unchecked flow exits 2.
-        // Advisory conditions (low probe reach) are reported, never an exit.
+        // Exit: 2 a setup break, a stale checkout, a flow could not run or
+        // filing was skipped, 3 deferred, 1 a filing failed, else 0.
+        // Invariant: any unchecked flow exits 2. Advisory conditions (low
+        // probe reach) are reported, never an exit.
         const breakingNightly = breakingConditions(result.conditions);
         if (breakingNightly.length > 0)
           throw new UnattendedFailure(breakingNightly);
+        if (stale !== undefined)
+          throw new RunFailure({
+            stage: "preflight",
+            cause: "stale-checkout",
+            headline:
+              result.refused === true
+                ? `nightly: nothing checked: ${stale}`
+                : result.filing.status === "held"
+                  ? `nightly: nothing filed: ${stale}`
+                  : `nightly: filed from a stale checkout: ${stale}`,
+            hint: `update the checkout to ${result.checkout?.base} before nightly runs${result.refused === true ? "" : ", or pass --file-stale to file anyway"}`,
+          });
         const unchecked = result.unchecked;
         const firstUnchecked = unchecked[0];
         if (firstUnchecked !== undefined) {
@@ -3591,6 +3622,12 @@ export function createProgram(
       "--contract-removal <role name>",
       "authorize removal of a named interaction (needs --reason)",
     )
+    .option(
+      "--repeated-change <id>",
+      "answer a repeated-change question with --keep, --revert or --wording (needs --reason)",
+    )
+    .option("--keep", "with --repeated-change, keep the change")
+    .option("--revert", "with --repeated-change, record that it is reverted")
     .option("--accept", "accept the selected finding")
     .option("--reject", "reject the selected finding")
     .option(
@@ -3628,6 +3665,9 @@ export function createProgram(
           reattribute?: string;
           ratify?: boolean;
           contractRemoval?: string;
+          repeatedChange?: string;
+          keep?: boolean;
+          revert?: boolean;
           pending?: boolean;
           decision?: string;
           candidate?: string;
@@ -3655,6 +3695,48 @@ export function createProgram(
         command: Command,
       ) => {
         const shared = command.optsWithGlobals<SharedOptions>();
+        if (options.repeatedChange !== undefined) {
+          const {
+            repeatedChange,
+            keep,
+            revert,
+            wording,
+            reason,
+            build,
+            escalation,
+            actor,
+            ...others
+          } = options;
+          if (
+            positional !== undefined ||
+            Object.entries(others).some(
+              ([key, value]) =>
+                value !== undefined && !(key === "rule" && value === true),
+            )
+          )
+            throw new IdiomError(
+              "--repeated-change cannot be combined with other decision modes; give --keep, --revert or --wording with --reason",
+            );
+          const result = await repeatedChangeCommand({
+            id: repeatedChange,
+            keep,
+            revert,
+            wording,
+            reason,
+            build,
+            escalation,
+            actor,
+            project: shared.project,
+            cwd: dependencies.cwd,
+            dependencies: dependencies.decide,
+          });
+          writeOut(
+            `Repeated change ${result.outcome} recorded: ${repeatedChange} (${result.path})`,
+          );
+          return;
+        }
+        if (options.keep === true || options.revert === true)
+          throw new IdiomError("--keep and --revert require --repeated-change");
         if (options.contractRemoval !== undefined) {
           const { contractRemoval, reason, ...others } = options;
           if (
@@ -4295,7 +4377,10 @@ export function createProgram(
       "--fixture <id>",
       "export an open miss as a regression fixture skeleton",
     )
-    .option("--out <dir>", "fixture destination directory (with --fixture)")
+    .option(
+      "--out <dir>",
+      "fixture destination (with --fixture), or the directory tracker to file into (with --feedback --file-tickets)",
+    )
     .option(
       "--harvest",
       "record UI corrections already written in autobuild escalation answers and pull request review comments",
@@ -4304,7 +4389,32 @@ export function createProgram(
       "--since <date>",
       "harvest from this ISO date or date-time instead of the last harvest (with --harvest)",
     )
-    .option("--dry-run", "show what --harvest would record; write nothing")
+    .option(
+      "--dry-run",
+      "show what --harvest or --feedback would record; write nothing",
+    )
+    .option(
+      "--feedback <file|dir>",
+      "read written feedback (Markdown or text) and map each item to covered, decided, fixed, miss or not-ui; misses are recorded",
+    )
+    .option(
+      "--file-tickets",
+      "with --feedback: file a triage ticket per miss (never promoted) instead of writing drafts",
+    )
+    .option(
+      "--model",
+      "with --feedback: ask the configured provider about unmatched items; every match must cite known evidence",
+    )
+    .addOption(
+      new Option(
+        "--tracker <tracker>",
+        "with --feedback --file-tickets: where tickets go (default auto)",
+      ).choices(["auto", "autobuild", "directory"]),
+    )
+    .option(
+      "--triage-state <name>",
+      "with --feedback --file-tickets: the autobuild triage state to create tickets in",
+    )
     .option(
       "--confirm [ids...]",
       "apply harvested rule candidates in one pass (all open ones when no ids)",
@@ -4339,7 +4449,7 @@ export function createProgram(
     )
     .option(
       "--json",
-      "print JSON (with --list, --harvest, --import <file.md>, --replay, --corrections, a correction answer, or an observation with --yes)",
+      "print JSON (with --list, --harvest, --feedback, --import <file.md>, --replay, --corrections, a correction answer, or an observation with --yes)",
     )
     .action(
       async (
@@ -4366,6 +4476,11 @@ export function createProgram(
           harvest?: boolean;
           since?: string;
           dryRun?: boolean;
+          feedback?: string;
+          fileTickets?: boolean;
+          model?: boolean;
+          tracker?: "auto" | "autobuild" | "directory";
+          triageState?: string;
           confirm?: boolean | string[];
           corrections?: boolean;
           batch?: boolean;
@@ -4385,6 +4500,7 @@ export function createProgram(
           options.covered !== undefined,
           options.fixture !== undefined,
           options.harvest === true,
+          options.feedback !== undefined,
           options.confirm !== undefined,
           importing,
           options.replay !== undefined,
@@ -4394,7 +4510,7 @@ export function createProgram(
         ].filter(Boolean).length;
         if (modes !== 1)
           throw new IdiomError(
-            "choose exactly one learn mode: an observation, --list, --covered <id>, --fixture <id>, --harvest, --confirm [ids...], --import <file.md>, --replay <import>, --corrections, --accept-correction <id> or --decline-correction <id>",
+            "choose exactly one learn mode: an observation, --list, --covered <id>, --fixture <id>, --harvest, --feedback <file|dir>, --confirm [ids...], --import <file.md>, --replay <import>, --corrections, --accept-correction <id> or --decline-correction <id>",
           );
         const answering =
           options.acceptCorrection !== undefined
@@ -4434,22 +4550,49 @@ export function createProgram(
         }
         if (options.since !== undefined && options.harvest !== true)
           throw new IdiomError("--since requires --harvest");
-        if (options.dryRun === true && options.harvest !== true)
-          throw new IdiomError("--dry-run requires --harvest");
+        const feedback = options.feedback !== undefined;
+        if (options.dryRun === true && options.harvest !== true && !feedback)
+          throw new IdiomError("--dry-run requires --harvest or --feedback");
+        for (const [flag, set] of [
+          ["--file-tickets", options.fileTickets === true],
+          ["--model", options.model === true],
+          ["--tracker", options.tracker !== undefined],
+          ["--triage-state", options.triageState !== undefined],
+        ] as const)
+          if (set && !feedback)
+            throw new IdiomError(`${flag} requires --feedback`);
+        if (
+          (options.tracker !== undefined ||
+            options.triageState !== undefined) &&
+          options.fileTickets !== true
+        )
+          throw new IdiomError(
+            `${options.tracker !== undefined ? "--tracker" : "--triage-state"} requires --file-tickets`,
+          );
         if (options.by !== undefined && options.covered === undefined)
           throw new IdiomError("--by requires --covered");
-        if (options.out !== undefined && options.fixture === undefined)
+        if (feedback && options.out !== undefined) {
+          if (options.fileTickets !== true)
+            throw new IdiomError(
+              "--out with --feedback names the directory tracker; it requires --file-tickets",
+            );
+          if (options.tracker === "autobuild")
+            throw new IdiomError(
+              "--out names a directory tracker; it cannot be used with --tracker autobuild",
+            );
+        } else if (options.out !== undefined && options.fixture === undefined)
           throw new IdiomError("--out requires --fixture");
         if (
           options.json &&
           !options.list &&
           options.harvest !== true &&
+          !feedback &&
           !importing &&
           options.replay === undefined &&
           observation === undefined
         )
           throw new IdiomError(
-            "--json requires --list, --harvest, --import <file.md>, --replay or an observation",
+            "--json requires --list, --harvest, --feedback, --import <file.md>, --replay or an observation",
           );
         if (options.failOn !== undefined && observation === undefined)
           throw new IdiomError(
@@ -4457,7 +4600,12 @@ export function createProgram(
           );
         if (options.json && observation !== undefined && options.yes !== true)
           throw new IdiomError("--json records without prompting; pass --yes");
-        if (importing || options.replay !== undefined || options.list) {
+        if (
+          importing ||
+          options.replay !== undefined ||
+          options.list ||
+          feedback
+        ) {
           const conflicting = [
             options.state !== undefined && "--state",
             options.screenshot !== undefined && "--screenshot",
@@ -4468,7 +4616,7 @@ export function createProgram(
           ].filter((flag): flag is string => typeof flag === "string");
           if (conflicting.length > 0)
             throw new IdiomError(
-              `${conflicting.join(", ")} ${conflicting.length === 1 ? "applies" : "apply"} only to an observation, not with ${importing ? "--import" : options.replay !== undefined ? "--replay" : "--list"}`,
+              `${conflicting.join(", ")} ${conflicting.length === 1 ? "applies" : "apply"} only to an observation, not with ${importing ? "--import" : options.replay !== undefined ? "--replay" : feedback ? "--feedback" : "--list"}`,
             );
         }
         const projectOptions = {
@@ -4484,6 +4632,28 @@ export function createProgram(
             dependencies: dependencies.learn,
           });
           writeOut(options.json ? jsonPayload(result) : renderHarvest(result));
+          return;
+        }
+        if (options.feedback !== undefined) {
+          const learn = dependencies.learn;
+          const result = await learnFeedbackCommand({
+            ...projectOptions,
+            path: options.feedback,
+            flow: options.flow,
+            dryRun: options.dryRun,
+            fileTickets: options.fileTickets,
+            tracker: options.tracker,
+            out: options.out,
+            triageState: options.triageState,
+            model: options.model,
+            dependencies: {
+              ...learn?.feedback,
+              clock: learn?.feedback?.clock ?? learn?.clock,
+            },
+          });
+          writeOut(
+            options.json ? jsonPayload(result) : renderLearnFeedback(result),
+          );
           return;
         }
         if (options.confirm !== undefined) {

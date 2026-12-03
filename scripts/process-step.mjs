@@ -1,5 +1,5 @@
-// One timed child process per step, shared by the first-run and build-setup
-// checks. Each step is spawned as its own process group; on a timeout only
+// One timed child process per step, shared by the first-run, build-setup and
+// partner-kit checks. Each step is spawned as its own process group; on a timeout only
 // that group, by the PID this module spawned, is killed. Never kill by name or
 // pattern: parallel builds share this host.
 
@@ -102,4 +102,62 @@ export function stepNote(result) {
   if (result.error) return result.error;
   const tail = result.stderrTail.filter(Boolean).slice(-3).join(" | ");
   return `exit ${result.code}${tail ? `: ${tail}` : ""}`;
+}
+
+/**
+ * Spawns one interactive step in its own process group with stdin piped and
+ * open until it exits. `onOutput(chunk, write)` sees stdout and stderr text
+ * as it arrives; `write` sends keys to stdin. On a timeout only this group,
+ * by the PID this module spawned, is killed.
+ */
+export function runInteractive(id, argv, { env, cwd, timeoutMs, onOutput }) {
+  return new Promise((resolveStep) => {
+    const started = performance.now();
+    let output = "";
+    let settled = false;
+    let timedOut = false;
+    const child = spawn(argv[0], argv.slice(1), {
+      cwd,
+      env,
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    child.stdin.on("error", () => {});
+    const write = (text) => {
+      if (!child.stdin.destroyed) child.stdin.write(text);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {}
+    }, timeoutMs);
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding("utf8");
+      stream.on("data", (chunk) => {
+        output += chunk;
+        onOutput?.(chunk, write);
+      });
+    }
+    const finish = (code, error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.end();
+      const lines = output.split(/\r?\n/);
+      resolveStep({
+        ms: performance.now() - started,
+        code,
+        stdout: output,
+        stderr: "",
+        stderrTail: lines.slice(-40),
+        timedOut,
+        timeoutMs,
+        error: error?.message,
+      });
+      if (!timedOut) console.log(`[${id}] exited ${code}`);
+    };
+    child.on("error", (error) => finish(null, error));
+    child.on("close", (code) => finish(code));
+  });
 }

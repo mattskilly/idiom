@@ -488,6 +488,17 @@ export const checksConfigSchema = z
               ),
           )
           .optional(),
+        /**
+         * A large change made the same way to most items of a repeated
+         * container asks a decision question (defaults: enabled, 0.1).
+         */
+        repeatedChange: z
+          .object({
+            enabled: z.boolean().optional(),
+            minAreaRatio: z.number().gt(0).max(1).optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -1279,6 +1290,34 @@ export function resolveGateConfig(project: {
   };
 }
 
+/** `checks.gate.repeatedChange.minAreaRatio` when unset: 10% of the container. */
+export const DEFAULT_REPEATED_CHANGE_MIN_AREA_RATIO = 0.1;
+
+export type RepeatedChangeSettings = { enabled: boolean; minAreaRatio: number };
+
+/** `checks.gate.repeatedChange` with its defaults applied. */
+export function repeatedChangeSettings(project: {
+  checks: {
+    gate?:
+      | {
+          repeatedChange?:
+            | {
+                enabled?: boolean | undefined;
+                minAreaRatio?: number | undefined;
+              }
+            | undefined;
+        }
+      | undefined;
+  };
+}): RepeatedChangeSettings {
+  const config = project.checks.gate?.repeatedChange;
+  return {
+    enabled: config?.enabled ?? true,
+    minAreaRatio:
+      config?.minAreaRatio ?? DEFAULT_REPEATED_CHANGE_MIN_AREA_RATIO,
+  };
+}
+
 export type StressSettings = {
   /** The profiles a configured run uses; every profile when unset. */
   profiles: StressProfile[];
@@ -1537,6 +1576,10 @@ const projectInputSchema = z
         out: z.string().min(1).optional(),
         /** The state nightly creates tickets in when `ab ticket states` is unavailable; must be a triage-role state when discovery works. */
         triageState: z.string().min(1).optional(),
+        /** The ref nightly compares HEAD with; default the remote HEAD (origin/HEAD). */
+        base: z.string().min(1).optional(),
+        /** Refuse to check or file when HEAD is behind the base. */
+        requireCurrent: z.boolean().optional(),
       })
       .strict()
       .optional(),

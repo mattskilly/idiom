@@ -79,6 +79,8 @@ test("a non-UI diff skips in under a second, before any graph, server or browser
     expect(JSON.parse(json.out).gate).toMatchObject({
       skipped: true,
       reason: "no UI changes",
+      head: (await f.git("rev-parse", "HEAD")).trim(),
+      resolvedBase: expect.stringMatching(/^[0-9a-f]{40}$/),
     });
     await expect(access(join(f.directory, "audit.txt"))).rejects.toThrow();
   } finally {

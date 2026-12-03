@@ -1306,6 +1306,20 @@ export type RepeatedContainerObservation = {
   /** aria-label, aria-labelledby, caption, or nearest heading or legend, at most 80 chars ("" when none). */
   name: string;
   items: number;
+  /**
+   * The container's rect and one structural signature per item (at most 50),
+   * for list/table/grid/feed/configured-region containers of 3+ items. Absent
+   * in older captures, for editors and for selector-only configured collections.
+   */
+  rect?: Rect | undefined;
+  itemSignatures?: RepeatedItemSignature[] | undefined;
+};
+
+/** One item of a repeated container: its rect, rendered descendant count (capped at 500) and distinct descendant tag names (sorted, at most 32). */
+export type RepeatedItemSignature = {
+  rect: Rect;
+  descendants: number;
+  types: string[];
 };
 
 /** Text at rest (after motion) that is invisible: opacity under 0.1 or visibility hidden. */

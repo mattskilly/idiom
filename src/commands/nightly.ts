@@ -1,10 +1,18 @@
 import { readFile } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
+import type { GitRead } from "../changed/git.js";
 import { type ProbeReach, probeReachLine } from "../coverage/probe.js";
 import { type DigestFlow, digestFlows } from "../digest/build.js";
 import { renderDigest } from "../digest/render.js";
 import { IdiomError, RunFailure, type RunFailureJson } from "../errors.js";
 import { autobuildTracker } from "../nightly/autobuild.js";
+import {
+  type CheckoutRecord,
+  checkoutLine,
+  type FetchBase,
+  resolveCheckout,
+  staleWarning,
+} from "../nightly/checkout.js";
 import {
   fileNightly,
   type NightlyFilingResult,
@@ -59,14 +67,24 @@ export type NightlyOptions = {
   dryRun?: boolean | undefined;
   probeBudgetMs?: number | undefined;
   isolatedRegistry?: boolean | undefined;
+  /** Check and file nothing when HEAD is behind the base; overrides nightly.requireCurrent. */
+  requireCurrent?: boolean | undefined;
+  /** File findings even when HEAD is behind the base. */
+  fileStale?: boolean | undefined;
   dependencies?:
     | (ReviewDependencies & {
         /** The per-flow check; tests inject one over stored captures. */
         check?: typeof checkWithReview | undefined;
         now?: (() => Date) | undefined;
+        /** Git reads and the base fetch for the checkout record. */
+        git?: GitRead | undefined;
+        fetch?: FetchBase | undefined;
       })
     | undefined;
 };
+
+/** The checkout record, with the stale warning when HEAD is behind. */
+export type NightlyCheckout = CheckoutRecord & { warning?: string | undefined };
 
 export type NightlyFlowResult = {
   flow: string;
@@ -89,8 +107,15 @@ export type NightlyResult = {
   unchecked: NightlyUnchecked[];
   /** The requested sink; "autobuild" when filing was skipped. */
   sink: NightlySink["kind"];
-  /** What filing did with the tracker: filed, fell back to proposals, or skipped. */
-  filing: { status: NightlyFilingStatus["status"]; reason?: string };
+  /**
+   * What filing did with the tracker: filed, fell back to proposals, or
+   * skipped; held when the checkout is behind its base.
+   */
+  filing: { status: NightlyFilingStatus["status"] | "held"; reason?: string };
+  /** The HEAD this run checked and how far it is from the base. */
+  checkout?: NightlyCheckout | undefined;
+  /** nightly.requireCurrent refused a stale checkout: nothing was checked. */
+  refused?: true | undefined;
   severity: NightlySeverity;
   labels: string[];
   triageState?: string | undefined;
@@ -153,6 +178,51 @@ export async function nightlyCommand(
     environment: options.dependencies?.environment ?? process.env,
   });
   const { severity, labels, outDirectory, sink } = filing;
+  const record = await resolveCheckout({
+    directory: projectDirectory,
+    base: validated.project.nightly?.base,
+    git: options.dependencies?.git,
+    fetch: options.dependencies?.fetch,
+  });
+  const warning = staleWarning(record);
+  const checkout: NightlyCheckout | undefined =
+    record === undefined
+      ? undefined
+      : { ...record, ...(warning === undefined ? {} : { warning }) };
+  const requireCurrent =
+    options.requireCurrent ??
+    validated.project.nightly?.requireCurrent === true;
+  if (warning !== undefined && requireCurrent)
+    // Nothing observed, so no condition is recorded or cleared.
+    return {
+      flows: [],
+      unchecked: flows.map((flow) => ({
+        flow,
+        cause: "stale-checkout",
+        detail: warning,
+      })),
+      sink: sink.sink?.kind ?? "autobuild",
+      filing: {
+        status: "held",
+        reason:
+          "checkout is behind its base; nothing checked (nightly.requireCurrent)",
+      },
+      checkout,
+      refused: true,
+      severity,
+      labels,
+      ledgerPath: filing.ledgerPath,
+      dryRun: options.dryRun === true,
+      belowSeverity: 0,
+      outcomes: [],
+      digest: [],
+      conditions: [],
+      conditionOutcomes: [],
+      conditionMessages: [],
+    };
+  // A stale checkout's findings may already be fixed on the base: hold
+  // filing unless --file-stale.
+  const hold = warning !== undefined && options.fileStale !== true;
   const check = options.dependencies?.check ?? checkWithReview;
   const results: NightlyFlowResult[] = [];
   const unchecked: NightlyUnchecked[] = [];
@@ -185,6 +255,7 @@ export async function nightlyCommand(
         probeBudgetMs: options.probeBudgetMs,
         isolatedRegistry: options.isolatedRegistry,
         recordAgentCheck: false,
+        ...(record === undefined ? {} : { checkout: record }),
         dependencies: options.dependencies,
       });
       if (summary.interruption?.reason === "signal") signalled = true;
@@ -258,7 +329,7 @@ export async function nightlyCommand(
     }
   }
   const filed: NightlyFilingResult =
-    sink.sink === undefined
+    sink.sink === undefined || hold
       ? {
           ledgerPath: filing.ledgerPath,
           dryRun: options.dryRun === true,
@@ -277,7 +348,8 @@ export async function nightlyCommand(
           dryRun: options.dryRun,
           now: options.dependencies?.now,
         });
-  const trackerSink = sink.sink?.kind === "autobuild" ? sink.sink : undefined;
+  const trackerSink =
+    sink.sink?.kind === "autobuild" && !hold ? sink.sink : undefined;
   if (appStarted) cleared.push({ key: appStartKey() });
   const conditions =
     options.dryRun === true
@@ -305,8 +377,8 @@ export async function nightlyCommand(
                 tracker: trackerSink.tracker,
                 triageState: trackerSink.triageState,
               }),
-          // A directory sink, or skipped filing, records for doctor but
-          // files nothing.
+          // A directory sink, or skipped or held filing, records for doctor
+          // but files nothing.
           file: trackerSink !== undefined,
         });
   const digest: DigestFlow[] = [];
@@ -328,12 +400,18 @@ export async function nightlyCommand(
     flows: results,
     unchecked,
     sink: sink.sink?.kind ?? "autobuild",
-    filing: {
-      status: sink.filing.status,
-      ...(sink.filing.reason === undefined
-        ? {}
-        : { reason: sink.filing.reason }),
-    },
+    filing: hold
+      ? {
+          status: "held",
+          reason: `${warning}; pass --file-stale to file anyway`,
+        }
+      : {
+          status: sink.filing.status,
+          ...(sink.filing.reason === undefined
+            ? {}
+            : { reason: sink.filing.reason }),
+        },
+    ...(checkout === undefined ? {} : { checkout }),
     severity,
     labels,
     ...(trackerSink !== undefined
@@ -576,22 +654,33 @@ export function renderNightly(result: NightlyResult): string {
       ? `autobuild triage (${result.triageState})`
       : `proposals in ${result.outDirectory}`;
   const { filing } = result;
-  const skipped = filing.status === "skipped";
-  return [
-    // The filing verdict leads, then unchecked flows, so the run can never
-    // read as a clean night.
-    ...(filing.status === "fallback"
-      ? [
-          `filing: autobuild tracker unusable (${filing.reason}); ${result.dryRun ? "would write" : "wrote"} proposals to ${result.outDirectory}`,
-        ]
-      : skipped
-        ? [`filing skipped: ${filing.reason}`]
-        : []),
-    ...(result.unchecked.length === 0
+  const warning = result.checkout?.warning;
+  const notChecked =
+    result.unchecked.length === 0
       ? []
       : [
           `not checked: ${result.unchecked.map((entry) => `${entry.flow} (${entry.cause}: ${entry.detail})`).join(", ")}`,
-        ]),
+        ];
+  if (result.refused === true)
+    return [...(warning === undefined ? [] : [warning]), ...notChecked].join(
+      "\n",
+    );
+  const held = filing.status === "held";
+  const skipped = filing.status === "skipped" || held;
+  return [
+    // A stale checkout leads, then the filing verdict, then unchecked flows,
+    // so the run can never read as a clean night.
+    ...(warning === undefined ? [] : [warning]),
+    ...(held
+      ? [`filing held: ${filing.reason}`]
+      : filing.status === "fallback"
+        ? [
+            `filing: autobuild tracker unusable (${filing.reason}); ${result.dryRun ? "would write" : "wrote"} proposals to ${result.outDirectory}`,
+          ]
+        : skipped
+          ? [`filing skipped: ${filing.reason}`]
+          : []),
+    ...notChecked,
     ...result.flows
       .filter((flow) => flow.status === "checked")
       .flatMap((flow) => [
@@ -613,8 +702,20 @@ export function renderNightly(result: NightlyResult): string {
         ]),
     ...result.outcomes.map((outcome) => outcomeLine(outcome, result.dryRun)),
     ...result.conditionOutcomes.map(conditionOutcomeLine),
-    ...(result.dryRun ? [] : [`Ledger: ${result.ledgerPath} (commit it)`]),
-    ...(result.digest.length === 0 ? [] : ["", ...renderDigest(result.digest)]),
+    ...(result.dryRun || held
+      ? []
+      : [`Ledger: ${result.ledgerPath} (commit it)`]),
+    ...(result.digest.length === 0
+      ? []
+      : [
+          "",
+          // The digest opens with what was checked, and says so when stale.
+          ...(result.checkout === undefined
+            ? []
+            : [checkoutLine(result.checkout)]),
+          ...(warning === undefined ? [] : [`! ${warning}`]),
+          ...renderDigest(result.digest),
+        ]),
   ].join("\n");
 }
 

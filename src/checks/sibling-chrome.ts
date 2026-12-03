@@ -105,10 +105,10 @@ export const siblingChromeCheck: DeterministicCheck = {
         other.siblings !== tuple.siblings ||
         other.viewport !== tuple.viewport ||
         other.colorScheme !== tuple.colorScheme ||
-        other.failure !== undefined ||
-        other.observations === undefined
+        other.failure !== undefined
       )
         return [];
+      // Memoized per tuple; a tuple without observations has no inventory.
       const regionsOf = inventory(other, regions);
       return regionsOf instanceof Map ? [{ tuple: other, regionsOf }] : [];
     });

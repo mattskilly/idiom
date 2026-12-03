@@ -51,6 +51,10 @@ export type TriageInvokerOptions = {
   timeoutMs?: number | undefined;
   tempDirectory?: string | undefined;
   onFallback?: ((fallback: TriageFallback) => void) | undefined;
+  /** The structured answer's JSON Schema; defaults to brief triage's. */
+  schema?: Record<string, unknown> | undefined;
+  /** The anthropic provider's output budget; defaults to TRIAGE_MAX_TOKENS. */
+  maxTokens?: number | undefined;
 };
 
 type Call = {
@@ -71,7 +75,7 @@ async function claudeCode(
       "--output-format",
       "json",
       "--json-schema",
-      JSON.stringify(briefTriageJsonSchema),
+      JSON.stringify(options.schema ?? briefTriageJsonSchema),
       "--model",
       call.model,
       "--safe-mode",
@@ -117,10 +121,13 @@ async function anthropic(
   const response = await client.messages.create(
     {
       model: call.model,
-      max_tokens: TRIAGE_MAX_TOKENS,
+      max_tokens: options.maxTokens ?? TRIAGE_MAX_TOKENS,
       messages: [{ role: "user", content: call.prompt }],
       output_config: {
-        format: { type: "json_schema", schema: briefTriageJsonSchema },
+        format: {
+          type: "json_schema",
+          schema: options.schema ?? briefTriageJsonSchema,
+        },
       },
     },
     { signal: call.signal },
@@ -151,7 +158,9 @@ async function codex(
     const messagePath = join(directory, "last-message.json");
     await writeFile(
       schemaPath,
-      JSON.stringify(codexOutputSchema(briefTriageJsonSchema)),
+      JSON.stringify(
+        codexOutputSchema(options.schema ?? briefTriageJsonSchema),
+      ),
     );
     const result = await runner({
       executable: "codex",

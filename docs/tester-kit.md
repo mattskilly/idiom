@@ -30,7 +30,7 @@ In your shell, register the plugin and its MCP tools separately, then start a ne
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.1/mattskilly-idiom-0.26.1.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.2/mattskilly-idiom-0.26.2.tgz idiom mcp
 ```
 
 ### Any agent

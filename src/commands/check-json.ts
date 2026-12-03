@@ -149,6 +149,8 @@ export function gateSkipJson(
       skipped: true as const,
       reason: result.reason,
       base: result.base,
+      resolvedBase: result.resolvedBase,
+      head: result.head,
       line: result.line,
       files: result.files,
       allFlows: result.allFlows,

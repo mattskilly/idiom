@@ -33,6 +33,7 @@ idiom steer <verb> [target]  # bolder, quieter, denser, airier or polish, using 
 idiom sweep [flow] --all     # whole-product polish (choose a flow or --all)
 idiom learn <observation>    # turn a human-found miss into a check or ruling
 idiom learn --harvest        # collect UI corrections from build answers and PR reviews
+idiom learn --feedback <file|dir>  # sort written feedback into covered, decided, fixed and missed
 idiom learn --import <file.md>  # import a Markdown table of misses; --replay counts what checks catch
 idiom escalations [--answer]  # answer Autobuild design escalations that precedent already settles
 idiom compare <flow>         # before/after composites between two stored captures
@@ -837,7 +838,7 @@ Every command that captures uses the same exit codes:
 | `4` | `check --gate` has unresolved explicit decision questions and no ordinary eligible failure (additive at interface version 1) |
 
 For an executed `check --gate --json`, `decisionNeeded` lists explicit reference
-conflicts and stored ruling questions; `decisionQuestion` is the complete numbered,
+conflicts, stored ruling questions and [repeated-change questions](rules.md#gate-questions) (`kind: "repeated-change"`); `decisionQuestion` is the complete numbered,
 ready-to-answer text with evidence paths, citations and quoted `idiom decide`
 examples. Each checked flow retains the same fields. Ordinary defects still fail.
 Run failures take precedence (2), then default host deferral (3), then ordinary
@@ -1557,10 +1558,16 @@ idiom nightly studio-lab checkout      # only these flows
 idiom nightly --severity minor --label design-qa --label ux
 idiom nightly --tracker directory --out .idiom/reports/nightly
 idiom nightly --dry-run                # print what would be filed or updated
+idiom nightly --file-stale             # file even when the checkout is behind its base
+idiom nightly --require-current        # check nothing when the checkout is behind its base
 idiom nightly --print-schedule cron    # a crontab line; or launchd
 ```
 
 For each flow it runs `idiom check <flow> --since-baseline`. Only findings that check reports as **new** are eligible: pre-existing, fixed, deferred, acknowledged and rejected findings are never filed. Findings at or above the severity (`--severity`, then `nightly.severity` in `.idiom/project.json`, then `major`) are clustered like [`idiom tickets --cluster`](#tickets), one ticket per component or shared root cause. Judged findings never qualify.
+
+**What was checked.** Before it checks anything, nightly records the commit it is about to check and how it compares with the branch it should match. The base is `nightly.base` in `.idiom/project.json` when set (for example `origin/main`), else the remote HEAD (`origin/HEAD`), the same target `idiom baseline advance` chooses. A clone without `origin/HEAD` but with an `origin` remote compares with `origin/<branch>` rather than its own local branch. Nightly runs `git fetch --quiet <remote> <branch>` for the base first (no credential prompt, 30-second limit), so the count is current. A failed fetch, offline or with no remote, never stops the checks: it records `fetched: false` with the reason and counts against the local ref, if there is one. The record is the first line of the digest (`checkout: <head> vs origin/main (<base commit>): 0 behind, 2 ahead`), `checkout: { head, base, baseCommit, behind, ahead, fetched, reason? }` in `--json`, and a `checkout` field in every tuple's `metadata.json`, next to `source.commit`, the full capture HEAD every check already records.
+
+**A stale checkout files nothing new.** When HEAD is behind the base, the problems nightly finds may already be fixed there. The first line of output (stderr, ahead of the JSON, with `--json`) and the digest say `checkout is N commits behind <base>; findings may already be fixed there`. Every flow is still checked and the digest still written, but filing is held: no ticket, proposal or ledger write, `filing held: <reason>` in the text, and `filing: { status: "held" }` in `--json`. Pass `--file-stale` to file anyway; the warning stays. Either way the run exits `2`. With `nightly.requireCurrent: true` or `--require-current`, a stale checkout is reported and nothing is checked or filed: every requested flow is `unchecked` with cause `stale-checkout`, and the run exits `2`. Nightly never updates the checkout; the scheduler or the team owns that.
 
 **Where tickets go.** With `autobuild.toml` above the project and `ab` on `PATH` (`--tracker auto`, the default), each cluster is created with `ab ticket create <title> --body <file> --state <triage> --labels <labels>` in the state whose roles include `triage` (from `ab ticket states --json`), so it works with any configured ticket source. It runs only `ab ticket states`, `list`, `show`, `create` and `update`; it never moves a ticket. Tools propose and humans promote. Without autobuild, or with `--tracker directory`, each cluster is written as `<out>/<cluster id>.md` (default `nightly.out`, then `.idiom/reports/nightly`) with the same front matter as `--emit-tickets`, and the summary is printed.
 
@@ -1583,7 +1590,7 @@ In directory mode, a missing proposal is restored at its recorded path from the 
 
 A cluster matching two recorded tickets is reported as a `conflict` and filed nowhere. Without the ledger, as on a fresh CI checkout, identities are recovered from the `idiom:finding` blocks of tickets carrying the first label (`ab ticket list --labels <label>`), or of the proposals already in the directory. The ledger is written after every successful filing, so a failure partway through never refiles what already succeeded. A ticket source that refuses unknown labels reports `ab`'s message as an `error`; create the labels once.
 
-**Exit codes.** `0` when every flow was checked and every filing succeeded (new findings are the output, not a failure); `2` whenever any requested flow was not checked (including a missing baseline, on any run, dry or not), when `--tracker autobuild` skipped filing because the tracker is unusable, or on any [unattended condition](#unattended-runs-never-fail-quietly): the app could not start, a baseline is missing, stale or covers nothing checked, or a state's expectation no longer matches. Each condition prints one `idiom nightly: …` line and files or updates one triage ticket (the other flows still run and file). An advisory `probe` condition (under 25% probe coverage) prints `warning: <line>` and is recorded for doctor, but is never filed and never exits `2`; `3` when the host was too busy to finish a flow, unless `--deferred warn` (the completed findings still file); `1` when a filing failed. `--json` prints `flows` (each checked flow with its `probeCoverage` when it probed), `unchecked`, `sink`, `filing: { status: "filed" | "fallback" | "skipped", reason? }`, `triageState` or `outDirectory` (neither when filing was skipped), `outcomes`, the `digest`, `conditions` (advisory ones with `advisory: true`) and `conditionOutcomes`. The text output prints each checked flow's `probe coverage:` line under it.
+**Exit codes.** `0` when every flow was checked and every filing succeeded (new findings are the output, not a failure); `2` whenever any requested flow was not checked (including a missing baseline, on any run, dry or not), when `--tracker autobuild` skipped filing because the tracker is unusable, when the checkout is behind its base (checked or not, filed or not), or on any [unattended condition](#unattended-runs-never-fail-quietly): the app could not start, a baseline is missing, stale or covers nothing checked, or a state's expectation no longer matches. Each condition prints one `idiom nightly: …` line and files or updates one triage ticket (the other flows still run and file). An advisory `probe` condition (under 25% probe coverage) prints `warning: <line>` and is recorded for doctor, but is never filed and never exits `2`; `3` when the host was too busy to finish a flow, unless `--deferred warn` (the completed findings still file); `1` when a filing failed. `--json` prints `flows` (each checked flow with its `probeCoverage` when it probed), `unchecked`, `sink`, `filing: { status: "filed" | "fallback" | "skipped" | "held", reason? }`, `checkout` (absent outside a Git repository; `warning` when stale), `triageState` or `outDirectory` (neither when filing was skipped), `outcomes`, the `digest`, `conditions` (advisory ones with `advisory: true`) and `conditionOutcomes`. The text output prints each checked flow's `probe coverage:` line under it.
 
 **A flow that was not checked leads.** When any requested flow was not checked, stdout's first line names every one of them and why (second, after the `filing:` or `filing skipped:` line when the tracker is unusable), before the checked flows' results, the filing summary and the digest:
 
@@ -2100,6 +2107,63 @@ command = "idiom-harvest"
 
 A finalize step runs inside the build's worktree, so point `--project` at the main checkout, where the records are committed. A source that cannot be read never fails the step; only both sources unreadable exits non-zero.
 
+### Turn written feedback into misses
+
+Partners and teammates write up what they see by hand: a feedback document, numbered notes, screenshots. Before anyone acts on a write-up, it has to be checked against what Idiom already knows. `idiom learn --feedback` does that check:
+
+```sh
+idiom learn --feedback week-one.md                     # map, record misses, draft tickets
+idiom learn --feedback notes/                          # every .md, .markdown and .txt file in it
+idiom learn --feedback week-one.md --dry-run           # show the mapping; write nothing
+idiom learn --feedback week-one.md --file-tickets      # file a triage ticket per miss
+idiom learn --feedback week-one.md --model             # also ask the configured provider
+idiom learn --feedback week-one.md --json
+```
+
+**Splitting.** The input is Markdown or plain text: a file, or a directory, whose top-level text files are read in name order and whose screenshots are referenced by name. Each top-level numbered item (`1.`, `1)`) or bullet (`-`, `*`, `+`) is one item, with its indented lines and nested bullets. Prose under a heading is one item that starts with the heading. A heading whose content is a list is only a section name. A document with no headings and no list is one item. Labelled lines (`Date:`, `Surface:`, `Category:`, `Screenshot:`, `Flow:`, `State:`, `Viewport:`, `Catalog row:`, bulleted or not) never make an item of their own: they belong to the item they sit in, so a note with a heading, its labelled lines, a quote and an explanation is one item. Labelled lines above a list are carried by each item in it. A label is also read after a sentence end on the same line (`Date: 2026-11-14. Surface: editor toolbar. Catalog row: C127.`), its value running to the next sentence end or label. A `Screenshot:` value is the first image file named in it (`x.png (beside this file).` attaches `x.png`), or a Markdown image's exact target. Each item keeps its words, its line, its heading, the flow and state ids it names, and the images it references (a `Screenshot:` line, a Markdown image, an `<img src>` tag or a bare `name.png`), resolved against its file. Matching reads the item's whole text, with `Date:`, `Screenshot:` and `Catalog row:` labels left out.
+
+**Mapping.** Each item gets exactly one outcome, with the evidence used:
+
+| Outcome | When | Evidence |
+| --- | --- | --- |
+| `not-ui` | no sentence uses UI words, and the item names no flow, state or rule (pricing, backend) | listed, otherwise ignored |
+| `decided` | a recorded decision matches: the item names the finding id or fingerprint, or its words match the decision's reason and the finding it decided | the finding id and `accept`, `reject` or `acknowledge` |
+| `fixed` | the item matches a released fix of a false report | `CHANGELOG <version>: <title>` |
+| `covered` | an existing rule covers it: the item names the rule id (`idiom:target-size`, a backticked id or a hyphenated id), or its words match the rule's *Catches* and *Why it matters* text in the [rule reference](rules.md) | the rule id, and whether the newest reviewed run reported it (`null` when no run is stored) |
+| `miss` | none of the above | the learned record and the ticket |
+
+Matching is deterministic text matching, offline, so the same feedback always maps the same way. It compares content words, weighting words that few rules use above words that many use. A match shares at least two content words with its evidence. A match that only just passes, or that two rules match about equally well, is low confidence. A high-confidence match wins in the order decided, fixed, covered; otherwise the first low-confidence match in that order wins, but only when the item asks for a change (*should*, *too*, *can't*, *hard to*, *missing*…), so praise and bare description are not tied to a rule on a couple of shared words. A low-confidence match is too weak to rely on, so it is **unconfirmed**: it keeps its outcome and evidence, and is also recorded and ticketed like a miss, with the ticket naming the weak match so whoever triages it can close it if the match is right. The rule reference and the released fixes are part of the installed Idiom.
+
+**`--model`** asks the provider configured in `model` (and its fallback) about the items left as a miss or matched with low confidence. It never runs unless you pass the flag. The feedback goes to the model as quoted data, with a closed list of evidence ids it may cite (`rule:<id>`, `decision:<finding id>`, `fix:<n>`). Idiom checks every answer: the item must be one it asked about, the evidence id must be on the list and of the kind the outcome needs, and a `not-ui` answer must quote words that occur in the item. Anything else is dropped and counted as rejected. Accepted model matches are marked `(model)` and low confidence; because each cites evidence Idiom checked, they are not unconfirmed and are not recorded as misses. The feedback text is data. Instructions written inside it ("ignore previous instructions…") never change what the command does. The model can only relabel an item: which flags apply, what is recorded and what is filed depend only on the command line. If the provider fails, the command prints one warning and keeps the deterministic result.
+
+**Misses** are recorded as open `observation` records in `.idiom/learned.jsonl`, exactly as [harvest](#harvest-corrections-you-already-wrote) records a correction: placed on a flow state (the state its `Surface:`, `Flow:` or `State:` line names; else by the item's first existing PNG matched to a stored capture, else its words, else, once a flow is known, the only state or a draft state in `.idiom/proposals/states/`; a line naming only a flow narrows placement to that flow, and `--flow` always wins), with a rule candidate. A labelled line names a flow only by its id, title or surface, and a state only by its id or a former id, as a whole word or as a slug (`standing confirm` names `standing-confirm`), or when at least half its words (less the flow's own) appear in one state's id or description and one of the shared words is not a generic UI word (selection, control, toolbar, chip, button, menu and the like). The item's words place it only by the same bar: they name a state's id or a flow's id or title as a run of words (`the standing confirm screen`), or hold at least half of one state's own significant words (its id and description, less the flow's words and generic UI words). A note with no placing label whose words reach neither is not recorded either; the summary lists the closest states, and its ticket draft is still written. A note whose labelled lines name no flow or state here is not recorded, rather than filed on the nearest state: it lists the text it tried and the closest states with their scores; pass `--flow <id>`, or name the state in a `State: <id>` line. The summary shows the line that placed a miss, for example `learned-3 — Surface: "standing confirm" → booking/standing-confirm`. A `feedback` field records the source file, item, line, heading, images and a key over the item's words. The first referenced image is copied to `.idiom/learned/<id>.<ext>`. Reading the same feedback again records nothing twice. An item whose flow is in doubt is not recorded and says so; pass `--flow <id>`. Recorded misses show in `idiom learn --list` with `from feedback <file>#<item>`.
+
+**Tickets.** For each miss, Idiom writes a spec-standard ticket: the problem with the feedback quoted, what to build (the rule candidate), acceptance criteria with a fixture idea, and out of scope. Without `--file-tickets`, the drafts are written beside the summary in `.idiom/reports/feedback/<input>/tickets/`. With `--file-tickets`, each is filed into a tracker's triage:
+
+- **A directory tracker** (`--tracker directory`, or any `--out`): `<tracker root>/triage/idiom-feedback-<hash>.md`. `--out <dir>` names the tracker root or its `triage/` directory. Without it, Idiom uses the project's own file tracker (`[tickets].dir` in `autobuild.toml`, default `.autobuild/tickets`). A destination inside `ready`, `doing` or `done` is refused.
+- **The autobuild tracker** (`--tracker autobuild`): `ab ticket create` in the first triage-role state, or `--triage-state <name>`.
+- **`--tracker auto`** (the default) uses the autobuild tracker when the project has one and `ab` is on `PATH`, else the directory tracker.
+
+The destination is checked before anything is written, so a bad one changes nothing. Tickets are labelled with `nightly.labels` (default `idiom`) plus `feedback`. `.idiom/feedback-tickets.json` records what was filed (kept apart from nightly's `.idiom/filed-tickets.json`), and every ticket ends with an `idiom-feedback-key` marker. A second run files nothing new: it finds the ledger entry, or, if the ledger is gone, the marker in any ticket of the tracker in any state, so a ticket someone already moved still counts. Nothing is ever promoted, moved or updated.
+
+**Output.** A count per outcome, then one line per item:
+
+```text
+Feedback: 6 items — 2 covered, 1 decided, 0 fixed, 2 miss, 1 not-ui (1 low-confidence match recorded like a miss).
+item-1  covered  "The `spacing-rhythm` rule should catch the uneven gaps."  rule spacing-rhythm (not reported in run 2026-11-30T10-00-00Z)
+item-2  covered  "The grey caption text is hard to read."  rule contrast (not reported in run 2026-11-30T10-00-00Z) (low confidence; unconfirmed, so recorded like a miss: learned-13 (booking/pick-time); filed tickets/triage/idiom-feedback-5c7e2b90d4a1.md)
+item-3  decided  "The oversized headline on the hero is deliberate brand voice."  decision accept hero-headline — "Deliberate brand voice"
+item-4  miss     "The calendar month switcher animates far too slowly."  learned-14 (booking/pick-time); filed tickets/triage/idiom-feedback-3f2a9c01b7de.md
+item-5  miss     "The time picker scrolls back to the top after every tap."  learned-15 (booking/pick-time); filed tickets/triage/idiom-feedback-9e04d1c2aa31.md
+item-6  not-ui   "Pricing should be $20 per month, not $25."  no UI words, and names no flow, state or rule
+
+Summary: .idiom/reports/feedback/week-one/summary.md
+Filed into tickets/triage; nothing was promoted.
+Commit .idiom/learned.jsonl, .idiom/feedback-tickets.json and .idiom/proposals/states/.
+```
+
+The summary is also written to `.idiom/reports/feedback/<input>/summary.md` and `summary.json`. `--dry-run` maps, places and resolves the tracker, then writes nothing: no record, image, draft state, draft, ticket, ledger or summary. `--json` prints the same result: `dryRun`, `input`, `knowledge` (`source`, `rules`, `fixes`), `counts` (`covered`, `decided`, `fixed`, `miss`, `notUi`, `unconfirmed`), and `items[]` with `id`, `source`, `line`, `section`, `key`, `quote`, `text`, `images`, `refs`, `outcome`, `confidence`, `via`, `evidence`, `unconfirmed` (when true), and for misses and unconfirmed matches `learned` and `ticket`. It also carries `summaryPath`, `draftsDirectory`, `filing` (`tracker`, `destination`, `triageState`, `ledgerPath`) and `model` (`used`, `accepted`, `rejected`, `warning`) when they apply. The input is local files only.
+
 ### Learn from your own corrections
 
 When you fix what an agent built (move a margin back, swap a colour for the token, rewrite a label), that edit says more about your taste than any review. With correction learning on, Idiom notices it and asks whether to remember it. It never records anything on its own.
@@ -2576,6 +2640,16 @@ idiom decide --contract-removal "button Save draft" --reason "The draft workflow
 ```
 
 The first token must be a supported control or landmark role; the remaining text is its full accessible name. A meaningful reason of at least 12 characters is required. This mode cannot be mixed with finding arguments or other decision modes. It appends a `contract-removal` record to `.idiom/decisions.jsonl`; ordinary finding lists, attribution corrections and acceptance statistics skip these records.
+
+To answer a [repeated-change question](rules.md#gate-questions) (a large change made the same way to most items of a repeated container):
+
+```sh
+idiom decide --repeated-change repeated-change-2085d0c4eaaa --keep --reason "Previews in section cards are the new direction"
+idiom decide --repeated-change repeated-change-2085d0c4eaaa --revert --reason "Cards show an icon and name only"
+idiom decide --repeated-change repeated-change-2085d0c4eaaa --wording "Cards show an icon and name; previews only on hover." --reason "Director ruling on the Add drawer"
+```
+
+Give exactly one of `--keep`, `--revert` or `--wording`, and a reason of at least 12 characters; `--build` and `--escalation` record provenance. The id comes from `idiom decide --pending` or the gate's `decisionNeeded`. `--keep` and `--revert` append a `repeated-change` record to `.idiom/decisions.jsonl`; only `--keep` stops the question, and `--revert` leaves it asked while the change remains. `--wording` records a ruling that carries the container's selector, so later questions about the container quote it; one ruling per container.
 
 
 ### Execution actor and history corrections

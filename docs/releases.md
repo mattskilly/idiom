@@ -29,7 +29,7 @@ Start from a clean `main` checkout with the intended release commit integrated. 
 - **Interface check.** Run `bun run contract:update`. If `test/contract/interface.json` changed, or `INTERFACE_VERSION` moved since the previous tag, list every change in its diff under an `### Interface` heading in the release's CHANGELOG section, and commit the snapshot. A breaking change names the interface bump and the replacement ([stability](stability.md)). Otherwise the section has no Interface heading.
 - `site/index.html` and the hand-written docs in `site/docs/*.md` (including the two guides) describe exactly this release: the install lines in the landing page, `getting-started.md` and both guides use `npm install -g @mattskilly/idiom`, the `codex mcp add` lines and the guides' "For Idiom" version tags name it, and every user-visible command, rule, default and MCP tool added or changed in its changelog section is reflected, while nothing unreleased is claimed. idiom.build production serves the `release` branch, which only this process moves ([Move idiom.build to the release](#move-idiombuild-to-the-release)); `main` and pull requests deploy as previews. A feature PR may update the site alongside the behaviour it ships, and those changes go live when the release moves `release`. This pass still confirms the site describes exactly this release. The reference pages under idiom.build/docs (commands, rules, configuration, MCP, design comparison) are rendered from `docs/*.md` at build time and need no separate pass. The README (the public GitHub page, carried by the public snapshot) gets the same pass: what Idiom does, how it works and why it helps, accurate to this release.
 
-The current smoke pair is `previous_version="0.26.0"` and `version="0.26.1"`. When preparing the next release, advance both literals — the candidate becomes `version` and the newest released heading becomes `previous_version` — as part of the source commit. The published `v0.6.0` predates embedded provenance and prints a bare version; `v0.7.0` is the first release that prints `<version> (<short source commit>)`.
+The current smoke pair is `previous_version="0.26.1"` and `version="0.26.2"`. When preparing the next release, advance both literals — the candidate becomes `version` and the newest released heading becomes `previous_version` — as part of the source commit. The published `v0.6.0` predates embedded provenance and prints a bare version; `v0.7.0` is the first release that prints `<version> (<short source commit>)`.
 
 Before recording the source, check that `release` carries nothing `main` lacks, so the release push below is a fast-forward:
 
@@ -71,12 +71,13 @@ test "$(node dist/cli.js --version)" = "$expected_display" &&
 git ls-files --error-unmatch dist/cli.js dist/main.js &&
 git add -u -- dist/cli.js dist/main.js &&
 git commit -m "Build Idiom distribution from ${build_source_commit}" &&
-test "$(git diff --name-only "$build_source_commit" HEAD)" = "$(printf 'dist/cli.js\ndist/main.js')" &&
+git diff --name-only "$build_source_commit" HEAD | grep -qx dist/main.js &&
+test -z "$(git diff --name-only "$build_source_commit" HEAD | grep -vx -e dist/cli.js -e dist/main.js)" &&
 test -z "$(git status --porcelain)" &&
 test "$(node dist/cli.js --version)" = "$expected_display"
 ```
 
-The source-to-distribution diff must contain only `dist/cli.js` and `dist/main.js`. Any further source change restarts the sequence with a new source commit and a rebuilt bundle. Do not rebuild at the distribution commit and expect identical bytes: its HEAD is different.
+The source-to-distribution diff must contain `dist/main.js` (it embeds the source commit) and nothing besides `dist/main.js` and `dist/cli.js`. The launcher `dist/cli.js` embeds no version, so it is unchanged in a release that doesn't touch it (0.26.1). Any further source change restarts the sequence with a new source commit and a rebuilt bundle. Do not rebuild at the distribution commit and expect identical bytes: its HEAD is different.
 
 Check reproducibility from the recorded source commit in a detached temporary checkout, using the same locked toolchain and offline dependency tree:
 
@@ -282,9 +283,21 @@ bun run check:pipelines
 
 It installs the published version from an empty temporary home following only idiom.build, builds a small sample app with one planted contrast regression on a `regression` branch, and drives each setup that can run headless in its own clone and home: Autobuild (the documented gate and design-review wiring, run through a stub `ab`), the GitHub Action (the pull-request job `idiom init` writes, run step by step with the published Action), Claude Code with only the plugin, and Codex with the plugin and `codex mcp add`. For each it records the installed version, whether the regression was caught, whether the fix was verified, wall time and every step where the docs could not be followed (docs drift). Where the harness stands in for infrastructure (no GitHub runner, no Autobuild agent), the record lists it as a substitution.
 
-A setup that cannot run here is recorded as not run with its reason, never as passed. The isolated homes carry no credentials, so the Claude Code and Codex sessions only run with `--model-key-env`, which forwards `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or `OPENAI_API_KEY` from your shell; never copy credential files or log in for this check. Cursor cannot run headless: the check prints a manual checklist; follow it, then add the result with `bun run check:pipelines --only cursor --cursor-result <file>`.
+A setup that cannot run here is recorded as not run with its reason, never as passed. The isolated homes carry no credentials, so the Claude Code and Codex sessions only run with `--model-key-env`, which forwards `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and `CODEX_API_KEY` or `OPENAI_API_KEY`, from your shell; never copy credential files or log in for this check. To run Claude Code on a Claude subscription instead of an API key, create a token once with `claude setup-token` and export it as `CLAUDE_CODE_OAUTH_TOKEN` in the shell that runs the check. Cursor cannot run headless: the check prints a manual checklist; follow it, then add the result with `bun run check:pipelines --only cursor --cursor-result <file>`.
 
 Each run is appended to `docs/pipelines.json`. Commit that record with the release record. Each failure becomes its own triage ticket; don't hold the release. `--only <id>` runs one setup, `--keep` keeps the temporary root (evidence: transcripts, the rendered PR comment, gate output), and `--no-record` skips the record.
+
+### Rehearse the partner kit
+
+After the build setups, rehearse the design partners' first week from the workshop checkout:
+
+```sh
+bun run check:partner-kit
+```
+
+It follows `docs/tester-kit.md` as written for the Terminal start, with every command read from the kit's own code blocks against a bundled sample app with one planted contrast problem: the one-line quick review must show it; the planted fix stands in for the agent and the documented rerun of the same quick URL must come back without it; `idiom rate` on the saved original run is driven with scripted keys on a pseudo-terminal (`script(1)`, so macOS or Linux) and the answers must land in the documented `.idiom/ratings.jsonl`; then `init --yes`, `report --on`, `report --show` (which must contain none of the sample's URL, paths, selectors or page text) and `report --off`. It never sends a report: every step but `report --show` runs with `IDIOM_NO_REPORT=1`, and `idiom report` itself never sends. Only the package pin and the kit's placeholders (the localhost URL, the example run directory) are substituted. A step it cannot find in the kit is reported as docs drift on that step, with the kit line, never worked around. It prints one row per step: pass, fail, docs drift or not run, with the `docs/tester-kit.md` line it came from. It needs network access.
+
+Each run is appended to `docs/partner-kit.json` (version, date, machine, per-step result). Commit that record with the release record. On a miss, file a triage ticket naming the step; don't hold the release. For development, `--tarball <path>` rehearses a local `npm pack` tarball, `--keep` keeps the temporary root and `--no-record` skips the record.
 
 ## Smoke plugin installation and update
 
@@ -394,8 +407,8 @@ Every release after the first must also prove replacement in place. Create anoth
   test "$(bun pm cache)" = "$BUN_INSTALL_CACHE_DIR"
   bun pm cache rm
   cd "$smoke_root/work"
-  previous_version="0.26.0"
-  version="0.26.1"
+  previous_version="0.26.1"
+  version="0.26.2"
   interface_version="1"
   expected_display="$version ($(printf '%s' "$build_source_commit" | cut -c1-7)) · interface $interface_version"
   idiom_bin="$BUN_INSTALL/bin/idiom"
@@ -500,12 +513,13 @@ A release is finished only when every surface below names the same version `X` a
 | Session handoff | `docs/session-handoff.md` names `X` as the current release and npm's state | The release PR or a follow-up |
 | First-run record | `docs/first-run.json` has a run for `X` (passed, or a triage ticket for the miss) | `bun run measure:first-run` |
 | Build-setup record | `docs/pipelines.json` has a run for `X`: each setup passed, not run with a reason, or failed with a triage ticket | `bun run check:pipelines` |
+| Partner-kit record | `docs/partner-kit.json` has a run for `X` (passed, or a triage ticket for the miss) | `bun run check:partner-kit` |
 
 Check them all in one pass after `release` has moved, production has deployed and npm is published. Check `https://idiom.build` itself; a `main` preview is not production:
 
 ```sh
 (
-  X="0.26.1"
+  X="0.26.2"
   gh release view "v$X" --repo mattskilly/idiom-dev --json tagName --jq .tagName
   gh release list --repo mattskilly/idiom --limit 1
   gh release view "v$X" --repo mattskilly/idiom --json assets --jq '.assets[].name'

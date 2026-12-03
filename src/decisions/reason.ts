@@ -8,7 +8,8 @@ export type WaiverKind =
   | "accept"
   | "rule-reject"
   | "ratify"
-  | "contract-removal";
+  | "contract-removal"
+  | "repeated-change";
 
 const flags: Record<WaiverKind, string> = {
   ack: "--ack",
@@ -16,6 +17,7 @@ const flags: Record<WaiverKind, string> = {
   "rule-reject": "--reject --scope rule",
   ratify: "--ratify",
   "contract-removal": "--contract-removal",
+  "repeated-change": "--repeated-change",
 };
 
 const hints: Record<WaiverKind, string> = {
@@ -24,6 +26,7 @@ const hints: Record<WaiverKind, string> = {
   "rule-reject": "why this is not a problem here",
   ratify: "why this check should be looser",
   "contract-removal": "why this interaction can be removed",
+  "repeated-change": "why this change to every item is right or wrong",
 };
 
 /** True when the trimmed decision or waiver reason is long enough. */

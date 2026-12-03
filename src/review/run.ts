@@ -1,9 +1,14 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { recordRunAttribution } from "../attribution/check.js";
 import type { RecordedIntroduction } from "../attribution/record.js";
 import { tupleCoordinateKey as importCoordinate } from "../baseline/coordinate.js";
 import type { CaptureExecutionContext } from "../capture/execution-context.js";
+import {
+  type HeapReader,
+  heapWatchdog,
+  type WatchdogScheduler,
+} from "../capture/heap-watchdog.js";
 import { snapshotSource } from "../capture/resolve.js";
 import type { CaptureDependencies } from "../capture/run.js";
 import { runCapture } from "../capture/run.js";
@@ -13,12 +18,13 @@ import type { CaptureScope } from "../capture/scope.js";
 import type { RunTimings } from "../capture/timings.js";
 import type { ProductionBuild } from "../capture/types.js";
 import type { GitRead } from "../changed/git.js";
+import { type CheckUnit, CheckWatch } from "../checks/check-watch.js";
 import {
   type PaintedCoverageReport,
   reportedCheckCoverage,
 } from "../checks/painted.js";
 import { projectChecksConfig } from "../checks/project-config.js";
-import { runDeterministicChecks } from "../checks/registry.js";
+import { runDeterministicChecksBounded } from "../checks/registry.js";
 import { scaleQuestions } from "../checks/scale-conformance.js";
 import type { CheckTuple } from "../checks/types.js";
 import { computeFlowStateCoverage } from "../coverage/states.js";
@@ -102,9 +108,11 @@ import {
   writeAdvisoryReview,
 } from "./advisory.js";
 import {
+  CHECK_ERRORS_FILE,
   findLatestCapture,
   loadRunTuples,
   resolveStoredRun,
+  writeCheckErrors,
 } from "./artifacts.js";
 import {
   isCatalogDecisionTarget,
@@ -178,6 +186,14 @@ export type ReviewDependencies = {
   environment?: NodeJS.ProcessEnv | undefined;
   /** Git reads for check's first-seen attribution (tests). */
   attributionGit?: GitRead | undefined;
+  /** The check phase's heap watchdog and a hook after each check unit (tests). */
+  checkHeap?:
+    | {
+        readHeap?: HeapReader | undefined;
+        scheduler?: WatchdogScheduler | undefined;
+        onUnit?: ((unit: CheckUnit) => void | Promise<void>) | undefined;
+      }
+    | undefined;
 };
 
 export type ReviewRunResult = PaintedCoverageReport & {
@@ -364,6 +380,8 @@ export async function runReview(options: {
   port?: number | undefined;
   /** Refetch pinned Figma frames when this review captures. */
   refreshDesign?: boolean | undefined;
+  /** Nightly's checkout record, written to each tuple's metadata.json. */
+  checkout?: import("../nightly/checkout.js").CheckoutRecord | undefined;
   /** Probe run target for this capture only (`--probe-budget`); 0 = no target. */
   probeBudgetMs?: number | undefined;
   /** `check --changed`'s run budget; see `runCapture`. */
@@ -522,6 +540,7 @@ export async function runReview(options: {
         ? {}
         : { leasedServer: options.leasedServer }),
       inputIdentity: options.inputIdentity,
+      ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
       onInterrupted: (run) => {
         interrupted = run;
       },
@@ -562,7 +581,12 @@ export async function runReview(options: {
     colorScheme: "all",
     step: "deterministic review",
   });
-  const loaded = await loadRunTuples(validated, record.flow, runDirectory);
+  // A re-review retries every state an earlier check of this run errored on.
+  await rm(join(runDirectory, CHECK_ERRORS_FILE), { force: true });
+  const loaded = await loadRunTuples(validated, record.flow, runDirectory, {
+    evidenceErrors: "errored",
+    lazyEvidence: true,
+  });
   const issueRankingContext =
     options.includeIssueRankingContext === true
       ? buildIssueRankingContext(loaded.tuples)
@@ -583,12 +607,32 @@ export async function runReview(options: {
   const clock = options.dependencies?.monotonicNow ?? (() => performance.now());
   const checksStarted = clock();
   const checksConfig = await projectChecksConfig(validated);
-  const reviewed = runDeterministicChecks(
-    loaded.tuples,
-    loaded.expectedTupleKeys,
-    checksConfig,
-    clock,
+  const checkHeap = options.dependencies?.checkHeap;
+  const watch = new CheckWatch();
+  const watchdog = heapWatchdog(
+    watch,
+    checkHeap?.readHeap,
+    checkHeap?.scheduler,
   );
+  let reviewed: Awaited<ReturnType<typeof runDeterministicChecksBounded>>;
+  try {
+    reviewed = await runDeterministicChecksBounded(
+      loaded.tuples,
+      loaded.expectedTupleKeys,
+      checksConfig,
+      clock,
+      { watch, onUnit: checkHeap?.onUnit },
+    );
+  } finally {
+    watchdog.dispose();
+  }
+  // States errored while loading or checking stay errored for every reader
+  // of this run; the tuples already carry the failure for this report.
+  const checkErrors = [
+    ...(loaded.evidenceErrors ?? []),
+    ...reviewed.erroredStates,
+  ];
+  if (checkErrors.length > 0) await writeCheckErrors(runDirectory, checkErrors);
   // Deterministic, so asked on every review outcome; the findings they
   // stand for are already withheld from the candidates.
   const scaleDecisions = await scaleQuestionDecisions({

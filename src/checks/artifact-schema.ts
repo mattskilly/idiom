@@ -1597,12 +1597,22 @@ const fieldGroupSchema = z
   })
   .strict();
 
-const repeatedContainerSchema = z
+export const repeatedItemSignatureSchema = z
+  .object({
+    rect: rectSchema,
+    descendants: z.number().int().min(0),
+    types: z.array(z.string().min(1)).max(32),
+  })
+  .strict();
+
+export const repeatedContainerSchema = z
   .object({
     selector: z.string().min(1),
     kind: z.enum(["list", "table", "grid", "feed", "editor", "configured"]),
     name: z.string().max(80),
     items: z.number().int().min(0),
+    rect: rectSchema.optional(),
+    itemSignatures: z.array(repeatedItemSignatureSchema).max(50).optional(),
   })
   .strict();
 

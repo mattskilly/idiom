@@ -2,7 +2,12 @@ import { z } from "zod";
 
 export const pendingDecisionSchema = z
   .object({
-    kind: z.enum(["reference-conflict", "unruled", "scaleCluster"]),
+    kind: z.enum([
+      "reference-conflict",
+      "unruled",
+      "scaleCluster",
+      "repeated-change",
+    ]),
     key: z.string().min(1),
     fingerprint: z.string().min(1),
     id: z.string().min(1),

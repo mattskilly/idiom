@@ -23,7 +23,7 @@ Every top-level area of `.idiom/project.json`, its purpose and the default to kn
 | `brief` | Reference products and brief template | No references | [Briefs](#briefs) |
 | `findingNames` | Whether a worktree consults the primary's names | Shared with the primary checkout | [Finding names](#finding-names) |
 | `attribution` | Ticket-id pattern for a new finding's likely cause | `[A-Z]+-\d+` or `file-\d+` | [Attribution](#attribution) |
-| `nightly` | What `idiom nightly` files: severity, labels, proposal directory, triage state | `major`, `["idiom"]`, `.idiom/reports/nightly` | [Nightly](#nightly) |
+| `nightly` | What `idiom nightly` files: severity, labels, proposal directory, triage state; the base its checkout must match, and whether a stale checkout is checked | `major`, `["idiom"]`, `.idiom/reports/nightly`; base the remote HEAD; a stale checkout is checked but files nothing | [Nightly](#nightly) |
 | `learn` | Whether `idiom learn --corrections` learns from your edits of verified agent UI changes, and extra agent authors | Off | [Learning from corrections](#learning-from-corrections) |
 | `escalations` | Whether `idiom watch` answers Autobuild design escalations precedent settles | Off | [Escalations](#escalations) |
 | `unattended` | Where nightly, the gate and the verify step file their setup breaks | tracker `auto`, labels `["idiom", "idiom-condition"]` | [Unattended conditions](#unattended-conditions) |
@@ -1186,7 +1186,8 @@ The same option records real `filechooser` events and supported native picker ac
   "checks": {
     "gate": {
       "budgetMs": 180000,
-      "nonUi": ["server/**", "scripts/**", "migrations/**"]
+      "nonUi": ["server/**", "scripts/**", "migrations/**"],
+      "repeatedChange": { "enabled": true, "minAreaRatio": 0.1 }
     }
   }
 }
@@ -1195,7 +1196,9 @@ The same option records real `filechooser` events and supported native picker ac
 - `budgetMs` — the gate's wall-clock budget in positive integer milliseconds (default **180000**, three minutes). `--budget` overrides it for one run.
 - `nonUi` — project-relative globs (`*`, `?`, `**`) of changed files that never affect what renders. A change touching only these, documentation, tests, CI configuration and lockfiles skips the gate. Use it for server-only directories when the import graph is incomplete (any dynamic or unresolvable import), which turns the gate's graph-based non-UI detection off.
 
-Neither key has a default in the stored configuration, and the block is excluded from baseline configuration hashes and capture-settings identity: it changes what the gate selects, never what a check reports.
+- `repeatedChange` — the [repeated-change question](rules.md#gate-questions): when most items of a repeated container (a list, table, grid, feed or configured region) change the same way and the change is large, `check --changed` and `check --gate` ask a decision question (exit 4) instead of passing it. `enabled` (default **true**) turns it off with `false`. `minAreaRatio` (above 0, at most 1; default **0.1**) is how large the changed items' pixel difference must be, as a share of the container's former area.
+
+No key has a default in the stored configuration, and the block is excluded from baseline configuration hashes and capture-settings identity: it changes what the gate selects, never what a check reports.
 
 ### Stress profiles
 
@@ -1394,12 +1397,16 @@ Every distinct match is recorded, in order; the first is shown. The default `[A-
     "severity": "major",
     "labels": ["idiom", "design-qa"],
     "out": ".idiom/reports/nightly",
-    "triageState": "Inbox"
+    "triageState": "Inbox",
+    "base": "origin/main",
+    "requireCurrent": false
   }
 }
 ```
 
 `severity` is `blocker`, `major` (default) or `minor`. `labels` are added to every ticket (default `["idiom"]`), each starting with a letter or digit and using only letters, digits, `:`, `.`, `_` and `-`; the first is the label nightly lists to recover what it filed when `.idiom/filed-tickets.json` is missing, so keep it stable. Each finding's category is added as a label too. `out` is where proposals go without autobuild, relative to the project. `triageState` names the state nightly creates tickets in when the ticket source can't discover states (`ab ticket states` fails); in-progress detection is then skipped. When discovery works, it must be a triage-role state, and nightly files there instead of the first one. `--triage-state` overrides it, and `idiom watch` reads it too. Commit `.idiom/filed-tickets.json` after a run.
+
+`base` is the ref nightly compares the checkout with before it checks anything (default the remote HEAD, `origin/HEAD`); set it when the remote HEAD is not the branch your nightly should match. Nightly fetches it first. When HEAD is behind it, nightly still checks but files nothing unless `--file-stale` is passed, and exits `2`. `requireCurrent: true` (or `--require-current`) checks nothing at all on a stale checkout. See [What was checked](commands.md#nightly).
 
 ## Escalations
 

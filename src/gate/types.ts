@@ -140,6 +140,8 @@ export type GateSkipResult = {
   base: string;
   /** The full base commit and repository, for the integrity check. */
   resolvedBase: string;
+  /** The full capture HEAD the gate compared. */
+  head: string;
   repository: string;
   projectDirectory: string;
   stateProjectDirectory?: string | undefined;

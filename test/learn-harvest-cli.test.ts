@@ -173,7 +173,7 @@ test("learn mode flags are exclusive and --since/--dry-run need --harvest", asyn
   const both = await idiom("learn", "--harvest", "--list");
   expect(both.code).not.toBe(0);
   expect(both.err).toContain(
-    "choose exactly one learn mode: an observation, --list, --covered <id>, --fixture <id>, --harvest, --confirm [ids...], --import <file.md>, --replay <import>, --corrections, --accept-correction <id> or --decline-correction <id>",
+    "choose exactly one learn mode: an observation, --list, --covered <id>, --fixture <id>, --harvest, --feedback <file|dir>, --confirm [ids...], --import <file.md>, --replay <import>, --corrections, --accept-correction <id> or --decline-correction <id>",
   );
   expect(
     (await idiom("learn", "--list", "--since", "2026-01-01")).err,

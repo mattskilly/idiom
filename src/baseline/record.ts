@@ -12,6 +12,10 @@ import { captureTupleKey } from "../capture/resolve.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import type { CheckTuple } from "../checks/types.js";
 import { IdiomError, RunFailure } from "../errors.js";
+import {
+  retainRepeatedEvidence,
+  signedContainers,
+} from "../gate/repeated-evidence.js";
 import { interactionSubjects } from "../interaction-contract/subjects.js";
 import { retainTupleEvidence } from "../receipt/baseline-evidence.js";
 import { loadRunTuples } from "../review/artifacts.js";
@@ -218,6 +222,10 @@ async function assembleBaselineRecord(
           tuple.observations?.interactionContract
             ? { interactionContract: tuple.observations.interactionContract }
             : {}),
+          ...(tuple.failure === undefined &&
+          signedContainers(tuple.observations).length
+            ? { repeatedContainers: signedContainers(tuple.observations) }
+            : {}),
         },
       ];
     }),
@@ -243,6 +251,7 @@ async function assembleBaselineRecord(
   const tree = await commitTree(validated.projectDirectory, loaded.commit);
   const configHash = checksConfigHash(validated.project.checks);
   let warned = false;
+  let warnedRepeated = false;
   for (const tuple of loaded.tuples) {
     const baseline = tuples.get(tupleCoordinateKey(tupleCoordinate(tuple)));
     if (!baseline) continue;
@@ -267,6 +276,24 @@ async function assembleBaselineRecord(
           `Warning: receipt evidence unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
         );
       warned = true;
+    }
+    if (!baseline.repeatedContainers) continue;
+    try {
+      const reference = await retainRepeatedEvidence({
+        projectDirectory:
+          validated.stateProjectDirectory ?? validated.projectDirectory,
+        flow: flowId,
+        runDirectory,
+        tuple,
+        record: { commit: loaded.commit, configHash },
+      });
+      if (reference) baseline.repeatedEvidence = reference;
+    } catch (error) {
+      if (!warnedRepeated)
+        process.stderr.write(
+          `Warning: repeated-container evidence unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      warnedRepeated = true;
     }
   }
   return {

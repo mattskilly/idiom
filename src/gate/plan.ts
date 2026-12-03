@@ -266,6 +266,7 @@ export async function planGate(
     skipped: true,
     base,
     resolvedBase: changes.resolvedBase,
+    head: changes.head,
     repository: changes.repository,
     projectDirectory,
     ...(validated.stateProjectDirectory === undefined

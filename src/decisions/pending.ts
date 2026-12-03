@@ -1,9 +1,13 @@
 import type { Dirent } from "node:fs";
-import { access, readdir } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isGateOpen } from "../baseline/summary.js";
 import { loadRunRecord } from "../capture/run-record.js";
 import { designChoicesFrom } from "../design/decide.js";
+import {
+  type RepeatedChange,
+  repeatedChangeSchema,
+} from "../gate/repeated-change.js";
 import { loadReviewCatalog } from "../review/catalog.js";
 import { reduceLifecycles } from "../review/lifecycle.js";
 import { readUnruledDecisions } from "../rulings/artifacts.js";
@@ -17,6 +21,7 @@ import {
   judgments,
   readDecisionLog,
   readDecisionLogEntries,
+  readRepeatedChangeDecisions,
 } from "./log.js";
 
 export function isReferenceQuestion(
@@ -85,6 +90,8 @@ export async function pendingForRun(options: {
   runDirectory: string;
   findings: Finding[];
   unruledDecisionsPath?: string | undefined;
+  /** `repeated-changes.json`, written by `check` when a before record exists. */
+  repeatedChangesPath?: string | undefined;
   flow: string;
 }): Promise<PendingDecision[]> {
   const choices = designChoicesFrom(
@@ -230,7 +237,98 @@ export async function pendingForRun(options: {
       });
     }
   }
+  if (options.repeatedChangesPath)
+    questions.push(
+      ...(await repeatedChangeQuestions({
+        projectDirectory: options.projectDirectory,
+        runDirectory: options.runDirectory,
+        path: options.repeatedChangesPath,
+      })),
+    );
   return mergePending(questions);
+}
+
+/** The run's repeated-change artifact; none when absent or unreadable. */
+export async function readRepeatedChanges(
+  path: string,
+): Promise<RepeatedChange[]> {
+  let source: string;
+  try {
+    source = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return repeatedChangeSchema.array().parse(JSON.parse(source));
+}
+
+const percent = (ratio: number) =>
+  `${Math.round(ratio * 1000) / 10}%`.replace(/\.0%$/, "%");
+
+/** One question per change a person has not kept. */
+async function repeatedChangeQuestions(options: {
+  projectDirectory: string;
+  runDirectory: string;
+  path: string;
+}): Promise<PendingDecision[]> {
+  const changes = await readRepeatedChanges(options.path);
+  if (!changes.length) return [];
+  const kept = new Set(
+    (await readRepeatedChangeDecisions(options.projectDirectory))
+      .filter((decision) => decision.outcome === "keep")
+      .map((decision) => decision.fingerprint),
+  );
+  return changes
+    .filter((change) => !kept.has(change.fingerprint))
+    .map((change) => {
+      const { container } = change;
+      const label = container.name ? `"${container.name}" ` : "";
+      const crops = change.occurrences.flatMap((occurrence) =>
+        [occurrence.crops?.before, occurrence.crops?.after].filter(
+          (path): path is string => path !== undefined,
+        ),
+      );
+      const strongest = change.occurrences.reduce((best, occurrence) =>
+        occurrence.ratio > best.ratio ? occurrence : best,
+      );
+      const args = ["--repeated-change", change.id];
+      return {
+        kind: "repeated-change" as const,
+        key: change.fingerprint,
+        fingerprint: change.fingerprint,
+        id: change.id,
+        flow: change.flow,
+        runDirectory: options.runDirectory,
+        artifact: options.path,
+        question: [
+          `The repeated ${container.kind} ${label}(${container.selector}, ${container.items} items) changed the same way on most items: ${change.description}. Keep it, revert it, or record a ruling.`,
+          ...change.rulings.map(
+            (ruling) =>
+              `It may contradict recorded ruling ${ruling.id}: "${ruling.wording}".`,
+          ),
+        ].join(" "),
+        coordinates: change.occurrences.map(({ coordinate }) => coordinate),
+        evidence: [
+          ...new Set(crops.map((path) => resolve(options.runDirectory, path))),
+        ],
+        missingCropEvidence: !change.occurrences.some(
+          (occurrence) => occurrence.crops?.before,
+        ),
+        citations: [
+          ...change.rulings.map((ruling) => `${ruling.id}: ${ruling.wording}`),
+          `changed ${strongest.measure === "pixels" ? "pixels" : "item area"}: ${percent(strongest.ratio)} of the container's former area`,
+        ],
+        options: [
+          { label: "Keep it", args: [...args, "--keep"] },
+          { label: "Revert it", args: [...args, "--revert"] },
+          {
+            label: "Record a ruling",
+            args: [...args, "--wording", "<wording>"],
+            input: "wording" as const,
+          },
+        ],
+      };
+    });
 }
 
 export async function pendingDecisions(options: {
@@ -309,6 +407,7 @@ export async function pendingDecisions(options: {
       findings,
       flow: run?.flow ?? findings[0]?.flow ?? "",
       unruledDecisionsPath: join(runDirectory, "unruled-decisions.json"),
+      repeatedChangesPath: join(runDirectory, "repeated-changes.json"),
     });
     for (const question of pending) newest.set(question.key, question);
   }

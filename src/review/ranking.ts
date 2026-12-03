@@ -187,6 +187,25 @@ export type IssueRankingTuple = {
 };
 export type IssueRankingContext = ReadonlyMap<string, IssueRankingTuple>;
 
+const rankingKeys = [
+  "selector",
+  "visible",
+  "rect",
+  "ancestorSelectors",
+  "tag",
+  "interactive",
+  "attributes",
+  "styles",
+  "styleSources",
+  "signals",
+] as const satisfies ReadonlyArray<keyof RankingElement>;
+
+function rankingElement(element: RankingElement): RankingElement {
+  const kept: Record<string, unknown> = {};
+  for (const key of rankingKeys) if (key in element) kept[key] = element[key];
+  return kept as RankingElement;
+}
+
 export function buildIssueRankingContext(
   tuples: readonly CheckTuple[],
 ): IssueRankingContext {
@@ -194,8 +213,13 @@ export function buildIssueRankingContext(
   for (const tuple of tuples) {
     const observation = tuple.observations;
     if (!observation) continue;
+    // Only what ranking reads: the context outlives the check phase, so it
+    // must not hold every state's full observations.
     const elements = new Map<string, RankingElement>(
-      observation.elements.map((element) => [element.selector, element]),
+      observation.elements.map((element) => [
+        element.selector,
+        rankingElement(element),
+      ]),
     );
     const marked =
       observation.version === 2

@@ -62,6 +62,16 @@ What you must do after moving past each release, newest first. Everything else i
 
 None.
 
+### v0.26.2
+
+- **`idiom nightly` now exits 2 and files nothing when the checkout is behind its base.** Nightly fetches its base (the remote HEAD, `origin/HEAD`) and, when HEAD is behind it, still checks every flow but holds filing, so problems already fixed on the base are never filed as new. A wrapper or alert that watches for exit 2 will now see it on a stale checkout: update the checkout before nightly runs. Pass `--file-stale` to file anyway, set `nightly.requireCurrent: true` to check nothing on a stale checkout, and set `nightly.base` (for example `origin/main`) when the remote HEAD is not the branch your nightly should match.
+
+- **Re-record committed baselines to get repeated-change questions against them.** Baselines record each repeated container's items so the gate can ask when a change touches every item. Baselines recorded before this version carry no such inventory, so a comparison against one asks nothing. Base captures and the base cache refill on their own; for committed baselines, run `idiom baseline record <flow>` on a clean tree and commit it. An older Idiom CLI cannot read a baseline file recorded by this version, so upgrade every Idiom that reads `.idiom/baselines/`, including CI.
+
+- **Rulings can carry a `selector`.** `idiom decide --repeated-change <id> --wording "<rule>"` records a ruling bound to a container's selector. An older Idiom CLI cannot parse a design file or decision log holding such a ruling; upgrade every CLI that reads them.
+
+- **`.idiom/learned.jsonl` records can carry `feedback`.** Misses recorded by `idiom learn --feedback` carry a new `feedback` field. An older Idiom CLI reading the log strictly (`learn --list`, `--confirm`, harvest) rejects such a line, so upgrade every Idiom CLI that reads the project's log, including CI and other checkouts. Commit `.idiom/feedback-tickets.json` with `.idiom/learned.jsonl` when you file tickets; it stops the next run filing them again.
+
 ### v0.26.1
 
 - **`idiom init` setup refusals now exit 2 instead of 1.** `idiom init --wire` without an initialized project, conflicting wiring flags, and wiring that changed under confirmation used to end in an uncaught error with exit 1. They now print one line and a `Fix:` line and exit 2. Update a script that tested for exactly 1.

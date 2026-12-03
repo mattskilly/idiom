@@ -10,8 +10,9 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   beneath,
@@ -226,7 +227,7 @@ export async function runAction({
     installBrowsers ??= tools
       ? () =>
           run(process.execPath, [
-            join(tools, "node_modules/playwright/cli.js"),
+            playwrightCli(tools),
             "install",
             "--with-deps",
             "chromium",
@@ -753,4 +754,17 @@ if (
     if (result.operationalErrors.length)
       console.error(result.operationalErrors.join("\n"));
   }
+}
+
+/**
+ * Playwright's CLI as installed with Idiom under `tools`. Resolved from
+ * Idiom's own package, because the package's npm-shrinkwrap.json makes npm
+ * nest its dependencies under @mattskilly/idiom/node_modules instead of
+ * hoisting them (0.26.1); earlier versions hoisted them to `tools`.
+ */
+export function playwrightCli(tools) {
+  const idiom = createRequire(
+    join(tools, "node_modules/@mattskilly/idiom/package.json"),
+  );
+  return join(dirname(idiom.resolve("playwright/package.json")), "cli.js");
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { repeatedContainerSchema } from "../checks/artifact-schema.js";
 import { interactionInventorySchema } from "../interaction-contract/schema.js";
 import { findingCategories } from "../schemas/finding.js";
 import { findingSeveritySchema } from "../schemas/severity.js";
@@ -25,6 +26,13 @@ export const baselineTupleSchema = z
     findings: z.array(baselineFindingSchema),
     interactionContract: interactionInventorySchema.optional(),
     receiptEvidence: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    /** Repeated containers with per-item signatures; absent in older records. */
+    repeatedContainers: z.array(repeatedContainerSchema).max(30).optional(),
+    /** Retained full-resolution crops of those containers (common state dir). */
+    repeatedEvidence: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),

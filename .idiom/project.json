@@ -39,6 +39,7 @@
         "skills/**",
         "plugins/**",
         "examples/**",
+        "bench/**",
         "api/**",
         ".agents/**",
         ".claude/**",

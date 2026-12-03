@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { heapWatchdog } from "../src/capture/heap-watchdog.js";
 import { StateBudgets } from "../src/capture/state-budget.js";
+import { CheckWatch } from "../src/checks/check-watch.js";
 
 test("samples safely, expires one active state at a time, and stops on disposal", () => {
   const budgets = new StateBudgets(undefined, () => 0);
@@ -74,4 +75,30 @@ test("the production interval samples until disposal", () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("drives the check phase's watch: one trip per unit, read once", () => {
+  const watch = new CheckWatch();
+  let sample = () => {};
+  heapWatchdog(watch, () => ({ used: 90, limit: 100 }), {
+    set(callback) {
+      sample = callback;
+      return 1;
+    },
+    clear() {},
+  });
+  sample(); // No unit in progress yet.
+  expect(watch.takeTrip()).toBeUndefined();
+  watch.begin({
+    kind: "run",
+    check: "spacing-rhythm",
+    candidates: [0, 0],
+    coverage: [0, 0],
+  });
+  sample();
+  sample();
+  expect(watch.takeTrip()?.message).toBe(
+    "heap watchdog: usage 90 bytes exceeded 85% of 100 bytes while checking spacing-rhythm",
+  );
+  expect(watch.takeTrip()).toBeUndefined();
 });

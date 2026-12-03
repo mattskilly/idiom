@@ -33,6 +33,7 @@ import type {
 } from "../schemas/learned.js";
 import { type FlowRecord, validateProject } from "../validation.js";
 import type { GitTopology } from "../verify/baseline.js";
+import type { FeedbackDependencies } from "./learn-feedback.js";
 import type { HarvestDependencies } from "./learn-harvest.js";
 
 export type LearnDependencies = {
@@ -42,6 +43,8 @@ export type LearnDependencies = {
   launch?: BrowserLaunch | undefined;
   /** The `ab` and `gh` readers `learn --harvest` uses. */
   harvest?: HarvestDependencies | undefined;
+  /** The provider, knowledge and environment `learn --feedback` uses. */
+  feedback?: FeedbackDependencies | undefined;
 };
 
 export type LearnResult =

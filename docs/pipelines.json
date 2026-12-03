@@ -1326,6 +1326,305 @@
         }
       ],
       "totalMs": 421961
+    },
+    {
+      "measuredAt": "2026-12-03T02:39:54.483Z",
+      "idiomVersion": "0.26.1",
+      "source": {
+        "kind": "npm",
+        "spec": "@mattskilly/idiom@0.26.1"
+      },
+      "docsCommit": "b7ec2ca4e5f6bf8df7d3424e481a20f5f72a7c5a",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0"
+      },
+      "only": [
+        "autobuild",
+        "github-action"
+      ],
+      "taskPrompt": "On the home page, change the main heading to 'Book a table' and finish the change.",
+      "regression": {
+        "rule": "contrast",
+        "file": "public/styles.css",
+        "branch": "regression"
+      },
+      "setups": [
+        {
+          "id": "autobuild",
+          "status": "passed",
+          "reason": null,
+          "installedVersion": "0.26.1",
+          "caught": true,
+          "fixVerified": true,
+          "wallMs": 151137,
+          "docsDrift": [],
+          "substitutions": [
+            "no Autobuild agent: a stub `ab verify-step idiom-check` runs the verify step's [commands] gate command directly, as the idiom-verify skill's gate branch does",
+            "the existing Autobuild project is a minimal autobuild.toml (one `test` verify step) written by the harness; Idiom's wiring comes only from the documented setup command",
+            "the setup runs on the sample's clean main and is committed there with its recorded baseline (the documented first-run step); its local origin/main ref is advanced to it as if pushed (the shared origin is untouched), and the regression branch is then cut from that commit with the same planted line"
+          ],
+          "evidence": {
+            "setupCommand": "idiom upgrade --yes",
+            "setupOutput": "Idiom CLI 0.26.1 is the latest release.\n--- a/autobuild.toml\n+++ b/autobuild.toml\n@@ -2,8 +2,13 @@\n \n [commands]\n test = \"true\"\n+idiom-check = \"idiom check --gate --fail-on major --deferred warn\"\n \n [verify]\n-steps = [\"test\"]\n+steps = [\"test\", \"idiom-check\"]\n \n [verify.test]\n+\n+[verify.idiom-check]\n+kind = \"agent\"\n+skill = \"idiom-verify\"\nCreate .agents/skills/idiom-verify/SKILL.md\nSeed .agents/skills/.idiom-pristine/idiom-verify/SKILL.md and .agents/skills/.idiom-pristine/manifest.json\nCreate .claude/skills/idiom-verify → ../../.agents/skills/idiom-verify\n--- a/autobuild.toml\n+++ b/autobuild.toml\n@@ -3,6 +3,7 @@\n [commands]\n test = \"true\"\n idiom-check = \"idiom check --gate --fail-on major --deferred warn\"\n+idiom-baseline = \"idiom baseline advance --fetch\"\n \n [verify]\n steps = [\"test\", \"idiom-check\"]\n@@ -12,3 +13,10 @@\n [verify.idiom-check]\n kind = \"agent\"\n skill = \"idiom-verify\"\n+\n+[finalize]\n+steps = [\"idiom-baseline\"]\n+\n+[finalize.idiom-baseline]\n+kind = \"check\"\n+command = \"idiom-baseline\"\n--- /dev/null\n+++ b/.claude/settings.json\n@@ -1,0 +1,16 @@\n+{\n+  \"hooks\": {\n+    \"PostToolUse\": [\n+      {\n+        \"matcher\": \"^(Edit|Write|MultiEdit)$\",\n+        \"hooks\": [\n+          {\n+            \"type\": \"command\",\n+            \"command\": \"b=\\\"${CLAUDE_PROJECT_DIR:-.}/node_modules/.bin/idiom\\\"; if [ -x \\\"$b\\\" ]; then \\\"$b\\\" hook post-tool-use; elif command -v idiom >/dev/null 2>&1; then idiom hook post-tool-use; elif command -v npx >/dev/null 2>&1; then npx --no-install --prefer-offline @mattskilly/idiom hook post-tool-use; fi 2>/dev/null || true\",\n+            \"timeout\": 10\n+          }\n+        ]\n+      }\n+    ]\n+  }",
+            "verifySkillInstalled": true,
+            "wiring": {
+              "command": "idiom check --gate --fail-on major --deferred warn",
+              "inSteps": true,
+              "verify": {
+                "kind": "agent",
+                "skill": "idiom-verify"
+              },
+              "designReview": true
+            },
+            "firstBaselineRecorded": true,
+            "fixedHead": "495efd5650c58f45c1261f8aeb767262e303af02",
+            "regressionGate": {
+              "exitCode": 1,
+              "tail": "  build: 0.0 ms (reused); start: 0.0 ms (reused)\n  capture home/desktop/light: 11900.8 ms (measured); probe (included): 632.2 ms (measured)\n  capture home/desktop/dark: 5648.7 ms (measured); probe (included): 0.0 ms (skipped)\n  probe (included in capture): 632.2 ms (measured); checks: 1.9 ms (measured)\nTiming: 25s — server start 0.3s (2 servers), base capture 12s, captures 11s, probe 0.6s, checks 0.0s; slowest: base capture\nError: check failed: 1 new/open finding(s) at or above major"
+            },
+            "fixGate": {
+              "exitCode": 0,
+              "tail": "Timings:\n  build: 0.0 ms (reused); start: 0.0 ms (reused)\n  capture home/desktop/light: 12041.9 ms (measured); probe (included): 638.6 ms (measured)\n  capture home/desktop/dark: 5776.0 ms (measured); probe (included): 0.0 ms (skipped)\n  probe (included in capture): 638.6 ms (measured); checks: 4.3 ms (measured)\nTiming: 13s — server start 0.1s (1 server), base capture 0.0s (cached), captures 12s, probe 0.6s, checks 0.0s; slowest: captures"
+            },
+            "postCheck": {
+              "regression": {
+                "exitCode": 1,
+                "planted": true,
+                "skipped": false,
+                "findings": [
+                  {
+                    "category": "contrast",
+                    "rule": "axe:color-contrast",
+                    "severity": "major"
+                  }
+                ]
+              },
+              "fix": {
+                "exitCode": 0,
+                "planted": false,
+                "skipped": false,
+                "findings": []
+              }
+            }
+          },
+          "steps": [
+            {
+              "id": "install",
+              "doc": "site/docs/getting-started.md#1-install",
+              "command": "npm install -g @mattskilly/idiom@0.26.1",
+              "ms": 2298,
+              "ok": true
+            },
+            {
+              "id": "browser",
+              "command": "npx playwright@1.62.1 install chromium",
+              "doc": "site/docs/getting-started.md#1-install",
+              "ms": 68503,
+              "ok": true
+            },
+            {
+              "id": "setup",
+              "command": "idiom upgrade --yes",
+              "doc": "docs/configuration.md#autobuild",
+              "ms": 15129,
+              "ok": true
+            },
+            {
+              "id": "design-review",
+              "command": "idiom init --wire --design-review --yes",
+              "doc": "docs/commands.md#wire-agents-ci-hooks-and-autobuild",
+              "ms": 556,
+              "ok": true
+            },
+            {
+              "id": "verify-regression",
+              "command": "ab verify-step idiom-check",
+              "ms": 26103,
+              "ok": true
+            },
+            {
+              "id": "post-check-regression",
+              "command": "idiom check --gate --fail-on major --deferred warn --json",
+              "ms": 13586,
+              "ok": true
+            },
+            {
+              "id": "verify-fix",
+              "command": "ab verify-step idiom-check",
+              "ms": 13561,
+              "ok": true
+            },
+            {
+              "id": "post-check-fix",
+              "command": "idiom check --gate --fail-on major --deferred warn --json",
+              "ms": 13518,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "id": "github-action",
+          "status": "failed",
+          "reason": "the planted regression was not caught",
+          "installedVersion": "0.26.1",
+          "caught": false,
+          "fixVerified": false,
+          "wallMs": 109576,
+          "docsDrift": [],
+          "substitutions": [
+            "no GitHub runner: the pull-request job's run steps and the Action's composite steps run locally on this machine",
+            "actions/checkout: the sample repo checked out at the PR head sha, full history",
+            "actions/setup-node: the host's Node from the clean environment",
+            "upload-artifact and the PR comment POST are not run (outcomes passed as success); the comment body is rendered with the Action's own renderComment",
+            "Action input version pinned to 0.26.1 instead of the workflow's `latest`"
+          ],
+          "evidence": {
+            "actionRef": "main",
+            "actionSha": "ca8555756b75c4252dbe4aeff6d898e65aa68b5e",
+            "regression": {
+              "failed": false,
+              "resolvedInputs": {
+                "flow": "home",
+                "project": ".",
+                "version": "latest",
+                "fail-on": "major",
+                "setup-command": "npm ci"
+              },
+              "outcome": "error",
+              "newFindings": 0,
+              "operationalErrors": [
+                "/opt/homebrew/Cellar/node/24.4.0/bin/node exited 1: node:internal/modules/cjs/loader:1372\n  throw err;\n  ^\n\nError: Cannot find module '/private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-pipelines-mMMVrB/setups/github-action/runner/idiom-action-3eA6W6/scratch/tools/node_modules/playwright/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1369:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1025:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1030:22)\n    at Module._load (node:internal/modules/cjs/loader:1179:37)\n    at TracingChannel.traceSync (node:diagnostics_channel:322:14)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:235:24)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:152:5)\n    at node:internal/main/run_main_module:33:47 {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n\nNode.js v24.4.0\n"
+              ],
+              "gateExit": 1,
+              "gateOutput": "/opt/homebrew/Cellar/node/24.4.0/bin/node exited 1: node:internal/modules/cjs/loader:1372\n  throw err;\n  ^\n\nError: Cannot find module '/private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-pipelines-mMMVrB/setups/github-action/runner/idiom-action-3eA6W6/scratch/tools/node_modules/playwright/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1369:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1025:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1030:22)\n    at Module._load (node:internal/modules/cjs/loader:1179:37)\n    at Traci"
+            },
+            "fix": {
+              "failed": false,
+              "resolvedInputs": {
+                "flow": "home",
+                "project": ".",
+                "version": "latest",
+                "fail-on": "major",
+                "setup-command": "npm ci"
+              },
+              "outcome": "error",
+              "newFindings": 0,
+              "operationalErrors": [
+                "/opt/homebrew/Cellar/node/24.4.0/bin/node exited 1: node:internal/modules/cjs/loader:1372\n  throw err;\n  ^\n\nError: Cannot find module '/private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-pipelines-mMMVrB/setups/github-action/runner/idiom-action-hbP5Dx/scratch/tools/node_modules/playwright/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1369:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1025:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1030:22)\n    at Module._load (node:internal/modules/cjs/loader:1179:37)\n    at TracingChannel.traceSync (node:diagnostics_channel:322:14)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:235:24)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:152:5)\n    at node:internal/main/run_main_module:33:47 {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n\nNode.js v24.4.0\n"
+              ],
+              "gateExit": 1,
+              "gateOutput": "/opt/homebrew/Cellar/node/24.4.0/bin/node exited 1: node:internal/modules/cjs/loader:1372\n  throw err;\n  ^\n\nError: Cannot find module '/private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-pipelines-mMMVrB/setups/github-action/runner/idiom-action-hbP5Dx/scratch/tools/node_modules/playwright/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1369:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1025:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1030:22)\n    at Module._load (node:internal/modules/cjs/loader:1179:37)\n    at Traci"
+            },
+            "postCheck": {
+              "regression": {
+                "exitCode": 0,
+                "planted": true,
+                "skipped": false,
+                "findings": [
+                  {
+                    "category": "contrast",
+                    "rule": "axe:color-contrast",
+                    "severity": "major"
+                  }
+                ]
+              },
+              "fix": {
+                "exitCode": 0,
+                "planted": false,
+                "skipped": false,
+                "findings": []
+              }
+            },
+            "commentExcerpt": "<!-- idiom-regression-guard -->\n## Idiom regression check: home\nHead: a2432183e2c141e6f51f697efe0d5a3526287f04 · merge base: caaa0e7ea9db73cf193e053c262b563b7443e8d6\nNew: 0 · Pre-existing: 0 · fail-on: major\nOperational status: 1 error(s)\nOperational error: /opt/homebrew/Cellar/node/24\\.4\\.0/bin/node exited 1: node:internal/modules/cjs/loader:1372   throw err;   ^ Error: Cannot find module &\\#39;/private/var/folders/k7/l\\_8c53bs3d908774bcmtbkxh0000gn/T/idiom\\-pipelines\\-mMMVrB/setups/github\\-action/runner/idiom\\-action\\-3eA6W6/scratch/tools/node\\_modules/playwright/cli\\.js&\\#39;     at Module\\.\\_resolveFilename \\(node:internal/modules/cjs/loader:1369:15\\)     at defaultResolveImpl \\(node:internal/modules/cjs/loader:1025:19\\)     at resolveForCJSWithHooks \\(node:internal/modules/cjs/loader:1030:22\\)     at Module\\.\\_load \\(node:internal/modules/cjs/loader:1179:37\\)     at TracingChannel\\.traceSync \\(node:diagnostics\\_channel:322:14\\)     at wrap…\n\nFurther details omitted; see the complete artifact's index.html.\n\nComplete findings and images: Evidence upload unavailable; index.html, result.json and one directory per flow. Open index.html after downloading. GitHub login is required; links expire when the artifact is removed (14-day retention, subject to repository policy).\n"
+          },
+          "steps": [
+            {
+              "id": "install",
+              "doc": "site/docs/getting-started.md#1-install",
+              "command": "npm install -g @mattskilly/idiom@0.26.1",
+              "ms": 2298,
+              "ok": true
+            },
+            {
+              "id": "wire",
+              "command": "idiom init --wire --yes",
+              "doc": "site/docs/getting-started.md#5-gate-pull-requests",
+              "ms": 700,
+              "ok": true
+            },
+            {
+              "id": "action-clone",
+              "command": "git clone --quiet --depth 1 --branch main https://github.com/mattskilly/idiom <setup root>/action",
+              "ms": 2251,
+              "ok": true
+            },
+            {
+              "id": "browser",
+              "command": "npx playwright@1.62.1 install chromium",
+              "doc": "site/docs/getting-started.md#1-install",
+              "ms": 56626,
+              "ok": true
+            },
+            {
+              "id": "regression-run-flow",
+              "command": "run: Discover first PR flow (sorted root manifests)",
+              "ms": 28,
+              "ok": true
+            },
+            {
+              "id": "regression-action",
+              "command": "mattskilly/idiom@main (run.mjs)",
+              "ms": 6924,
+              "ok": true
+            },
+            {
+              "id": "regression-gate",
+              "command": "mattskilly/idiom@main (run.mjs gate)",
+              "ms": 29,
+              "ok": true
+            },
+            {
+              "id": "post-check-regression",
+              "command": "idiom check --gate --fail-on major --deferred warn --json",
+              "ms": 14863,
+              "ok": true
+            },
+            {
+              "id": "fix-run-flow",
+              "command": "run: Discover first PR flow (sorted root manifests)",
+              "ms": 31,
+              "ok": true
+            },
+            {
+              "id": "fix-action",
+              "command": "mattskilly/idiom@main (run.mjs)",
+              "ms": 2199,
+              "ok": true
+            },
+            {
+              "id": "fix-gate",
+              "command": "mattskilly/idiom@main (run.mjs gate)",
+              "ms": 29,
+              "ok": true
+            },
+            {
+              "id": "post-check-fix",
+              "command": "idiom check --gate --fail-on major --deferred warn --json",
+              "ms": 25712,
+              "ok": true
+            }
+          ]
+        }
+      ],
+      "verdict": "failed",
+      "notRun": [],
+      "totalMs": 264387
     }
   ]
 }

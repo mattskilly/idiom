@@ -53,6 +53,7 @@ import {
 import { type FlowTrend, loadTrends, renderTrend } from "../digest/trend.js";
 import { IdiomError, RunFailure } from "../errors.js";
 import { acceptanceText, basisDescription } from "../findings/presentation.js";
+import { writeRepeatedChanges } from "../gate/repeated-run.js";
 import { interactionContractLines } from "../interaction-contract/report.js";
 import {
   findingsMissEvidence,
@@ -69,8 +70,10 @@ import {
   collapseIssues,
 } from "../review/issues.js";
 import { type CheckGroup, projectIssueSummary } from "../review/summary.js";
+import { readEffectiveLaw } from "../rulings/effective.js";
 import type { PendingDecision } from "../schemas/pending-decision.js";
 import {
+  repeatedChangeSettings,
   resolveTurnEndConfig,
   type StressProfile,
 } from "../schemas/project.js";
@@ -288,6 +291,8 @@ export type CheckOptions = {
    * CLI's check, `--changed` and `--gate`, and nightly, set it.
    */
   salvageInterrupted?: boolean | undefined;
+  /** Nightly's checkout record, written to each tuple's metadata.json. */
+  checkout?: import("../nightly/checkout.js").CheckoutRecord | undefined;
   /**
    * `--stress`: the configured profiles (every one by default); a profile
    * name runs that one. Unset, `checks.stress.gate` decides.
@@ -537,7 +542,10 @@ export async function checkWithReview(
     recordAttribution: true,
   });
   options.dependencies?.capture?.signal?.throwIfAborted();
-  const loaded = await loadRunTuples(validated, flow, result.runDirectory);
+  // Stored runs outlive the check: read their evidence on demand.
+  const loaded = await loadRunTuples(validated, flow, result.runDirectory, {
+    lazyEvidence: true,
+  });
   const brokenCoverage: BrokenCoverage[] = loaded.tuples
     .filter((tuple) => tuple.failure === undefined && tuple.mismatches.length)
     .map((tuple) => ({
@@ -604,6 +612,7 @@ export async function checkWithReview(
           validated.stateProjectDirectory ?? validated.projectDirectory,
           baseline,
         ),
+        { lazyEvidence: true },
       );
       known = deterministicFingerprintSet(
         loaded.tuples,
@@ -701,6 +710,39 @@ export async function checkWithReview(
     };
   }
   summary.interactionContract = result.interactionContract;
+  // A fallback record sits behind the base: intervening merged changes would
+  // read as this build's, so only a true before record is compared.
+  const before =
+    recordedMode && comparison?.source !== "fallback"
+      ? result.receiptBaseline
+      : undefined;
+  let repeatedChangesPath: string | undefined;
+  if (before !== undefined)
+    try {
+      repeatedChangesPath = await writeRepeatedChanges({
+        stateProjectDirectory:
+          validated.stateProjectDirectory ?? validated.projectDirectory,
+        flow: options.flow,
+        runDirectory: result.runDirectory,
+        tuples: loaded.tuples,
+        before,
+        newFindings: summary.findings,
+        rulings: (
+          await readEffectiveLaw(
+            join(
+              validated.projectDirectory,
+              validated.project.design.designFile,
+            ),
+            validated.stateProjectDirectory ?? validated.projectDirectory,
+          )
+        ).resolutions,
+        settings: repeatedChangeSettings(validated.project),
+      });
+    } catch (error) {
+      process.stderr.write(
+        `Warning: repeated-container comparison skipped: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
   summary.decisionNeeded = await pendingForRun({
     projectDirectory:
       validated.stateProjectDirectory ?? validated.projectDirectory,
@@ -714,6 +756,7 @@ export async function checkWithReview(
       ...result.deferredFindings,
     ],
     unruledDecisionsPath: result.unruledDecisionsPath,
+    repeatedChangesPath,
     flow: options.flow,
   });
   summary.decisionQuestion = decisionQuestion(summary.decisionNeeded);

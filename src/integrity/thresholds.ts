@@ -98,6 +98,8 @@ export const checkThresholds: Record<
   "checks.layoutShift.max": { looser: "higher" },
   // A shift smaller than this is ignored.
   "checks.interactionShift.minDistance": { looser: "higher" },
+  // A repeated-component change smaller than this share of the container asks nothing.
+  "checks.gate.repeatedChange.minAreaRatio": { looser: "higher" },
 };
 
 /** Numeric settings that are budgets, design values or probe limits, not pass/fail lines. */

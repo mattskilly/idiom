@@ -162,6 +162,8 @@ export const rulingResolutionSchema = z
     wording: z.string().trim().min(1).optional(),
     reason: z.string().trim().min(1).optional(),
     recordedAt: z.string().datetime({ offset: true }),
+    /** The repeated container a ruling speaks to (`decide --repeated-change`). */
+    selector: z.string().trim().min(1).optional(),
     /** The answer to a design-system question. */
     scale: z
       .object({

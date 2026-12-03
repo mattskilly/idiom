@@ -1045,7 +1045,7 @@ test("learn CLI imports, lists by import, replays, prints JSON, and rejects conf
     ],
     [
       ["learn", "--covered", "learned-1", "--by", "x", "--json"],
-      "--json requires --list, --harvest, --import <file.md>, --replay or an observation",
+      "--json requires --list, --harvest, --feedback, --import <file.md>, --replay or an observation",
     ],
   ] as const) {
     const result = await cli(project, [...args]);
