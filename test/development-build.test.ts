@@ -89,7 +89,8 @@ test("bun run build leaves tracked files alone; build:release writes the same by
     expect(
       changed.every((line) => /^ M dist\/(?:cli|main)\.js$/.test(line)),
     ).toBe(true);
-    for (const name of ["cli.js", "main.js"]) {
+    // dist/playwright.js is ignored until a release first tracks it.
+    for (const name of ["cli.js", "main.js", "playwright.js"]) {
       const development = await readFile(join(directory, "build", name));
       const release = await readFile(join(directory, "dist", name));
       expect(development.equals(release)).toBe(true);

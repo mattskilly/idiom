@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { IdiomError } from "../errors.js";
-import { defaultChecksSettings } from "../schemas/project.js";
+import {
+  type ContentKind,
+  contentKinds,
+  defaultChecksSettings,
+} from "../schemas/project.js";
 import { appendJsonArrayItem, setJsonValue } from "./json-edit.js";
 
 /**
@@ -58,6 +62,13 @@ export type CompiledLaw =
       subject: ShareSubject;
       tolerance: number;
       scope?: LawScope | undefined;
+    }
+  | {
+      family: "content";
+      check: "component-content";
+      allow: ContentKind[];
+      hoverOnly?: ContentKind[] | undefined;
+      scope: LawScope;
     };
 
 export type LawCompilation =
@@ -282,6 +293,234 @@ function subjectOf(text: string): ShareSubject {
   return "children";
 }
 
+/** Words that name a content kind (singular; a trailing s or es is accepted). */
+const KIND_WORDS: Readonly<Record<string, ContentKind>> = {
+  name: "text",
+  title: "text",
+  label: "text",
+  text: "text",
+  heading: "text",
+  caption: "text",
+  description: "text",
+  copy: "text",
+  icon: "icon",
+  glyph: "icon",
+  image: "image",
+  picture: "image",
+  photo: "image",
+  thumbnail: "image",
+  preview: "image",
+  screenshot: "image",
+  illustration: "image",
+  media: "media",
+  video: "media",
+  embed: "media",
+  button: "control",
+  control: "control",
+  // A link is measured by what it shows, so a linked name is text.
+  link: "text",
+};
+
+function kindsIn(fragment: string): ContentKind[] {
+  const found: ContentKind[] = [];
+  for (const [word] of fragment.matchAll(/[a-z]+/g)) {
+    const kind =
+      KIND_WORDS[word] ??
+      KIND_WORDS[word.replace(/s$/, "")] ??
+      KIND_WORDS[word.replace(/es$/, "")];
+    if (kind !== undefined && !found.includes(kind)) found.push(kind);
+  }
+  return found;
+}
+
+const CONTENT_VERB =
+  /\b(?:(?:should|must|always|can|will|may)\s+)?(?:only\s+)?(?:shows?|displays?|contains?|includes?)\b/;
+const CONTENT_BAN =
+  /\b(?:never|don't|dont|do not|does not|doesn't|must not|mustn't|should not|shouldn't|cannot|can't|may not)\s+(?:show|display|contain|include)\b/;
+const HOVER_ONLY =
+  /\bonly\s+(?:on|when|after|while)\s+(?:hover(?:ed|ing)?|focus(?:ed)?)\b|\bon\s+(?:hover|focus)\s+only\b/;
+const NO_KINDS_IN =
+  /^no\s+(.+?)\s+(?:in|on|inside|within)\s+(?:(?:the|a|an|any|every|each|our)\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2})$/;
+
+/** Words a plain kind list may hold besides kind words. */
+const LIST_FILLER = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "its",
+  "their",
+  "one",
+  "single",
+  "just",
+  "plus",
+  "with",
+  "only",
+  "both",
+]);
+
+/** A plain list of kinds ("an icon and name"), with nothing else said about them. */
+function kindList(fragment: string): boolean {
+  const tokens = fragment.match(/[a-z']+/g) ?? [];
+  return (
+    tokens.length > 0 &&
+    tokens.every((word) => LIST_FILLER.has(word) || kindsIn(word).length > 0)
+  );
+}
+
+/** Words that make a clause an observation about content, not a law: "too many links", "a button that…". */
+const COMPLAINT =
+  /\b(?:too|that|which|who|feels?|looks?|seems?|is|are|was|were|isn't|aren't|not|never|no)\b/;
+/** A list item negated after a comma: "text, not icons". */
+const NEGATED = /^(?:not|never|no|without|but\s+not|and\s+not)\s/;
+
+/** A clause's subject: one to three words before the verb, articles stripped. */
+function contentSubject(before: string): string | undefined {
+  const subject = before
+    .trim()
+    .replace(/^(?:(?:the|a|an|all|every|each|any|our)\s+)+/, "")
+    .replace(/(?:\s+(?:should|must|always|can|will|may|only))+$/, "");
+  return /^[a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2}$/.test(subject)
+    ? subject
+    : undefined;
+}
+
+/**
+ * A content law: which kinds a component's items show at rest and which only
+ * on hover or focus ("cards show an icon and name; previews only on hover",
+ * "no previews in cards", "cards never show images"). Undefined when the
+ * words name no kinds or state no content form, so they stay prose.
+ */
+function contentLaw(words: string): LawCompilation {
+  const allow: ContentKind[] = [];
+  let allows = false;
+  const hover: ContentKind[] = [];
+  const banned: ContentKind[] = [];
+  let subject: string | undefined;
+  let stated = false;
+  const add = (list: ContentKind[], kinds: readonly ContentKind[]) => {
+    for (const kind of kinds) if (!list.includes(kind)) list.push(kind);
+  };
+  const name = (candidate: string | undefined) => {
+    if (subject === undefined && candidate !== undefined) subject = candidate;
+  };
+  for (const clause of words.split(/[;.]|,\s*but\s+|\s+but\s+/)) {
+    let mode: "allow" | "hover" | "ban" | undefined;
+    for (const part of clause.split(",")) {
+      const text = part.trim();
+      if (text === "") continue;
+      const hoverAt = HOVER_ONLY.exec(text);
+      const ban = CONTENT_BAN.exec(text);
+      const verb = CONTENT_VERB.exec(text);
+      const noIn = NO_KINDS_IN.exec(text);
+      // A ban or hover-only object must be a plain list of kinds, like an
+      // allow clause's: "no more than two buttons" or "so much text" are
+      // limits and observations, not content laws, and stay prose.
+      const plain = (fragment: string) =>
+        !COMPLAINT.test(fragment) && kindList(fragment);
+      if (hoverAt !== null) {
+        const head = text.slice(0, hoverAt.index);
+        const before = verb !== null && verb.index < hoverAt.index;
+        const object = before
+          ? head.slice((verb?.index ?? 0) + (verb?.[0].length ?? 0))
+          : head;
+        if (!plain(object)) {
+          mode = undefined;
+          continue;
+        }
+        stated = true;
+        mode = "hover";
+        if (before) name(contentSubject(head.slice(0, verb?.index ?? 0)));
+        add(hover, kindsIn(object));
+      } else if (ban !== null) {
+        const object = text.slice(ban.index + ban[0].length);
+        if (!plain(object)) {
+          mode = undefined;
+          continue;
+        }
+        stated = true;
+        mode = "ban";
+        name(contentSubject(text.slice(0, ban.index)));
+        add(banned, kindsIn(object));
+      } else if (noIn?.[1] !== undefined) {
+        if (!plain(noIn[1])) {
+          mode = undefined;
+          continue;
+        }
+        stated = true;
+        mode = "ban";
+        name(contentSubject(noIn[2] ?? ""));
+        add(banned, kindsIn(noIn[1]));
+      } else if (/^no\s/.test(text) && kindsIn(text).length > 0) {
+        if (!plain(text.slice(3))) {
+          mode = undefined;
+          continue;
+        }
+        stated = true;
+        mode = "ban";
+        add(banned, kindsIn(text));
+      } else if (verb !== null) {
+        // Only an exclusive statement is a law: "show only A and B", or a
+        // verb followed by nothing but the kinds. "Includes a button that
+        // is too small" is an observation and stays prose.
+        const rest = text.slice(verb.index + verb[0].length);
+        if (
+          COMPLAINT.test(rest) ||
+          !(
+            /\bonly\b/.test(verb[0]) ||
+            /^\s*only\b/.test(rest) ||
+            kindList(rest)
+          )
+        ) {
+          mode = undefined;
+          continue;
+        }
+        stated = true;
+        mode = "allow";
+        name(contentSubject(text.slice(0, verb.index)));
+        allows = true;
+        add(allow, kindsIn(rest));
+      } else if (
+        mode !== undefined &&
+        NEGATED.test(text) &&
+        plain(text.replace(NEGATED, ""))
+      ) {
+        // "show text, not icons": the negated item is banned, never allowed.
+        add(banned, kindsIn(text));
+      } else if (mode !== undefined && kindList(text)) {
+        // A list continued after a comma: "show an icon, a name".
+        add(
+          mode === "allow" ? allow : mode === "hover" ? hover : banned,
+          kindsIn(text),
+        );
+      }
+    }
+  }
+  if (!stated || allow.length + hover.length + banned.length === 0)
+    return undefined;
+  if (subject === undefined || UNKNOWN_SURFACE_STOP.has(subject))
+    return {
+      notCompiled:
+        'name the component the content law applies to (for example "cards show…")',
+    };
+  // A kind both allowed and hover-only stays hover-only; image covers media.
+  const off = new Set<ContentKind>([...hover, ...banned]);
+  if (off.has("image") && !allow.includes("media")) off.add("media");
+  const allowed = (allows ? allow : [...contentKinds]).filter(
+    (kind) => !off.has(kind),
+  );
+  return {
+    law: {
+      family: "content",
+      check: "component-content",
+      allow: allowed,
+      ...(hover.length === 0 ? {} : { hoverOnly: hover }),
+      scope: knownSurface(subject) ?? { surface: subject },
+    },
+  };
+}
+
 /**
  * Compile a director's words to a measurable law, or undefined when they
  * state none. `notCompiled` says why words that clearly state one of the
@@ -389,7 +628,7 @@ export function compileLaw(text: string): LawCompilation {
       law: withScope({ family: "min-gap", check: "control-gap", min } as const),
     };
   }
-  return undefined;
+  return contentLaw(words);
 }
 
 const FIELDS =
@@ -447,6 +686,10 @@ export function lawSummary(law: CompiledLaw, selector?: string): string {
             : "a width";
       return `Compiles to layout-invariants: ${law.subject} share ${what} within ${law.tolerance}px inside each ${scope ?? "surface"}.`;
     }
+    case "content": {
+      const hover = law.hoverOnly ?? [];
+      return `Compiles to component-content: items of ${scope ?? "the component"} show only ${law.allow.length === 0 ? "nothing" : law.allow.join(", ")} at rest${hover.length === 0 ? "" : `; ${hover.join(", ")} only on hover or focus`}. Kinds are measured at capture; recapture to apply it.`;
+    }
   }
 }
 
@@ -503,10 +746,11 @@ export function lawConfigEdit(
   law: CompiledLaw,
   name: string,
   selector?: string | undefined,
+  options: { source?: string | undefined } = {},
 ): LawConfigEdit {
   // Edit a copy so a law the project already enforces leaves it untouched.
   const draft = structuredClone(projectValue);
-  const result = applyLaw(draft, law, name, selector);
+  const result = applyLaw(draft, law, name, selector, options.source);
   if (result.edit !== undefined) Object.assign(projectValue, draft);
   return result;
 }
@@ -516,6 +760,7 @@ function applyLaw(
   law: CompiledLaw,
   name: string,
   selector: string | undefined,
+  source: string | undefined,
 ): LawConfigEdit {
   if (law.scope !== undefined && selector === undefined)
     throw new IdiomError(
@@ -717,6 +962,35 @@ function applyLaw(
         ...base,
         entry: item,
         edit: { kind: "append", path: ["checks", "invariants"], item },
+      };
+    }
+    case "content": {
+      if (scoped === undefined)
+        throw new IdiomError(
+          "unreachable: a component-content law always has a scope",
+        );
+      const scopes = list(child(checks, "componentContent"), "scopes");
+      const existing = scopes
+        .map(record)
+        .find((item) => item.selector === scoped);
+      if (existing !== undefined)
+        refuse("checks.componentContent.scopes", existing);
+      const item = {
+        name,
+        selector: scoped,
+        allow: law.allow,
+        ...(law.hoverOnly === undefined ? {} : { hoverOnly: law.hoverOnly }),
+        ...(source === undefined ? {} : { source }),
+      };
+      scopes.push(item);
+      return {
+        ...base,
+        entry: item,
+        edit: {
+          kind: "append",
+          path: ["checks", "componentContent", "scopes"],
+          item,
+        },
       };
     }
   }

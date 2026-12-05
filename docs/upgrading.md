@@ -62,6 +62,16 @@ What you must do after moving past each release, newest first. Everything else i
 
 None.
 
+### v0.27.1
+
+None.
+
+### v0.27.0
+
+- **Re-record committed baselines to compare accessibility trees.** `a11y-tree-change` compares each state's accessibility tree with the baseline's. Baselines recorded before this version carry no tree, so until you re-record them the rule skips and coverage says why: run `idiom baseline record <flow>` on a clean tree and commit it. Base captures for `check --changed` and `--gate` pick it up on their own. The tree itself is kept in the Git common directory, so a baseline recorded on another machine also needs re-recording there. An older Idiom CLI cannot read a baseline file recorded by this version, so upgrade every Idiom that reads `.idiom/baselines/`, including CI.
+
+- **A Storybook flow needs this version on every Idiom that reads it.** Nothing changes unless you add a flow with `target.kind: "storybook"`. Once you do, an older Idiom CLI rejects that manifest, and cannot read the runs it captures (their screenshots record the new `component` strategy), so upgrade every CLI that loads the project's flows, including CI, before committing one.
+
 ### v0.26.2
 
 - **`idiom nightly` now exits 2 and files nothing when the checkout is behind its base.** Nightly fetches its base (the remote HEAD, `origin/HEAD`) and, when HEAD is behind it, still checks every flow but holds filing, so problems already fixed on the base are never filed as new. A wrapper or alert that watches for exit 2 will now see it on a stale checkout: update the checkout before nightly runs. Pass `--file-stale` to file anyway, set `nightly.requireCurrent: true` to check nothing on a stale checkout, and set `nightly.base` (for example `origin/main`) when the remote HEAD is not the branch your nightly should match.

@@ -361,7 +361,8 @@ export function autobuildWired(tomlText) {
 // ---------------------------------------------------------------- workflow
 
 const INFRASTRUCTURE = /^actions\/(checkout|setup-node)@/;
-const IDIOM_ACTION = /^mattskilly\/idiom@(\S+)$/;
+/** A `uses:` of the Idiom Action; group 1 is the ref. */
+export const IDIOM_ACTION = /^mattskilly\/idiom@(\S+)$/;
 
 /**
  * The ordered steps of one job in the workflow `idiom init` writes. Each is

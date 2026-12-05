@@ -36,6 +36,11 @@ export const baselineTupleSchema = z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
+    /** Retained accessibility tree (common state dir); absent in older records. */
+    a11yTree: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict();
 export const baselineRecordSchema = z

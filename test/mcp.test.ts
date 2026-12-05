@@ -207,6 +207,8 @@ test("invalid inputs are tool errors; missing/empty flows differ from malformed 
     ["idiom_check", { flow: "checkout", states: ["cart", "cart"] }],
     ["idiom_context", { project: directory }],
     ["idiom_fix_plan", { flow: "checkout", top: 0 }],
+    ["idiom_fix_plan", {}],
+    ["idiom_fix_plan", { flow: "checkout", from: "x" }],
     ["idiom_decide", { id: "finding-1", decision: "accept", reason: "  " }],
     ["idiom_tickets", { out: "/tmp/elsewhere" }],
     ["idiom_tickets", { out: "../elsewhere" }],

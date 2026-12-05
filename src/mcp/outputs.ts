@@ -392,7 +392,7 @@ export const mcpOutputSchemas = {
     siblingGroups: list,
   }),
   idiom_fix_plan: output(
-    "The idiom fix repair prompt, the selected original finding records, their verification references and the idiom_verify call to make next (null when nothing is eligible)",
+    "The idiom fix repair prompt, the selected original finding records, their verification references and the verification to run next (null when nothing is eligible): idiom_verify for a flow run; with from, idiom_quick to rerun a quick review or the Playwright test that produced a live run",
     {
       prompt: text,
       records: list,
@@ -402,6 +402,8 @@ export const mcpOutputSchemas = {
       runDirectory: text,
       reports,
       next: z.looseObject({ tool: text, arguments: record }).nullable(),
+      source: z.looseObject({ kind: text }).optional(),
+      coverage: text.optional(),
     },
   ),
   idiom_steer: output(

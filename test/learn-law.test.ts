@@ -529,3 +529,92 @@ describe("toolbar-layout laws", () => {
     });
   });
 });
+
+describe("content laws", () => {
+  const cards = { surface: "cards" };
+  test("the director's sentences compile to component-content", () => {
+    expect(law("cards show an icon and name; previews only on hover")).toEqual({
+      family: "content",
+      check: "component-content",
+      allow: ["icon", "text"],
+      hoverOnly: ["image"],
+      scope: cards,
+    });
+    expect(law("menus show only text and icons")).toMatchObject({
+      allow: ["text", "icon"],
+      scope: { surface: "menu", selector: '[role="menu"], [role="menubar"]' },
+    });
+    for (const words of ["no previews in cards", "cards never show images"])
+      expect(law(words)).toEqual({
+        family: "content",
+        check: "component-content",
+        allow: ["text", "icon", "control"],
+        scope: cards,
+      });
+  });
+
+  test("a negated item is banned; a link is text, as the scan measures it", () => {
+    expect(law("buttons show text, not icons")).toMatchObject({
+      allow: ["text"],
+    });
+    expect(law("cards show a name, never a preview")).toMatchObject({
+      allow: ["text"],
+    });
+    expect(law("cards show an icon and a link")).toMatchObject({
+      allow: ["icon", "text"],
+    });
+  });
+
+  test("words naming no kinds stay prose; kinds with no component name it", () => {
+    for (const observation of [
+      "the cards feel cramped",
+      "the modal includes a button that is too small",
+      "the header shows too much text",
+      "the empty state shows an illustration that feels off-brand",
+      "the nav contains too many links",
+      "no more than two buttons in the toolbar",
+      "cards shouldn't show more than one button",
+      "the header shouldn't show so much text",
+      "the modal shouldn't include a button that is too small",
+    ])
+      expect(compileLaw(observation), observation).toBeUndefined();
+    expect(compileLaw("previews only on hover")).toEqual({
+      notCompiled:
+        'name the component the content law applies to (for example "cards show…")',
+    });
+  });
+
+  test("the summary, the scope it writes with its source, and a refused repeat", () => {
+    const content = law("cards show an icon and name; previews only on hover");
+    expect(lawSummary(content, ".card")).toBe(
+      "Compiles to component-content: items of the cards (.card) show only icon, text at rest; image only on hover or focus. Kinds are measured at capture; recapture to apply it.",
+    );
+    const project: Record<string, unknown> = minimalProject();
+    const edit = lawConfigEdit(project, content, "Cards.", ".card", {
+      source: "ruling 3",
+    });
+    const item = {
+      name: "Cards.",
+      selector: ".card",
+      allow: ["icon", "text"],
+      hoverOnly: ["image"],
+      source: "ruling 3",
+    };
+    expect(edit).toEqual({
+      check: "component-content",
+      scope: ".card",
+      entry: item,
+      edit: {
+        kind: "append",
+        path: ["checks", "componentContent", "scopes"],
+        item,
+      },
+    });
+    expect(
+      checksConfigSchema.parse(project.checks).componentContent?.scopes,
+    ).toEqual([item]);
+    expect(() => lawConfigEdit(project, content, "Again.", ".card")).toThrow(
+      'checks.componentContent.scopes already has .card ("Cards."); edit it in .idiom/project.json',
+    );
+  });
+});

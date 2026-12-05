@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import { selectColorSchemes } from "../capture/resolve.js";
 import { IdiomError } from "../errors.js";
 import { unsafeIdFix, unsafeIdLines, unsafeIds } from "../flows/state-ids.js";
+import { isWebFlow } from "../schemas/flow.js";
 import { validateProject } from "../validation.js";
 
 export async function validateCommand(options: {
@@ -21,5 +22,14 @@ export async function validateCommand(options: {
         `${flow.id} (color schemes: ${selectColorSchemes(result.project, flow).join(", ")})`,
     )
     .join(", ");
-  return `Validated ${basename(result.projectDirectory)}: ${flowNames}`;
+  return [
+    `Validated ${basename(result.projectDirectory)}: ${flowNames}`,
+    ...result.flows.flatMap(({ flow }) =>
+      isWebFlow(flow) && flow.storybookUnavailable !== undefined
+        ? [
+            `Warning: ${flow.id} has no states until its Storybook can be read: ${flow.storybookUnavailable}`,
+          ]
+        : [],
+    ),
+  ].join("\n");
 }

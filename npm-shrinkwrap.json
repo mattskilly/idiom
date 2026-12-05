@@ -1,12 +1,12 @@
 {
   "name": "@mattskilly/idiom",
-  "version": "0.26.2",
+  "version": "0.27.1",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@mattskilly/idiom",
-      "version": "0.26.2",
+      "version": "0.27.1",
       "license": "Apache-2.0",
       "dependencies": {
         "@anthropic-ai/sdk": "0.117.1",
@@ -23,6 +23,14 @@
         "typescript": "5.9.3",
         "zod": "4.4.3",
         "yaml": "2.9.1"
+      },
+      "peerDependencies": {
+        "@playwright/test": "^1.50.0"
+      },
+      "peerDependenciesMeta": {
+        "@playwright/test": {
+          "optional": true
+        }
       },
       "bin": {
         "idiom": "dist/cli.js"

@@ -1,0 +1,30 @@
+{
+  "v": 5,
+  "entries": {
+    "components-card--docs": {
+      "type": "docs",
+      "id": "components-card--docs",
+      "name": "Docs",
+      "title": "Components/Card",
+      "importPath": "./src/Card.mdx",
+      "storiesImports": [],
+      "tags": ["dev", "autodocs"]
+    },
+    "components-card--default": {
+      "type": "story",
+      "id": "components-card--default",
+      "name": "Default",
+      "title": "Components/Card",
+      "importPath": "./src/Card.stories.js",
+      "tags": ["dev"]
+    },
+    "components-button--primary": {
+      "type": "story",
+      "id": "components-button--primary",
+      "name": "Primary",
+      "title": "Components/Button",
+      "importPath": "./src/Button.stories.js",
+      "tags": ["dev", "button"]
+    }
+  }
+}

@@ -45,6 +45,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 | Command | Status | Notes |
 | --- | --- | --- |
 | `start` | experimental | new; the interview, document rendering and intent records may change |
+| `record` | experimental | new; the recorder toolbar, selector choice and replay report may still change |
 | `init` | stable | — |
 | `upgrade` | stable | — |
 | `mcp` | stable | — |
@@ -134,6 +135,7 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `run-failure` | `check` | stable-additive |
 | `init --validate` | `init` | stable-additive |
 | `doctor` | `doctor` | stable-additive |
+| `doctor --gate` | `doctor` | stable-additive |
 | `check --gate` | `check` | stable-additive |
 | `check --changed` | `check` | stable-additive |
 | `quick` | `quick` | stable-additive |
@@ -190,6 +192,7 @@ The stable fields:
 - **`run-failure`**, printed instead by `check` and `baseline record|accept` when the run could not happen: `flow` (when one was named) and `failure` with `stage` (`preflight`, `server` or `capture`), `cause`, `hint`, `message` and, when relevant, `paths`.
 - **`init --validate`**: `ready`, `validate.ok`, and `doctor`, which is the `doctor` payload without `interfaceVersion`, or `null`.
 - **`doctor`**: `flow` (when there is one), `ok`, `steps[]` with `id`, `status`, `ms` and optional `detail` and `hint`, `leftovers[]` with `pid`, `port`, `command` and `outcome` (`stopped` or `failed`) when doctor found application servers an earlier, killed run left behind, and `failure` (the `run-failure` object) when the boot failed.
+- **`doctor --gate`**: `ready`, `verdict` with `kind`, `line` and optional `fix`, `wiring` with `sources[]` (`source`, `path`, `command`, `resolves`, `runsGate`) and `problems[]`, `wrapper` (`command`, `outcome`, `ms`, and `exitCode` and `message` when it refused) when a wrapper was probed, `plan` (`base`, `skipped`, `changedUiFiles[]`, `flows[]`, `states[]`, `notCovered[]`, `overBudget`, `skippedWork`, `baselines[]`, and `estimateMs` and `budgetMs` when the gate would run; or `error`), `server` (`ok`, `ms`, `failure`) with `--start`, and `problems[]` (`kind`, `line`, `fix`).
 - **`decide --pending`**: `decisionNeeded[]`, the explicit unresolved decision questions, and `decisionQuestion`, their rendered escalation text (empty when there are none).
 - **`check --changed`**, the flows a change selected and their summaries:
   - `selection`, the changed-path selection: `git` with `repository`, `head`, `requestedBase` (a string, or `null` for the default base), `resolvedBase`, `baseReason` and, when Idiom fell back to another base, `fallbackReason`; `files[]` with `path`, `kind` (`route`, `import`, `global` or `unresolved`), `reason`, `routes[]` and `states[]` (`{ flow, state }`); `candidates[]`, `selected[]` and `skipped[]` (each `{ flow, state }`); and `fallbackFiles[]`.
@@ -347,6 +350,14 @@ How upgrade treats each file:
 `idiom upgrade --dry-run` lists the migrations it would make without writing anything, and `upgrade --json` reports every file under `projectFiles` ([upgrade](commands.md#upgrade)).
 
 These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), `.idiom/ratings.jsonl` (each record carries its own `version`), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
+
+## Package entry points
+
+Beside the `idiom` command, the package exports these entry points (`package.json` `exports`). The package root itself is not importable.
+
+| Entry | Status | Notes |
+| --- | --- | --- |
+| `@mattskilly/idiom/playwright` | experimental | new; the `toPassIdiom` matcher, its options and the run-per-invocation fixture may still change |
 
 ## Ids
 

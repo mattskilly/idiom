@@ -50,10 +50,15 @@ const feedbackKnowledge = {
 export default defineConfig({
   // Development builds write the untracked build/; `bun run build:release` writes the tracked dist/ from this same config.
   // cli.js is the bin: a launcher that checks the Node version with no imports, then loads main.js.
-  entry: { cli: "src/entry.ts", main: "src/cli.ts" },
+  // playwright.js is the `@mattskilly/idiom/playwright` entry; `@playwright/test` stays a bare import of the user's copy (a peer, so external).
+  entry: {
+    cli: "src/entry.ts",
+    main: "src/cli.ts",
+    playwright: "src/playwright/public.ts",
+  },
   format: ["esm"],
   target: "node22",
-  // Two self-contained files: releases commit only dist/cli.js and dist/main.js, so dynamic imports must not split into chunks.
+  // Three self-contained files: releases commit only dist/cli.js, dist/main.js and dist/playwright.js, so dynamic imports must not split into chunks.
   splitting: false,
   outDir: "build",
   clean: true,

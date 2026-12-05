@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>storybook</title>
+    <style>
+      body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #111; background: #fff; }
+      #storybook-root { padding: 16px; display: inline-block; }
+      .button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 6px; background: #1d4ed8; color: #fff; font: inherit; }
+      .card { width: 280px; padding: 16px; border: 1px solid #ccc; border-radius: 8px; }
+      .card h2 { margin: 0 0 8px; font-size: 18px; }
+      .faint { margin: 0; color: #c8c8c8; }
+    </style>
+  </head>
+  <body>
+    <div id="storybook-root"></div>
+    <script>
+      const stories = {
+        "components-button--primary":
+          '<button type="button" class="button">Save changes</button>',
+        "components-card--default":
+          '<article class="card"><h2>Invoice</h2><p class="faint">Due in 14 days</p></article>',
+      };
+      const id = new URLSearchParams(location.search).get("id");
+      document.getElementById("storybook-root").innerHTML =
+        stories[id] ?? "<p>Story not found</p>";
+    </script>
+  </body>
+</html>

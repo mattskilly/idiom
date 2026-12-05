@@ -32,7 +32,7 @@ import {
   validateNamedFlow,
 } from "../validation.js";
 import type { GitTopology } from "../verify/baseline.js";
-import { collectDrift } from "./drift.js";
+import { collectDrift, type DriftFact } from "./drift.js";
 import { collectSystemTokens } from "./tokens.js";
 import type {
   EvidenceCoordinate,
@@ -618,4 +618,38 @@ export async function collectSystemPage(options: {
       project: context.project,
     }),
   };
+}
+
+/**
+ * Rendered value facts from the newest complete stored capture, without the
+ * rest of the system page (no DESIGN.md or catalogue needed). Undefined when
+ * no complete capture exists.
+ */
+export async function latestDriftFacts(options: {
+  project: string;
+  dependencies?: SystemDependencies | undefined;
+}): Promise<{ runId: string; facts: DriftFact[] } | undefined> {
+  const context = await loadProjectContext({ project: options.project });
+  const flows = await loadAllFlows(context);
+  const stores = await reachableProjectStores(
+    context.projectDirectory,
+    options.dependencies?.gitTopology,
+  );
+  const runs = await storedRuns(
+    reportRootsFor(context.projectDirectory, stores.additionalReportRoots),
+  );
+  const capture = await newestCompleteCapture({
+    runs,
+    flows,
+    project: context.project,
+  });
+  if (!capture) return undefined;
+  const drift = collectDrift({
+    tuples: capture.tuples,
+    project: context.project,
+    declarations: [],
+    runId: capture.runId,
+    capturedAt: capture.capturedAt,
+  });
+  return { runId: capture.runId, facts: drift.facts };
 }

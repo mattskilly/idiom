@@ -8,7 +8,7 @@ import {
   startServer,
 } from "../capture/process.js";
 import type { CaptureDependencies } from "../capture/run.js";
-import { type Flow, isWebFlow } from "../schemas/flow.js";
+import { type Flow, isStorybookFlow, isWebFlow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
 
 /** A server the gate started once and hands to every flow's capture. */
@@ -36,6 +36,8 @@ export function serverLeaseEligible(
   if (options.production)
     return { eligible: false, reason: "production server" };
   if (options.reused) return { eligible: false, reason: "server reused" };
+  if (flows.length > 0 && flows.every(isStorybookFlow))
+    return { eligible: false, reason: "Storybook flows serve themselves" };
   for (const flow of flows) {
     if (!isWebFlow(flow))
       return { eligible: false, reason: `${flow.id} is not a web flow` };

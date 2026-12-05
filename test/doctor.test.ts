@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -6,9 +6,15 @@ import { isPortOpen } from "../src/capture/process.js";
 import { serversDirectory } from "../src/capture/server-registry.js";
 import { run } from "../src/cli.js";
 import { renderDoctorReport, runDoctor } from "../src/commands/doctor.js";
+import type { FigmaVariables } from "../src/design/figma/types.js";
 import type { DoctorReport } from "../src/doctor/run.js";
 import { RUN_FAILURE_EXIT_CODE } from "../src/errors.js";
+import {
+  figmaTokenDigest,
+  figmaVariableTokens,
+} from "../src/system/learn/figma.js";
 import { neverReadyProject, passingProject } from "./doctor-support.js";
+import { driftedFigma, figmaFixture, throwingFigma } from "./figma-support.js";
 import { mcpClient, toolData } from "./mcp-support.js";
 
 // Doctor boots a real fixture server once. Each test proves the port is
@@ -56,10 +62,66 @@ test("the fixture app passes every server step and releases its port", async () 
   );
 });
 
+test("doctor asks the Figma drift question with a token, notes the skip without one, and stays ok", async () => {
+  const { directory } = await passing();
+  const configPath = join(directory, ".idiom", "project.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  const { tokens } = figmaVariableTokens(
+    (await figmaFixture("variables.json")) as FigmaVariables,
+    ".idiom/designs/figma/AbCdEf123/variables/4711.json",
+  );
+  config.design = {
+    tokens,
+    sources: [
+      {
+        kind: "figma",
+        source: "https://www.figma.com/design/AbCdEf123",
+        fileKey: "AbCdEf123",
+        version: "4711",
+        digest: figmaTokenDigest(tokens),
+      },
+    ],
+  };
+  await writeFile(configPath, JSON.stringify(config));
+  const drifted = await runDoctor({
+    cwd: directory,
+    surfaces: false,
+    dependencies: { figma: await driftedFigma() },
+  });
+  expect(drifted.ok).toBe(true);
+  expect(drifted.steps.find((step) => step.id === "config")?.detail).toContain(
+    "tokens learned from figma https://www.figma.com/design/AbCdEf123 (version 4711)",
+  );
+  expect(drifted.figmaDrift).toEqual([
+    expect.objectContaining({ status: "drifted", version: "4712" }),
+  ]);
+  expect(renderDoctorReport(drifted)).toContain(
+    "design system question: Figma changed 1 token since you learned them (color/accent: #143c78 → #334de6)",
+  );
+  const offline = await runDoctor({
+    cwd: directory,
+    surfaces: false,
+    dependencies: { figma: throwingFigma },
+  });
+  expect(offline.ok).toBe(true);
+  expect(renderDoctorReport(offline)).toContain(
+    "note: Figma drift not checked for https://www.figma.com/design/AbCdEf123: FIGMA_TOKEN is not set",
+  );
+});
+
 test("a server that never becomes ready fails the start step with the readiness hint", async () => {
   const { directory, port } = await neverReady();
+  const configPath = join(directory, ".idiom", "project.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.design.sources = [
+    { kind: "claude-design", source: "design/index.html" },
+  ];
+  await writeFile(configPath, JSON.stringify(config));
   const report = await runDoctor({ flow: "home", cwd: directory });
   expect(report.ok).toBe(false);
+  expect(report.steps.find((step) => step.id === "config")?.detail).toContain(
+    "tokens learned from claude-design design/index.html",
+  );
   const start = report.steps.find((step) => step.id === "start");
   expect(start?.status).toBe("fail");
   expect(start?.detail).toMatch(/^server failed to start: timeout/);

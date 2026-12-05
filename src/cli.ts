@@ -97,7 +97,12 @@ import {
   repeatedChangeCommand,
 } from "./commands/decide.js";
 import { addDesignCommand } from "./commands/design.js";
-import { renderDoctorReport, runDoctor } from "./commands/doctor.js";
+import {
+  renderDoctorReport,
+  renderGateDoctor,
+  runDoctor,
+  runGateDoctor,
+} from "./commands/doctor.js";
 import {
   type EscalationsDependencies,
   escalationsCommand,
@@ -158,6 +163,7 @@ import {
 import { nightlyCommand, renderNightly } from "./commands/nightly.js";
 import { quickCommand } from "./commands/quick.js";
 import { receiptCommand } from "./commands/receipt.js";
+import { type RecordDependencies, recordCommand } from "./commands/record.js";
 import {
   addReferenceCommand,
   listReferencesCommand,
@@ -198,6 +204,7 @@ import {
   UnattendedFailure,
 } from "./errors.js";
 import { severityGateEligible } from "./findings/gate.js";
+import { planFromRun } from "./fix/from.js";
 import { writeHandoffRound } from "./fix/handoff/write.js";
 import { renderFixSummary } from "./fix/report.js";
 import type { FixDependencies } from "./fix/run.js";
@@ -333,6 +340,8 @@ export type ProgramDependencies = {
   /** Test seam for escalations: the `ab` runner, environment, clock and lock. */
   escalations?: EscalationsDependencies;
   brief?: BriefDependencies;
+  /** Test seam for record: browser launch, scripted driving and server. */
+  record?: RecordDependencies;
   explore?: ExploreDependencies;
   ruling?: RulingDependencies;
   learn?: LearnDependencies;
@@ -1735,7 +1744,11 @@ export function createProgram(
     .description(
       "repair deterministic findings with your coding agent and calibrated verification",
     )
-    .argument("<flow>", "flow id")
+    .argument("[flow]", "flow id (omit with --from)")
+    .option(
+      "--from <run>",
+      "plan from a stored run (review, quick or live Playwright) without capturing; prints the repair prompt",
+    )
     .addOption(
       new Option("--agent <agent>", "local coding agent")
         .choices(["claude", "codex"])
@@ -1749,15 +1762,39 @@ export function createProgram(
       5,
     )
     .option("--dry-run", "capture and print the repair prompt only")
-    .action(async (flow: string, _options, command: Command) => {
+    .action(async (flow: string | undefined, _options, command: Command) => {
       const options = command.optsWithGlobals<
         SharedOptions & {
           agent: "claude" | "codex";
           maxRounds: number;
           top: number;
           dryRun?: boolean;
+          from?: string;
         }
       >();
+      if (flow !== undefined && options.from !== undefined)
+        throw new IdiomError("pass a flow or --from <run>, not both");
+      if (options.from !== undefined) {
+        if (
+          command.getOptionValueSource("agent") === "cli" ||
+          command.getOptionValueSource("maxRounds") === "cli"
+        )
+          throw new IdiomError(
+            "--from only plans; --agent and --max-rounds need a flow",
+          );
+        const plan = await planFromRun({
+          runId: options.from,
+          top: options.top,
+          project: options.project,
+          cwd: dependencies.cwd,
+        });
+        if (plan.coverage !== undefined) writeErr(plan.coverage);
+        if (plan.prompt) writeOut(plan.prompt);
+        else writeErr(`Run ${plan.runId}: no eligible repair assignments.`);
+        return;
+      }
+      if (flow === undefined)
+        throw new IdiomError("pass a flow, or --from <run>");
       const result = await fixCommand({
         flow,
         project: options.project,
@@ -4903,8 +4940,8 @@ export function createProgram(
     .command("system")
     .description("render and open the evidence-derived design system")
     .option(
-      "--learn [figma-file-url]",
-      "propose design rules from code, or tokens from a Figma file's variables",
+      "--learn [source]",
+      "propose design rules from code, or tokens from a Figma file's variables or a Claude Design/artifact export",
     )
     .option("--yes", "apply the displayed learning without prompting")
     .option(
@@ -4949,13 +4986,81 @@ export function createProgram(
       parsePortOption,
     )
     .option("--json", "print the machine-readable report")
+    .option(
+      "--gate",
+      "say whether the build gate will run here and what it would do; plans only, no capture",
+    )
+    .option(
+      "--changed <base>",
+      "with --gate: the base to plan against (default: the gate's own base)",
+    )
+    .option(
+      "--start",
+      "with --gate: also start the configured server and time readiness",
+    )
     .action(
       async (
         flow: string | undefined,
-        options: { port?: number; json?: boolean },
+        options: {
+          port?: number;
+          json?: boolean;
+          gate?: boolean;
+          changed?: string;
+          start?: boolean;
+        },
         command: Command,
       ) => {
         const shared = command.optsWithGlobals<SharedOptions>();
+        if (options.gate !== true) {
+          if (options.changed !== undefined)
+            throw new IdiomError("--changed requires --gate");
+          if (options.start === true)
+            throw new IdiomError("--start requires --gate");
+        } else {
+          if (options.port !== undefined && options.start !== true)
+            throw new IdiomError(
+              "--port with --gate requires --start; the gate doctor starts no server otherwise",
+            );
+          const report = await runGateDoctor({
+            flow,
+            project: shared.project,
+            cwd: dependencies.cwd,
+            changed: options.changed,
+            start: options.start,
+            port: options.port,
+            dependencies: {
+              gate: { readHost: reviewDependencies.capture?.readHost },
+              doctor: {
+                process: dependencies.capture?.process,
+                inheritedEnvironment:
+                  dependencies.capture?.inheritedEnvironment,
+                ...(options.json === true
+                  ? {
+                      onLeftoverServer: (message: string) => writeErr(message),
+                    }
+                  : {}),
+              },
+            },
+          });
+          writeOut(
+            options.json === true
+              ? jsonPayload(await withUpdate(report))
+              : renderGateDoctor(report).trimEnd(),
+          );
+          if (!report.ready) {
+            // As init --validate: the verdict and fix reach stderr too, the
+            // stream a build log or wrapper reads.
+            writeErr(report.verdict.line);
+            if (report.verdict.fix !== undefined)
+              writeErr(`Fix: ${report.verdict.fix}`);
+            throw new CommanderError(
+              EXIT_CODES.failed,
+              "idiom.doctor-gate-not-ready",
+              report.verdict.line,
+            );
+          }
+          return;
+        }
         const report = await runDoctor({
           flow,
           project: shared.project,
@@ -5045,6 +5150,39 @@ export function createProgram(
         /* Silent: a hook fails open. */
       }
     });
+
+  program
+    .command("record")
+    .description("record a flow by clicking through your app in a browser")
+    .argument(
+      "[flow]",
+      "flow manifest id (new, or an existing flow to add states to)",
+    )
+    .option("--url <path>", "start path, default the server ready URL's path")
+    .option("--surface <id>", "declared surface for a new flow")
+    .option("--yes", "write the recorded flow without prompting")
+    .action(
+      async (
+        flow: string | undefined,
+        options: { url?: string; surface?: string; yes?: boolean },
+        command: Command,
+      ) => {
+        const shared = command.optsWithGlobals<SharedOptions>();
+        await recordCommand({
+          flow,
+          project: shared.project,
+          cwd: dependencies.cwd,
+          url: options.url,
+          surface: options.surface,
+          yes: options.yes,
+          confirm:
+            dependencies.confirm ??
+            (process.stdin.isTTY ? defaultConfirmation : undefined),
+          write: writeOut,
+          dependencies: dependencies.record,
+        });
+      },
+    );
 
   program
     .command("validate")

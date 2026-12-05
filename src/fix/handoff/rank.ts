@@ -1,4 +1,13 @@
-import type { CheckSummary } from "../../commands/check.js";
+import type { CheckIssue } from "../../review/issues.js";
+
+/** What ranking reads: a check summary, or a stored run's own data. */
+export type RankingSummary = {
+  findings: ReadonlyArray<{ id: string }>;
+  groups?:
+    | ReadonlyArray<{ id: string; members: ReadonlyArray<{ id: string }> }>
+    | undefined;
+  issues?: CheckIssue[] | undefined;
+};
 
 /**
  * Finding ids in issue rank order: function before appearance, as the
@@ -6,7 +15,7 @@ import type { CheckSummary } from "../../commands/check.js";
  * or not at all, and never split. Without issues, summary order holds.
  */
 export function rankFindingIds(
-  summary: Pick<CheckSummary, "findings" | "groups" | "issues">,
+  summary: RankingSummary,
   ids: readonly string[],
   top: number,
 ): string[] {

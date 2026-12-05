@@ -352,6 +352,7 @@ test("legibilityOptions follows the in-page toggles and the negative-spacing sco
     negativeSpacingDisplaySize: 20,
     negativeSpacingDisplayTracking: -0.03,
     toolbarLayout: true,
+    componentContent: false,
   });
 });
 

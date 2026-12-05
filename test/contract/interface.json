@@ -1412,6 +1412,22 @@
       ],
       "options": [
         {
+          "long": "--changed",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--gate",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
           "long": "--json",
           "short": null,
           "takesValue": false,
@@ -1423,6 +1439,14 @@
           "long": "--port",
           "short": null,
           "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--start",
+          "short": null,
+          "takesValue": false,
           "valueOptional": false,
           "mandatory": false,
           "negate": false
@@ -1556,7 +1580,7 @@
       "arguments": [
         {
           "name": "flow",
-          "required": true,
+          "required": false,
           "variadic": false
         }
       ],
@@ -1573,6 +1597,14 @@
           "long": "--dry-run",
           "short": null,
           "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--from",
+          "short": null,
+          "takesValue": true,
           "valueOptional": false,
           "mandatory": false,
           "negate": false
@@ -2223,6 +2255,43 @@
           "long": "--out",
           "short": null,
           "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        }
+      ]
+    },
+    {
+      "path": "record",
+      "status": "experimental",
+      "arguments": [
+        {
+          "name": "flow",
+          "required": false,
+          "variadic": false
+        }
+      ],
+      "options": [
+        {
+          "long": "--surface",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--url",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--yes",
+          "short": null,
+          "takesValue": false,
           "valueOptional": false,
           "mandatory": false,
           "negate": false
@@ -3830,7 +3899,9 @@
                     "control-gap",
                     "negative-spacing",
                     "toolbar-layout",
-                    "invented-content"
+                    "invented-content",
+                    "component-content",
+                    "a11y-tree-change"
                   ]
                 },
                 "rule": {
@@ -5683,7 +5754,9 @@
                                   "control-gap",
                                   "negative-spacing",
                                   "toolbar-layout",
-                                  "invented-content"
+                                  "invented-content",
+                                  "component-content",
+                                  "a11y-tree-change"
                                 ]
                               },
                               "rule": {
@@ -8952,7 +9025,9 @@
                                       "control-gap",
                                       "negative-spacing",
                                       "toolbar-layout",
-                                      "invented-content"
+                                      "invented-content",
+                                      "component-content",
+                                      "a11y-tree-change"
                                     ]
                                   },
                                   "rule": {
@@ -10222,6 +10297,96 @@
               "additionalProperties": {}
             }
           },
+          "figmaDrift": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "skipped",
+                    "current",
+                    "drifted"
+                  ]
+                },
+                "fileKey": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "learnedVersion": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "runId": {
+                  "type": "string"
+                },
+                "changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "change": {
+                        "type": "string",
+                        "enum": [
+                          "changed",
+                          "added",
+                          "removed"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "theme": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "old": {
+                        "type": "string"
+                      },
+                      "new": {
+                        "type": "string"
+                      },
+                      "uses": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "change",
+                      "name",
+                      "key",
+                      "kind"
+                    ],
+                    "additionalProperties": {}
+                  }
+                }
+              },
+              "required": [
+                "status",
+                "fileKey",
+                "source"
+              ],
+              "additionalProperties": {}
+            }
+          },
           "interfaceVersion": {
             "type": "number",
             "const": 1
@@ -10231,6 +10396,375 @@
           "ok",
           "steps",
           "interfaceVersion"
+        ],
+        "additionalProperties": {}
+      }
+    },
+    {
+      "id": "doctor --gate",
+      "command": "doctor",
+      "status": "stable-additive",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "interfaceVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "verdict": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ready",
+                  "cannot-plan",
+                  "wrapper-refuses",
+                  "not-wired",
+                  "server",
+                  "not-covered",
+                  "over-budget",
+                  "unjudged"
+                ]
+              },
+              "line": {
+                "type": "string"
+              },
+              "fix": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "line"
+            ],
+            "additionalProperties": {}
+          },
+          "wiring": {
+            "type": "object",
+            "properties": {
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "autobuild",
+                        "github-action"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "command": {
+                      "type": "string"
+                    },
+                    "resolves": {
+                      "type": "string",
+                      "enum": [
+                        "idiom-cli",
+                        "wrapper"
+                      ]
+                    },
+                    "runsGate": {
+                      "type": "boolean"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "listed": {
+                      "type": "boolean"
+                    },
+                    "step": {
+                      "type": "boolean"
+                    },
+                    "stepKind": {
+                      "type": "string"
+                    },
+                    "skill": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "path",
+                    "command",
+                    "resolves",
+                    "runsGate"
+                  ],
+                  "additionalProperties": {}
+                }
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "sources",
+              "problems"
+            ],
+            "additionalProperties": {}
+          },
+          "wrapper": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "accepts",
+                  "refuses",
+                  "timeout",
+                  "error"
+                ]
+              },
+              "exitCode": {
+                "type": "number"
+              },
+              "message": {
+                "type": "string"
+              },
+              "output": {
+                "type": "string"
+              },
+              "ms": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "command",
+              "outcome",
+              "ms"
+            ],
+            "additionalProperties": {}
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "base": {
+                    "type": "string"
+                  },
+                  "baseReason": {
+                    "type": "string"
+                  },
+                  "skipped": {
+                    "type": "boolean"
+                  },
+                  "changedUiFiles": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "states": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "states"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "flows": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "states": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "flow": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "rank": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "flow",
+                        "state",
+                        "rank"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "notCovered": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "estimateMs": {
+                    "type": "number"
+                  },
+                  "budgetMs": {
+                    "type": "number"
+                  },
+                  "noHistory": {
+                    "type": "boolean"
+                  },
+                  "overBudget": {
+                    "type": "boolean"
+                  },
+                  "skippedWork": {
+                    "type": "number"
+                  },
+                  "baselines": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "flow": {
+                          "type": "string"
+                        },
+                        "baseline": {
+                          "type": "boolean"
+                        },
+                        "comparison": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "flow",
+                        "baseline"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  }
+                },
+                "required": [
+                  "base",
+                  "skipped",
+                  "changedUiFiles",
+                  "flows",
+                  "states",
+                  "notCovered",
+                  "overBudget",
+                  "skippedWork",
+                  "baselines"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "error": {
+                    "type": "string"
+                  },
+                  "hint": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error"
+                ],
+                "additionalProperties": {}
+              }
+            ]
+          },
+          "server": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "ms": {
+                "type": "number"
+              },
+              "failure": {
+                "type": "object",
+                "properties": {
+                  "step": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "hint": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "step"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "ok",
+              "ms"
+            ],
+            "additionalProperties": {}
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ready",
+                    "cannot-plan",
+                    "wrapper-refuses",
+                    "not-wired",
+                    "server",
+                    "not-covered",
+                    "over-budget",
+                    "unjudged"
+                  ]
+                },
+                "line": {
+                  "type": "string"
+                },
+                "fix": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "line"
+              ],
+              "additionalProperties": {}
+            }
+          }
+        },
+        "required": [
+          "interfaceVersion",
+          "ready",
+          "verdict",
+          "wiring",
+          "plan",
+          "problems"
         ],
         "additionalProperties": {}
       }
@@ -10511,6 +11045,96 @@
                         "firstSeen",
                         "lastSeen",
                         "runs"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "figmaDrift": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "skipped",
+                            "current",
+                            "drifted"
+                          ]
+                        },
+                        "fileKey": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "learnedVersion": {
+                          "type": "string"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "question": {
+                          "type": "string"
+                        },
+                        "command": {
+                          "type": "string"
+                        },
+                        "runId": {
+                          "type": "string"
+                        },
+                        "changes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "change": {
+                                "type": "string",
+                                "enum": [
+                                  "changed",
+                                  "added",
+                                  "removed"
+                                ]
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "theme": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "old": {
+                                "type": "string"
+                              },
+                              "new": {
+                                "type": "string"
+                              },
+                              "uses": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "change",
+                              "name",
+                              "key",
+                              "kind"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "fileKey",
+                        "source"
                       ],
                       "additionalProperties": {}
                     }
@@ -11226,7 +11850,9 @@
                                 "control-gap",
                                 "negative-spacing",
                                 "toolbar-layout",
-                                "invented-content"
+                                "invented-content",
+                                "component-content",
+                                "a11y-tree-change"
                               ]
                             },
                             "rule": {
@@ -11512,6 +12138,10 @@
                         }
                       },
                       "repeatedEvidence": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "a11yTree": {
                         "type": "string",
                         "pattern": "^[0-9a-f]{64}$"
                       }
@@ -12933,7 +13563,9 @@
                 "control-gap",
                 "negative-spacing",
                 "toolbar-layout",
-                "invented-content"
+                "invented-content",
+                "component-content",
+                "a11y-tree-change"
               ]
             },
             "severity": {
@@ -15593,17 +16225,77 @@
                 "default": {
                   "kind": "web"
                 },
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string",
-                    "const": "web"
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "web"
+                      },
+                      "storageState": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "storageStateMaxAgeHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "loginUrl": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "storybook"
+                      },
+                      "url": {
+                        "type": "string",
+                        "format": "uri"
+                      },
+                      "staticDir": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "include": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "exclude": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "tags": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "kind"
-                ],
-                "additionalProperties": false
+                ]
               },
               "health": {
                 "default": {},
@@ -15864,7 +16556,24 @@
                                     "minLength": 1
                                   },
                                   "value": {
-                                    "type": "string"
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "env": {
+                                            "type": "string",
+                                            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                                          }
+                                        },
+                                        "required": [
+                                          "env"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    ]
                                   },
                                   "longRunning": {
                                     "type": "boolean"
@@ -16588,6 +17297,10 @@
                     "group": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "storageState": {
+                      "type": "string",
+                      "minLength": 1
                     }
                   },
                   "required": [
@@ -16662,7 +17375,24 @@
                                   "minLength": 1
                                 },
                                 "value": {
-                                  "type": "string"
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "env": {
+                                          "type": "string",
+                                          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                                        }
+                                      },
+                                      "required": [
+                                        "env"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
                                 },
                                 "longRunning": {
                                   "type": "boolean"
@@ -17431,6 +18161,64 @@
               },
               "specFile": {
                 "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "claude-design"
+                        },
+                        "source": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "source"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "figma"
+                        },
+                        "source": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "fileKey": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "version": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "digest": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "source",
+                        "fileKey",
+                        "version",
+                        "digest"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
               }
             },
             "additionalProperties": false
@@ -19354,6 +20142,45 @@
                 },
                 "additionalProperties": false
               },
+              "a11yTree": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "ignore": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "role": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "role"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
               "controlGap": {
                 "default": {},
                 "type": "object",
@@ -19779,6 +20606,64 @@
                         "name",
                         "selector",
                         "law"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "componentContent": {
+                "type": "object",
+                "properties": {
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "selector": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "allow": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "text",
+                              "icon",
+                              "image",
+                              "control",
+                              "media"
+                            ]
+                          }
+                        },
+                        "hoverOnly": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "text",
+                              "icon",
+                              "image",
+                              "control",
+                              "media"
+                            ]
+                          }
+                        },
+                        "source": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "selector",
+                        "allow"
                       ],
                       "additionalProperties": false
                     }
@@ -20362,7 +21247,9 @@
                         "control-gap",
                         "negative-spacing",
                         "toolbar-layout",
-                        "invented-content"
+                        "invented-content",
+                        "component-content",
+                        "a11y-tree-change"
                       ]
                     },
                     "flow": {
@@ -21474,7 +22361,9 @@
                               "control-gap",
                               "negative-spacing",
                               "toolbar-layout",
-                              "invented-content"
+                              "invented-content",
+                              "component-content",
+                              "a11y-tree-change"
                             ]
                           },
                           "rule": {
@@ -21768,7 +22657,9 @@
                               "control-gap",
                               "negative-spacing",
                               "toolbar-layout",
-                              "invented-content"
+                              "invented-content",
+                              "component-content",
+                              "a11y-tree-change"
                             ]
                           },
                           "rule": {
@@ -22032,7 +22923,9 @@
                           "control-gap",
                           "negative-spacing",
                           "toolbar-layout",
-                          "invented-content"
+                          "invented-content",
+                          "component-content",
+                          "a11y-tree-change"
                         ]
                       },
                       "rule": {
@@ -22286,7 +23179,9 @@
                           "control-gap",
                           "negative-spacing",
                           "toolbar-layout",
-                          "invented-content"
+                          "invented-content",
+                          "component-content",
+                          "a11y-tree-change"
                         ]
                       },
                       "rule": {
@@ -23398,7 +24293,9 @@
                                         "control-gap",
                                         "negative-spacing",
                                         "toolbar-layout",
-                                        "invented-content"
+                                        "invented-content",
+                                        "component-content",
+                                        "a11y-tree-change"
                                       ]
                                     },
                                     "rule": {
@@ -23692,7 +24589,9 @@
                                         "control-gap",
                                         "negative-spacing",
                                         "toolbar-layout",
-                                        "invented-content"
+                                        "invented-content",
+                                        "component-content",
+                                        "a11y-tree-change"
                                       ]
                                     },
                                     "rule": {
@@ -23956,7 +24855,9 @@
                                     "control-gap",
                                     "negative-spacing",
                                     "toolbar-layout",
-                                    "invented-content"
+                                    "invented-content",
+                                    "component-content",
+                                    "a11y-tree-change"
                                   ]
                                 },
                                 "rule": {
@@ -24210,7 +25111,9 @@
                                     "control-gap",
                                     "negative-spacing",
                                     "toolbar-layout",
-                                    "invented-content"
+                                    "invented-content",
+                                    "component-content",
+                                    "a11y-tree-change"
                                   ]
                                 },
                                 "rule": {
@@ -24899,6 +25802,96 @@
                 "additionalProperties": {}
               }
             },
+            "figmaDrift": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "skipped",
+                      "current",
+                      "drifted"
+                    ]
+                  },
+                  "fileKey": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "learnedVersion": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "runId": {
+                    "type": "string"
+                  },
+                  "changes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "change": {
+                          "type": "string",
+                          "enum": [
+                            "changed",
+                            "added",
+                            "removed"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "key": {
+                          "type": "string"
+                        },
+                        "theme": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "old": {
+                          "type": "string"
+                        },
+                        "new": {
+                          "type": "string"
+                        },
+                        "uses": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "change",
+                        "name",
+                        "key",
+                        "kind"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  }
+                },
+                "required": [
+                  "status",
+                  "fileKey",
+                  "source"
+                ],
+                "additionalProperties": {}
+              }
+            },
             "interfaceVersion": {
               "type": "number",
               "const": 1
@@ -25051,9 +26044,14 @@
           "type": "object",
           "properties": {
             "flow": {
+              "description": "Configured flow ID",
               "type": "string",
-              "minLength": 1,
-              "description": "Configured flow ID"
+              "minLength": 1
+            },
+            "from": {
+              "description": "A stored run ID (.idiom/reports or idiom-quick-reports) to plan from instead of capturing",
+              "type": "string",
+              "minLength": 1
             },
             "top": {
               "default": 5,
@@ -25063,9 +26061,6 @@
               "maximum": 9007199254740991
             }
           },
-          "required": [
-            "flow"
-          ],
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false
         },
@@ -25297,7 +26292,9 @@
                     "control-gap",
                     "negative-spacing",
                     "toolbar-layout",
-                    "invented-content"
+                    "invented-content",
+                    "component-content",
+                    "a11y-tree-change"
                   ]
                 },
                 "rule": {
@@ -25536,7 +26533,9 @@
                           "control-gap",
                           "negative-spacing",
                           "toolbar-layout",
-                          "invented-content"
+                          "invented-content",
+                          "component-content",
+                          "a11y-tree-change"
                         ]
                       },
                       "rule": {
@@ -25971,7 +26970,9 @@
                           "control-gap",
                           "negative-spacing",
                           "toolbar-layout",
-                          "invented-content"
+                          "invented-content",
+                          "component-content",
+                          "a11y-tree-change"
                         ]
                       },
                       "rule": {
@@ -26255,7 +27256,9 @@
                               "control-gap",
                               "negative-spacing",
                               "toolbar-layout",
-                              "invented-content"
+                              "invented-content",
+                              "component-content",
+                              "a11y-tree-change"
                             ]
                           },
                           "rule": {
@@ -26549,7 +27552,9 @@
                               "control-gap",
                               "negative-spacing",
                               "toolbar-layout",
-                              "invented-content"
+                              "invented-content",
+                              "component-content",
+                              "a11y-tree-change"
                             ]
                           },
                           "rule": {
@@ -27294,7 +28299,9 @@
                           "control-gap",
                           "negative-spacing",
                           "toolbar-layout",
-                          "invented-content"
+                          "invented-content",
+                          "component-content",
+                          "a11y-tree-change"
                         ]
                       },
                       "rule": {
@@ -27994,6 +29001,7 @@
   },
   "rules": [
     "a11y-label",
+    "a11y-tree-change",
     "adjacent-gap",
     "alarm-at-rest",
     "automation-sniffing",
@@ -28004,6 +29012,7 @@
     "browser-default-style",
     "clipped-text",
     "collection-actions",
+    "component-content",
     "component-size",
     "compound-control",
     "console-error",
@@ -28093,5 +29102,24 @@
     "unused-token",
     "visual-blank",
     "word-break"
+  ],
+  "library": [
+    {
+      "subpath": "./playwright",
+      "status": "experimental",
+      "exports": [
+        "default",
+        "expect",
+        "test"
+      ],
+      "matcher": "toPassIdiom",
+      "options": [
+        "colorSchemes",
+        "failOn",
+        "mask",
+        "probe",
+        "state"
+      ]
+    }
   ]
 }

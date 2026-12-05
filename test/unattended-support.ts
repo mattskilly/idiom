@@ -37,10 +37,11 @@ export function memoryTracker(
       tickets.push(ticket);
       return ticket;
     },
-    async update({ id, body, labels }) {
+    async update({ id, body, labels, title }) {
       calls.push("update");
       const ticket = tickets.find((entry) => entry.ref.id === id);
       if (ticket === undefined) throw new Error(`no ticket ${id}`);
+      if (title !== undefined) ticket.title = title;
       ticket.body = body;
       ticket.labels = [...labels];
       return ticket;
@@ -78,7 +79,7 @@ else if (verb === "list") print(store.tickets.filter((t) => t.labels.includes(fl
 else if (verb === "show" || verb === "update") {
   const ticket = store.tickets.find((t) => t.ref.id === rest[0]);
   if (!ticket) { save(); process.stderr.write("no ticket " + rest[0]); process.exit(1); }
-  if (verb === "update") { ticket.body = fs.readFileSync(flag("--body"), "utf8"); ticket.labels = flag("--labels").split(",").filter(Boolean); }
+  if (verb === "update") { ticket.body = fs.readFileSync(flag("--body"), "utf8"); ticket.labels = flag("--labels").split(",").filter(Boolean); if (flag("--title") !== undefined) ticket.title = flag("--title"); }
   print(ticket);
 } else if (verb === "create") {
   const ticket = { ref: { source: "file", id: "file-" + store.next++ }, title: rest[0], body: fs.readFileSync(flag("--body"), "utf8"), state: flag("--state"), resolved: false, labels: flag("--labels").split(",").filter(Boolean) };

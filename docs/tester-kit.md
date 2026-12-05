@@ -30,7 +30,7 @@ In your shell, register the plugin and its MCP tools separately, then start a ne
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.2/mattskilly-idiom-0.26.2.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.27.1/mattskilly-idiom-0.27.1.tgz idiom mcp
 ```
 
 ### Any agent
@@ -121,3 +121,5 @@ Copy this answer template into a public issue, leaving out sensitive app details
 ## Reach us
 
 Report-back reaches the maintainers' private idiom-inbox; you do not need access to that repository. It carries the structured data described above, not arbitrary replies, screenshots or this week-one questionnaire. Send your ratings fallback, week-one answers, questions or setup trouble through a [public GitHub issue](https://github.com/mattskilly/idiom/issues/new); share only app details you are comfortable making public.
+
+If the build gate doesn't run in your builds, or doesn't do what you expect, paste the output of `idiom doctor --gate` into the issue (run `idiom doctor --gate --start` when you suspect the server). Its last two lines name what is wrong and the fix, and the rest shows the command your builds run and what the gate would check.

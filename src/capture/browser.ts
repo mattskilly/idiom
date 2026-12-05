@@ -13,6 +13,7 @@ import { checksConfigFrom } from "../checks/registry.js";
 import type { ActionTimelineArtifact } from "../checks/types.js";
 import { navigateDesign } from "../design/source.js";
 import {
+  a11yTreeCaptureOptions,
   briefMarks,
   type ColorScheme,
   checkMarks,
@@ -70,6 +71,7 @@ import {
   revealedProbeOptions,
 } from "./revealed.js";
 import { captureLaunchOptions, ScrollbarController } from "./scrollbars.js";
+import { SignedOutError, signedOutCheck } from "./storage-state.js";
 import { TimelineCollector } from "./timeline.js";
 import { attemptTimeouts, navigate } from "./timeouts.js";
 import type {
@@ -232,6 +234,80 @@ export async function captureReferenceUrl(options: {
     await context?.close().catch(() => undefined);
     await browser.close().catch(() => undefined);
   }
+}
+
+/**
+ * What `collectPageEvidence` observes for a tuple. Shared by flow capture and
+ * live-page capture so the two record the same facts.
+ */
+export function observeOptionsFor(
+  tuple: Pick<
+    BrowserTuple,
+    | "designReference"
+    | "state"
+    | "project"
+    | "designComponents"
+    | "invariants"
+    | "shell"
+    | "briefSelectors"
+    | "published"
+  >,
+  hasLinkChecker: boolean,
+) {
+  return tuple.designReference
+    ? { designComparison: true }
+    : {
+        designComparison: tuple.state.design !== undefined,
+        touchReachability: tuple.project.checks.touchReachability,
+        liveness: tuple.project.checks.liveness,
+        mediaFill: tuple.project.checks.mediaFill,
+        visualBlank: tuple.project.checks.visualBlank,
+        loadingStuck: tuple.project.checks.loadingStuck.enabled,
+        ...(tuple.project.checks.collections.length === 0
+          ? {}
+          : {
+              collections: tuple.project.checks.collections.map(
+                ({ selector }) => ({ selector }),
+              ),
+            }),
+        components: tuple.project.checks.components,
+        spacingTargets: tuple.project.checks.spacingTargets,
+        inferredComponents: inferredComponentInputs(tuple.designComponents),
+        invariants: tuple.invariants,
+        shell: tuple.shell,
+        floatingOverlays:
+          tuple.project.checks.shellVisibility?.floatingOverlays,
+        fresh: tuple.state.fresh === true,
+        marks: [
+          ...checkMarks(tuple.project.checks),
+          ...briefMarks(tuple.briefSelectors),
+          ...emptyOkMarks(tuple.state.intentionallyEmpty),
+          ...hiddenOkMarks(tuple.state),
+          ...jumpOkMarks(tuple.state.intendedChanges),
+        ],
+        frameOrnaments: {
+          emptyFrame: tuple.project.checks.emptyFrame.enabled,
+          rowOrnament: tuple.project.checks.repeatedRowOrnament.enabled,
+          glyphOverIcon: tuple.project.checks.glyphOverIcon.enabled,
+        },
+        chromeDefaults: chromeDefaultsOptions(tuple.project.checks),
+        legibility: legibilityOptions(tuple.project.checks),
+        textOcclusion: tuple.project.checks.textOcclusion.enabled,
+        a11yTree: a11yTreeCaptureOptions(tuple.project.checks),
+        ...(tuple.published ? { images: true } : {}),
+        emptyState: tuple.project.checks.emptyState,
+        bandEdges: tuple.project.checks.bandEdges?.enabled === true,
+        wordBreak: tuple.project.checks.wordBreak?.enabled === true,
+        // Cheap facts, recorded even when a check is disabled so replay
+        // works once it is re-enabled. Links cost network, so they follow
+        // the setting.
+        fonts: true,
+        lineLength: true,
+        orphanWord: true,
+        imageRenders: true,
+        layoutShift: true,
+        links: hasLinkChecker,
+      };
 }
 
 async function captureInContext(
@@ -402,6 +478,13 @@ async function captureInContext(
           )
         : undefined;
     const runner = createRunner(true);
+    const assertSignedIn = tuple.designReference
+      ? undefined
+      : signedOutCheck({
+          loginUrl: tuple.loginUrl,
+          navigationUrl: tuple.navigationUrl,
+          currentUrl: () => target.url(),
+        });
     let documentResponseUrl: string | undefined;
     const reach = async (
       active: WebStepRunner | undefined,
@@ -409,11 +492,11 @@ async function captureInContext(
       through = steps,
     ) => {
       if (active !== undefined)
-        return active.reach(
-          tuple.navigationUrl,
-          through,
-          reachContext(tuple.state),
-        );
+        return active.reach(tuple.navigationUrl, through, {
+          ...reachContext(tuple.state),
+          // A login redirect fails fast instead of waiting out a step.
+          ...(activePage === target ? { afterNavigation: assertSignedIn } : {}),
+        });
       const response = await navigate(
         activePage,
         tuple.navigationUrl,
@@ -533,6 +616,7 @@ async function captureInContext(
                 );
             }
           : undefined,
+      assertSignedIn,
       explanations,
       timelines,
       filmstrips,
@@ -561,59 +645,7 @@ async function captureInContext(
       now: runtime.now,
       monotonicNow: runtime.monotonicNow,
       renderedSurface: !tuple.designReference,
-      observe: tuple.designReference
-        ? { designComparison: true }
-        : {
-            designComparison: tuple.state.design !== undefined,
-            touchReachability: tuple.project.checks.touchReachability,
-            liveness: tuple.project.checks.liveness,
-            mediaFill: tuple.project.checks.mediaFill,
-            visualBlank: tuple.project.checks.visualBlank,
-            loadingStuck: tuple.project.checks.loadingStuck.enabled,
-            ...(tuple.project.checks.collections.length === 0
-              ? {}
-              : {
-                  collections: tuple.project.checks.collections.map(
-                    ({ selector }) => ({ selector }),
-                  ),
-                }),
-            components: tuple.project.checks.components,
-            spacingTargets: tuple.project.checks.spacingTargets,
-            inferredComponents: inferredComponentInputs(tuple.designComponents),
-            invariants: tuple.invariants,
-            shell: tuple.shell,
-            floatingOverlays:
-              tuple.project.checks.shellVisibility?.floatingOverlays,
-            fresh: tuple.state.fresh === true,
-            marks: [
-              ...checkMarks(tuple.project.checks),
-              ...briefMarks(tuple.briefSelectors),
-              ...emptyOkMarks(tuple.state.intentionallyEmpty),
-              ...hiddenOkMarks(tuple.state),
-              ...jumpOkMarks(tuple.state.intendedChanges),
-            ],
-            frameOrnaments: {
-              emptyFrame: tuple.project.checks.emptyFrame.enabled,
-              rowOrnament: tuple.project.checks.repeatedRowOrnament.enabled,
-              glyphOverIcon: tuple.project.checks.glyphOverIcon.enabled,
-            },
-            chromeDefaults: chromeDefaultsOptions(tuple.project.checks),
-            legibility: legibilityOptions(tuple.project.checks),
-            textOcclusion: tuple.project.checks.textOcclusion.enabled,
-            ...(tuple.published ? { images: true } : {}),
-            emptyState: tuple.project.checks.emptyState,
-            bandEdges: tuple.project.checks.bandEdges?.enabled === true,
-            wordBreak: tuple.project.checks.wordBreak?.enabled === true,
-            // Cheap facts, recorded even when a check is disabled so replay
-            // works once it is re-enabled. Links cost network, so they follow
-            // the setting.
-            fonts: true,
-            lineLength: true,
-            orphanWord: true,
-            imageRenders: true,
-            layoutShift: true,
-            links: linkChecker !== undefined,
-          },
+      observe: observeOptionsFor(tuple, linkChecker !== undefined),
       imageFailures: tuple.published
         ? () => [...failedImages].map(([url, reason]) => ({ url, reason }))
         : undefined,
@@ -921,6 +953,10 @@ export function createBrowserLauncher(
           tuple.viewport,
           tuple.colorScheme ?? tuple.project.capture.colorScheme,
         ),
+        // Playwright reads the file itself; Idiom never opens it.
+        ...(tuple.storageState === undefined
+          ? {}
+          : { storageState: tuple.storageState }),
       });
       try {
         await runtime.prepareContext?.(context, tuple);
@@ -1042,7 +1078,7 @@ export function createBrowserLauncher(
         } catch (error) {
           return {
             ok: false,
-            stage: "navigation",
+            stage: error instanceof SignedOutError ? "errored" : "navigation",
             message: errorMessage(error),
             console: [],
             mismatches: [],
@@ -1129,4 +1165,169 @@ export function createBrowserLauncher(
       },
     };
   };
+}
+
+/**
+ * Capture a page the caller already holds (a Playwright test's page), without
+ * opening, navigating or closing it. The evidence is the same as a flow
+ * capture's minus everything that needs a navigation: no init scripts, no
+ * request routing, no probe. Console, page-error and font-failure listeners
+ * are attached for this call only, so they see only what happens while the
+ * page is judged, not what happened earlier in the test.
+ *
+ * The colour scheme is emulated for the call, then set back to the scheme
+ * the page matched before (from the context or the test's own emulateMedia).
+ * `emulateMedia({ colorScheme: null })` would not do that: it drops emulation,
+ * so the page would follow the host preference instead.
+ */
+export async function captureLivePage(options: {
+  page: Page;
+  project: Project;
+  state: FlowState;
+  colorScheme: ColorScheme;
+  tokens?: BrowserTuple["tokens"];
+  designComponents?: BrowserTuple["designComponents"];
+  now?: (() => Date) | undefined;
+  createAxe?: BrowserRuntime["createAxe"] | undefined;
+}): Promise<TupleResult> {
+  const { page, project, state } = options;
+  const records: ConsoleRecord[] = [];
+  const timestamps = new Map<ConsoleRecord, number>();
+  const failedFonts = new Map<string, string>();
+  const recordFont = (url: string, reason: string) => {
+    if (!url.startsWith("data:") && !failedFonts.has(url))
+      failedFonts.set(url, reason);
+  };
+  const onConsole = (message: import("playwright").ConsoleMessage) => {
+    const location = message.location();
+    const record: ConsoleRecord = {
+      type: message.type(),
+      text: message.text(),
+      location: {
+        url: location.url,
+        lineNumber: location.lineNumber,
+        columnNumber: location.columnNumber,
+      },
+    };
+    records.push(record);
+    timestamps.set(record, message.timestamp());
+  };
+  const onPageError = (error: Error) => {
+    records.push({ type: "pageerror", text: error.message });
+  };
+  const onRequestFailed = (request: import("playwright").Request) => {
+    if (request.resourceType() === "font")
+      recordFont(
+        request.url(),
+        request.failure()?.errorText ?? "request failed",
+      );
+  };
+  const onResponse = (response: Response) => {
+    if (
+      response.request().resourceType() === "font" &&
+      response.status() >= 400
+    )
+      recordFont(response.url(), `HTTP ${response.status()}`);
+  };
+  const attribute = project.capture.colorSchemeAttribute;
+  let priorAttribute: string | null | undefined;
+  let priorScheme: "light" | "dark" | "no-preference" | undefined;
+  let scrollbars: ScrollbarController | undefined;
+  let provenance: ConsoleProvenance | undefined;
+  page.on("console", onConsole);
+  page.on("pageerror", onPageError);
+  page.on("requestfailed", onRequestFailed);
+  page.on("response", onResponse);
+  try {
+    priorScheme = await page.evaluate(() =>
+      matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : matchMedia("(prefers-color-scheme: light)").matches
+          ? "light"
+          : "no-preference",
+    );
+    await page.emulateMedia({ colorScheme: options.colorScheme });
+    if (attribute !== undefined)
+      priorAttribute = await page.evaluate(
+        ({ name, value }: { name: string; value: string }) => {
+          const root = document.documentElement;
+          const prior = root.getAttribute(name);
+          root.setAttribute(name, value);
+          return prior;
+        },
+        { name: attribute, value: options.colorScheme },
+      );
+    // Both need CDP, so a test on Firefox or WebKit is judged without them.
+    scrollbars = await ScrollbarController.create(page).catch(() => undefined);
+    provenance = await ConsoleProvenance.create(page).catch(() => undefined);
+    const consoleProvenance = provenance;
+    const controller = scrollbars;
+    const result = await collectPageEvidence({
+      page,
+      state,
+      settleMs: state.settleMs ?? project.capture.settleMs,
+      animationSettleMs: project.capture.animationSettleMs,
+      // The page is already where the test put it: nothing to reach, and no
+      // document response to hold to a status.
+      reachStage: "state",
+      reach: async () => null,
+      createAxe:
+        options.createAxe ??
+        ((target) =>
+          new AxeBuilder({ page: target }) as { analyze(): Promise<unknown> }),
+      collectConsole: async () =>
+        consoleProvenance
+          ? consoleProvenance.annotate([...records], timestamps)
+          : [...records],
+      tokens: options.tokens ?? { status: "not-configured" },
+      screenshotOptions: {
+        ...deterministicScreenshotOptions(project),
+        timeout: state.screenshotTimeoutMs ?? 30000,
+      },
+      maxFullPageHeight: project.capture.maxFullPageHeight,
+      now: options.now ?? (() => new Date()),
+      renderedSurface: true,
+      observe: observeOptionsFor(
+        {
+          state,
+          project,
+          designComponents: options.designComponents,
+        },
+        false,
+      ),
+      fontFailures: () =>
+        [...failedFonts].map(([url, reason]) => ({ url, reason })),
+      devServer:
+        project.checks.devServer === "allow"
+          ? undefined
+          : () => detectDevServer(page),
+      nativeScrollbars:
+        project.checks.nativeScrollbar.enabled && controller !== undefined
+          ? () => measureNativeScrollbars(page, controller)
+          : undefined,
+    });
+    return consoleProvenance ? { ...result, consoleProvenance: true } : result;
+  } finally {
+    page.off("console", onConsole);
+    page.off("pageerror", onPageError);
+    page.off("requestfailed", onRequestFailed);
+    page.off("response", onResponse);
+    await scrollbars?.dispose();
+    await provenance?.dispose();
+    if (attribute !== undefined && priorAttribute !== undefined)
+      await page
+        .evaluate(
+          ({ name, value }: { name: string; value: string | null }) => {
+            const root = document.documentElement;
+            if (value === null) root.removeAttribute(name);
+            else root.setAttribute(name, value);
+          },
+          { name: attribute, value: priorAttribute },
+        )
+        .catch(() => undefined);
+    if (priorScheme !== undefined)
+      await page
+        .emulateMedia({ colorScheme: priorScheme })
+        .catch(() => undefined);
+  }
 }

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { manualBrowserInstallCommand } from "../src/capture/browser-install.js";
 import { run } from "../src/cli.js";
-import { initProject } from "../src/commands/init.js";
+import { initProject, initSummaryLines } from "../src/commands/init.js";
 import { AGENT_SETUP_PRINT_LEAD } from "../src/commands/init-agent.js";
 import { openFlowBrowser } from "../src/flows/browser.js";
 import {
@@ -21,6 +21,7 @@ import {
   normalizePage,
 } from "../src/flows/discover.js";
 import { constructSiteFlow } from "../src/flows/generate.js";
+import { detectPlaywrightStorageState } from "../src/flows/playwright-auth.js";
 import { flowSchema } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
 import { SETUP_PROMPT_END } from "../src/setup/prompt.js";
@@ -1174,3 +1175,63 @@ for (const mode of [{ label: "failed install", env: {} }, ...optOuts])
     if (!failedInstall) expect(armed.install).not.toHaveBeenCalled();
     expectUnverified(found, "/known");
   });
+
+test("init --flows proposes the storage state playwright.config declares, read as text", async () => {
+  const directory = await temporary();
+  expect(await detectPlaywrightStorageState(directory)).toBeUndefined();
+  const config = join(directory, "playwright.config.ts");
+  for (const [source, expected] of [
+    [
+      "use: { storageState: './playwright/.auth/user.json' }",
+      "playwright/.auth/user.json",
+    ],
+    [
+      "const authFile = 'auth/admin.json';\nuse: { storageState: authFile }",
+      "auth/admin.json",
+    ],
+    ["use: { storageState: '/etc/state.json' }", undefined],
+    ["use: { storageState: '../outside.json' }", undefined],
+    ["use: { storageState: `$" + "{dir}/user.json` }", undefined],
+  ] as const) {
+    await writeFile(config, source);
+    expect((await detectPlaywrightStorageState(directory))?.path).toBe(
+      expected,
+    );
+  }
+
+  const generated = constructSiteFlow(
+    project,
+    {
+      routes: [
+        { route: "/", path: "/", sources: [] },
+        { route: "/account", path: "/account", sources: [], setup: "/login" },
+      ],
+      warnings: [],
+    },
+    undefined,
+    { path: "playwright/.auth/user.json", config: "playwright.config.ts" },
+  );
+  const raw = JSON.parse(generated.content ?? "");
+  expect(flowSchema.parse(raw).target).toEqual({
+    kind: "web",
+    storageState: "playwright/.auth/user.json",
+    loginUrl: "/login",
+  });
+  expect(JSON.stringify(raw)).not.toContain("TODO: requires setup");
+  const lines = initSummaryLines({
+    projectDirectory: directory,
+    created: [],
+    replaced: [],
+    unchanged: [],
+    skipped: [],
+    autobuild: { kind: "not-detected" },
+    flows: { ...generated, kind: "generated" },
+  } as unknown as Parameters<typeof initSummaryLines>[0]);
+  expect(lines).toEqual(
+    expect.arrayContaining([
+      "Signed-in routes use the Playwright storage state playwright/.auth/user.json (declared in playwright.config.ts) through target.storageState.",
+      "Create or refresh it with your Playwright auth setup: npx playwright test --project setup",
+      "A capture that lands on /login errors as signed out instead of being judged.",
+    ]),
+  );
+});

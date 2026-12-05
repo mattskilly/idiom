@@ -76,7 +76,7 @@ For Codex, in your shell:
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.26.2/mattskilly-idiom-0.26.2.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.27.1/mattskilly-idiom-0.27.1.tgz idiom mcp
 ```
 
 Codex starts a plugin's MCP server inside the plugin's own directory rather than your project, so the Codex plugin supplies the Idiom skill and `codex mcp add` registers the MCP server, which Codex starts in each thread's project directory.
@@ -106,6 +106,8 @@ Setup writes three things:
 - `PRODUCT.md` and `DESIGN.md`: your product's purpose and design law, which your agent reads before it writes UI.
 - `.idiom/project.json`: how to start your app, viewports and check settings.
 - `.idiom/flows/*.json`: flows, each a list of named states with how to reach them.
+
+Or record one: `idiom record settings` opens your app; click through it and mark each screen.
 
 Setup is done when this prints `ready`; otherwise it names the first problem and its fix:
 

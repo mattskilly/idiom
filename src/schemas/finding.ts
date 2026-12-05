@@ -251,6 +251,8 @@ export const findingCategories = [
   "negative-spacing",
   "toolbar-layout",
   "invented-content",
+  "component-content",
+  "a11y-tree-change",
 ] as const;
 
 /** Critique focus areas a page review can request (`idiom review --page --focus`). */

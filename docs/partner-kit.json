@@ -223,6 +223,281 @@
       ],
       "passed": true,
       "failure": null
+    },
+    {
+      "measuredAt": "2026-12-04T04:05:52.064Z",
+      "idiomVersion": "0.26.2",
+      "source": {
+        "kind": "npm",
+        "spec": "@mattskilly/idiom@0.26.2"
+      },
+      "docsCommit": "83bbf4538b8bcc4109fa8fefcfe90d054aa0321e",
+      "kit": "docs/tester-kit.md",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0",
+        "npm": "11.4.2"
+      },
+      "steps": [
+        {
+          "id": "quick",
+          "result": "passed",
+          "line": 14,
+          "docLine": "npx @mattskilly/idiom quick http://localhost:3000",
+          "ms": 39488,
+          "command": "npx -y @mattskilly/idiom@0.26.2 quick http://127.0.0.1:64929/",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "verify",
+          "result": "passed",
+          "line": 58,
+          "docLine": "> Fix only the Idiom findings I approve: [paste finding IDs]. Preserve the app's behavior. Rerun Idiom on the same pages and states after the repairs; for a quick review, rerun the same quick URLs. Show before/after screenshot evidence, coverage gaps and any remaining findings.",
+          "ms": 23946,
+          "command": "npx -y @mattskilly/idiom@0.26.2 quick http://127.0.0.1:64929/",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "rate",
+          "result": "passed",
+          "line": 67,
+          "docLine": "npx @mattskilly/idiom rate idiom-quick-reports/2026-12-01T10-00-00-000Z",
+          "ms": 907,
+          "command": "npx -y @mattskilly/idiom@0.26.2 rate /private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-partner-kit-ywjpm9/work/app/idiom-quick-reports/2026-12-04T04-04-47-968Z",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)",
+            "the printed run directory for the example directory"
+          ]
+        },
+        {
+          "id": "init",
+          "result": "passed",
+          "line": 87,
+          "docLine": "npx @mattskilly/idiom init --yes",
+          "ms": 1021,
+          "command": "npx -y @mattskilly/idiom@0.26.2 init --yes",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-on",
+          "result": "passed",
+          "line": 93,
+          "docLine": "npx @mattskilly/idiom report --on",
+          "ms": 761,
+          "command": "npx -y @mattskilly/idiom@0.26.2 report --on",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-show",
+          "result": "passed",
+          "line": 94,
+          "docLine": "npx @mattskilly/idiom report --show",
+          "ms": 774,
+          "command": "npx -y @mattskilly/idiom@0.26.2 report --show",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-off",
+          "result": "passed",
+          "line": 95,
+          "docLine": "npx @mattskilly/idiom report --off",
+          "ms": 782,
+          "command": "npx -y @mattskilly/idiom@0.26.2 report --off",
+          "substitutions": [
+            "package pinned to 0.26.2",
+            "-y (npx's non-interactive default)"
+          ]
+        }
+      ],
+      "passed": true,
+      "failure": null
+    },
+    {
+      "measuredAt": "2026-12-04T05:34:37.546Z",
+      "idiomVersion": "0.26.2",
+      "source": {
+        "kind": "tarball",
+        "path": "mattskilly-idiom-0.26.2.tgz",
+        "sha512": "NVVQU3r6PZ154QX4Sg0oXZESzTm8xw4T2PyVNdXnikRu69A8CU/D1Cnqq36SittQ27VqoO53ckE7xhm3gCWlng=="
+      },
+      "docsCommit": "f530aa2ce1043789d55040b04bd36bd0f3b6d713",
+      "kit": "docs/tester-kit.md",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0",
+        "npm": "11.4.2"
+      },
+      "steps": [
+        {
+          "id": "quick",
+          "result": "passed",
+          "line": 14,
+          "docLine": "npx @mattskilly/idiom quick http://localhost:3000",
+          "ms": 135835,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom quick http://127.0.0.1:54909/",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "verify",
+          "result": "passed",
+          "line": 58,
+          "docLine": "> Fix only the Idiom findings I approve: [paste finding IDs]. Preserve the app's behavior. Rerun Idiom on the same pages and states after the repairs; for a quick review, rerun the same quick URLs. Show before/after screenshot evidence, coverage gaps and any remaining findings.",
+          "ms": 23896,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom quick http://127.0.0.1:54909/",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "rate",
+          "result": "passed",
+          "line": 67,
+          "docLine": "npx @mattskilly/idiom rate idiom-quick-reports/2026-12-01T10-00-00-000Z",
+          "ms": 987,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom rate /private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-partner-kit-FPFGef/work/app/idiom-quick-reports/2026-12-04T05-29-58-485Z",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)",
+            "the printed run directory for the example directory"
+          ]
+        },
+        {
+          "id": "init",
+          "result": "passed",
+          "line": 87,
+          "docLine": "npx @mattskilly/idiom init --yes",
+          "ms": 1189,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom init --yes",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-on",
+          "result": "passed",
+          "line": 93,
+          "docLine": "npx @mattskilly/idiom report --on",
+          "ms": 1085,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom report --on",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-show",
+          "result": "passed",
+          "line": 94,
+          "docLine": "npx @mattskilly/idiom report --show",
+          "ms": 992,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom report --show",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-off",
+          "result": "passed",
+          "line": 95,
+          "docLine": "npx @mattskilly/idiom report --off",
+          "ms": 981,
+          "command": "npx -y --package=mattskilly-idiom-0.26.2.tgz idiom report --off",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "github",
+          "result": "passed",
+          "line": 48,
+          "docLine": "Follow [Use Idiom from GitHub, no terminal](https://idiom.build/docs/github-no-terminal) to add one workflow file in GitHub's web editor. Review a reachable preview URL or let the Action start your app; read the PR comment and download its evidence artifact.",
+          "ms": 178791,
+          "command": ".github/workflows/idiom.yml (Start a static or dev server) via run.mjs on a local pull request",
+          "substitutions": [
+            "no GitHub runner: the pull-request job's run steps and the Action's composite steps run locally on this machine",
+            "actions/checkout: the sample repo checked out at the PR head sha, full history",
+            "actions/setup-node: the host's Node from the clean environment",
+            "upload-artifact and the PR comment POST are not run (outcomes passed as success); the comment body is rendered with the Action's own renderComment",
+            "Action input version pinned to 0.26.2 instead of the Action's default `latest`",
+            "a free port for the example port 4173 (start-command, ready-url)",
+            "the sample repo without .idiom, as the page says a project needs none"
+          ],
+          "subSteps": [
+            {
+              "id": "action-clone",
+              "ms": 1976,
+              "ok": true
+            },
+            {
+              "id": "regression-action",
+              "ms": 150747,
+              "ok": true
+            },
+            {
+              "id": "regression-gate",
+              "ms": 31,
+              "ok": true
+            },
+            {
+              "id": "fix-action",
+              "ms": 25689,
+              "ok": true
+            },
+            {
+              "id": "fix-gate",
+              "ms": 31,
+              "ok": true
+            }
+          ],
+          "evidence": {
+            "workflow": "site/docs/github-no-terminal.md:75",
+            "actionRef": "main",
+            "actionSha": "9c814be0350b360bb62b16a408a816c558a26cbd",
+            "caught": true,
+            "commentExcerpt": "<!-- idiom-regression-guard -->\n## Idiom quick review\nPage: http://127\\.0\\.0\\.1:55224/\nAdvisory: findings and review errors do not fail this job by default.\nCurrent-page findings; no baseline comparison.\n\n- **major** · axe:color\\-contrast: \\.note fails axe&\\#39;s rendered color\\-contrast rule\\.\nCoverage / notice: Quick checks one page at desktop and mobile widths with a bounded safe interaction probe; it does not cover every app state\\. See quick/report\\.html and report\\.md for capture/probe coverage and report\\-only findings\\.\nCoverage / notice: \\- Flow: quick\\-review\nCoverage / notice: \\- States: 1 of 1 declared \\(page\\-1\\)\nCoverage / notice: \\- Viewports: desktop \\(1440×900\\), mobile \\(390×844\\)\nCoverage / notice: \\- Colour schemes: light, dark\nCoverage / notice: \\- Successful tuples: 4 of 4 selected\nCoverage / notice: \\- Captured commit: \\`unavailable \\(quick review\\)\\`\nCoverage / notice: Idiom interacted with this page: it clicked 0 controls at desktop/light within a 45 s budget \\(at most 40 controls\\)\\. Blocked: 0 cross\\-origin navigations, 0 form submissions, 0 downloads, 0 new windows, 0 permission prompts; 0 non\\-GET requests were blocked and none left the browser\\.\nCovera",
+            "fixed": true
+          }
+        }
+      ],
+      "passed": true,
+      "failure": null
     }
   ]
 }

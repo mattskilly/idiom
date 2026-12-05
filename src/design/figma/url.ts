@@ -39,6 +39,11 @@ export function parseFigmaUrl(input: string): FigmaRef | undefined {
   };
 }
 
+/** The file's share link; `parseFigmaUrl` reads it back to the same key. */
+export function figmaFileLink(fileKey: string): string {
+  return `https://www.figma.com/design/${fileKey}`;
+}
+
 export function figmaNodeLink(fileKey: string, nodeId: string): string {
   return `https://www.figma.com/design/${fileKey}/?node-id=${encodeURIComponent(nodeId.replace(/:/g, "-"))}`;
 }

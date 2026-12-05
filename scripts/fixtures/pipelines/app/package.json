@@ -4,6 +4,7 @@
   "private": true,
   "description": "Sample app for the Idiom build-setup check.",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "dev": "node server.mjs"
   }
 }

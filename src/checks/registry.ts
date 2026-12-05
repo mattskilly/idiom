@@ -2,6 +2,7 @@ import { isIntermediateViewportName } from "../capture/intermediate.js";
 import { defaultChecksSettings } from "../schemas/project.js";
 import { isStressViewportName } from "../stress/select.js";
 import { a11yLabelCheck } from "./a11y-label.js";
+import { a11yTreeChangeCheck } from "./a11y-tree-change.js";
 import { adjacentGapCheck } from "./adjacent-gap.js";
 import { alarmAtRestCheck } from "./alarm-at-rest.js";
 import { automationSniffingCheck } from "./automation-sniffing.js";
@@ -13,6 +14,7 @@ import { browserDefaultStyleCheck } from "./browser-default-style.js";
 import type { CheckUnit, CheckWatch } from "./check-watch.js";
 import { clippedTextCheck } from "./clipped-text.js";
 import { collectionActionsCheck } from "./collection-actions.js";
+import { componentContentCheck } from "./component-content.js";
 import { componentSizeCheck } from "./component-size.js";
 import { compoundControlCheck } from "./compound-control.js";
 import { consoleErrorCheck } from "./console-error.js";
@@ -96,6 +98,7 @@ import {
 import { scaleConformanceCheck } from "./scale-conformance.js";
 import { selectedStateCheck } from "./selected-state.js";
 import { selectionOutlineCheck } from "./selection-outline.js";
+import { notApplicable } from "./shared.js";
 import { shellVisibilityCheck } from "./shell-visibility.js";
 import { siblingChromeCheck } from "./sibling-chrome.js";
 import { spacingRhythmCheck } from "./spacing-rhythm.js";
@@ -133,6 +136,33 @@ export const deterministicChecks: DeterministicCheck[] = [
   consoleErrorCheck,
   missingStateCheck,
 ];
+
+/**
+ * Page-level checks an isolated story cannot meaningfully fail: page title
+ * and outline, landmarks and the app shell, first-screen layout, and the
+ * page's primary-action prominence. Story tuples report them not applicable.
+ */
+export const PAGE_LEVEL_CHECKS: ReadonlySet<DeterministicCheckId> =
+  new Set<DeterministicCheckId>([
+    "heading-structure",
+    "primary-region",
+    "shell-visibility",
+    "band-edges",
+    "frame",
+    "page-content",
+    "published-budget",
+  ]);
+export const STORY_NOT_APPLICABLE =
+  "page-level check; not applicable to an isolated story";
+
+function runTupleCheck(
+  check: DeterministicCheck,
+  input: Parameters<DeterministicCheck["run"]>[0],
+): ReturnType<DeterministicCheck["run"]> {
+  return input.tuple.story !== undefined && PAGE_LEVEL_CHECKS.has(check.id)
+    ? notApplicable(check.id, STORY_NOT_APPLICABLE)
+    : check.run(input);
+}
 
 /**
  * Checks added in 0.3 run after the original ten so existing finding order
@@ -229,6 +259,8 @@ export const signalChecks: DeterministicCheck[] = [
   negativeSpacingCheck,
   toolbarLayoutCheck,
   inventedContentCheck,
+  componentContentCheck,
+  a11yTreeChangeCheck,
 ];
 
 /**
@@ -314,6 +346,10 @@ export function checksConfigFrom(
     numericAlign: { ...merged.numericAlign },
     raggedRow: { ...merged.raggedRow },
     textOcclusion: { ...merged.textOcclusion },
+    a11yTree: {
+      enabled: merged.a11yTree.enabled,
+      ignore: [...merged.a11yTree.ignore],
+    },
     controlGap: { ...merged.controlGap },
     ...(merged.textCentering === undefined
       ? {}
@@ -330,6 +366,9 @@ export function checksConfigFrom(
         : { scopes: merged.toolbarLayout.scopes }),
     },
     inventedContent: { ...merged.inventedContent },
+    ...(merged.componentContent?.scopes === undefined
+      ? {}
+      : { componentContent: { scopes: merged.componentContent.scopes } }),
     images: { ...merged.images },
     layoutShift: { ...merged.layoutShift },
     interactionShift: { ...merged.interactionShift },
@@ -542,7 +581,7 @@ export function* deterministicCheckUnits(
     if (skip.has(tuple)) continue;
     const started = clock?.();
     for (const [checkOrder, check] of deterministicChecks.entries()) {
-      const result = check.run({
+      const result = runTupleCheck(check, {
         tuple,
         narrowViewport: tuple.width === narrowWidth,
         config,
@@ -595,7 +634,7 @@ export function* deterministicCheckUnits(
   for (const tuple of tuples) {
     if (skip.has(tuple)) continue;
     for (const [order, check] of signalChecks.entries()) {
-      const result = check.run({
+      const result = runTupleCheck(check, {
         tuple,
         narrowViewport: tuple.width === narrowWidth,
         config,
@@ -641,6 +680,8 @@ export function* deterministicCheckUnits(
       const keys = new Set<string>();
       seen.set(state.name, keys);
       for (const check of revealedStateChecks) {
+        if (tuple.story !== undefined && PAGE_LEVEL_CHECKS.has(check.id))
+          continue;
         const result = check.run({
           tuple: synthetic,
           narrowViewport: tuple.width === narrowWidth,
@@ -672,7 +713,7 @@ export function* deterministicCheckUnits(
   for (const tuple of intermediate) {
     if (skip.has(tuple)) continue;
     for (const check of intermediateWidthChecks) {
-      const result = check.run({
+      const result = runTupleCheck(check, {
         tuple,
         narrowViewport: narrowWidth !== undefined && tuple.width <= narrowWidth,
         config,

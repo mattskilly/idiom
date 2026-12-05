@@ -10,6 +10,7 @@ import type { Project } from "../schemas/project.js";
 import type { SurfaceKind } from "../schemas/surface-kind.js";
 import { openFlowBrowser } from "./browser.js";
 import { type Discovery, discoverFlowRoutes } from "./discover.js";
+import { detectPlaywrightStorageState } from "./playwright-auth.js";
 import { proposeSurfaceKind } from "./surface-kind.js";
 
 export type Generation = {
@@ -24,6 +25,16 @@ export type Generation = {
    * `surfaceKinds.content` is the same manifest with the kinds declared.
    */
   surfaceKinds?: SurfaceKindsProposal | undefined;
+  /** The Playwright storage state the flow's target loads, when one was found. */
+  storageState?: StorageStateProposal | undefined;
+};
+export type StorageStateProposal = {
+  /** Project-relative path, as `playwright.config.*` declares it. */
+  path: string;
+  /** The config file that declares it. */
+  config: string;
+  /** Where discovered routes redirected without a session. */
+  loginUrl?: string | undefined;
 };
 export type SurfaceKindsProposal = {
   flow: SurfaceKind;
@@ -45,6 +56,7 @@ export function constructSiteFlow(
   project: Project,
   discovery: Discovery,
   surface?: string,
+  auth?: { path: string; config: string },
 ): Generation {
   const origin = new URL(project.server.readyUrl).origin;
   const display = (value: string) => value.replaceAll(origin, "");
@@ -89,7 +101,9 @@ export function constructSiteFlow(
         : base;
     if (route.setup)
       setup.push(
-        `TODO: requires setup for ${route.route}: redirected to ${route.setup}. Add your authentication/seed command to this flow's setup array before capture.`,
+        auth
+          ? `Signed in through target.storageState: ${route.route} redirected to ${route.setup} without a session.`
+          : `TODO: requires setup for ${route.route}: redirected to ${route.setup}. Add your authentication/seed command to this flow's setup array before capture.`,
       );
     if (route.reason) todos.push(`Unverified ${route.route}: ${route.reason}`);
     proposals.push({
@@ -100,7 +114,7 @@ export function constructSiteFlow(
     return [
       {
         id,
-        description: `${route.route} — ${route.sources.join(", ")}${route.setup ? `; TODO: requires setup (login destination ${route.setup})` : ""}${route.reason ? `; unverified: ${route.reason}` : ""}`,
+        description: `${route.route} — ${route.sources.join(", ")}${route.setup ? (auth ? `; signed in (login destination ${route.setup})` : `; TODO: requires setup (login destination ${route.setup})`) : ""}${route.reason ? `; unverified: ${route.reason}` : ""}`,
         url: route.path,
         expect: { status: 200, path: route.expectedPath ?? route.path },
       },
@@ -114,6 +128,16 @@ export function constructSiteFlow(
       todos,
       warnings: discovery.warnings,
     };
+  const loginUrl = auth
+    ? discovery.routes.find(
+        (route) =>
+          route.path && !route.rejected && route.setup?.startsWith("/"),
+      )?.setup
+    : undefined;
+  const storageState: StorageStateProposal | undefined = auth && {
+    ...auth,
+    ...(loginUrl === undefined ? {} : { loginUrl }),
+  };
   const raw = {
     id: "site",
     title: "Site routes",
@@ -123,7 +147,15 @@ export function constructSiteFlow(
       ...todos,
       ...discovery.warnings,
     ],
-    target: { kind: "web" },
+    target: {
+      kind: "web",
+      ...(storageState === undefined
+        ? {}
+        : {
+            storageState: storageState.path,
+            ...(loginUrl === undefined ? {} : { loginUrl }),
+          }),
+    },
     setup: [],
     ...(selected === undefined ? {} : { surface: selected }),
     viewports: project.viewports.map((v) => v.name),
@@ -137,6 +169,7 @@ export function constructSiteFlow(
   return {
     content: `${JSON.stringify(raw, null, 2)}\n`,
     ...(surfaceKinds === undefined ? {} : { surfaceKinds }),
+    ...(storageState === undefined ? {} : { storageState }),
     routeCount: discovery.routes.length,
     stateCount: states.length,
     setup,
@@ -197,5 +230,6 @@ export const generateSiteFlow: GenerateFlow = async ({
     exclude: project.coverage?.exclude ?? [],
     open: () => openFlowBrowser(project),
   });
-  return constructSiteFlow(project, discovery, surface);
+  const auth = await detectPlaywrightStorageState(directory);
+  return constructSiteFlow(project, discovery, surface, auth);
 };

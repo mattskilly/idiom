@@ -404,3 +404,36 @@ describe("exit codes", () => {
     ).toEqual([]);
   });
 });
+
+describe("package entry points", () => {
+  const entry = (status: "stable" | "experimental", options: string[]) => ({
+    subpath: "./playwright",
+    status,
+    exports: ["default", "expect", "test"],
+    matcher: "toPassIdiom",
+    options,
+  });
+
+  it("flags a removed option on a stable entry, not on an experimental one", () => {
+    const before = ["failOn", "state"];
+    expect(
+      compareInterface(
+        snapshot({ library: [entry("stable", before)] }),
+        snapshot({ library: [entry("stable", ["state"])] }),
+      ),
+    ).toEqual(['package entry "./playwright": option failOn removed']);
+    expect(
+      compareInterface(
+        snapshot({ library: [entry("experimental", before)] }),
+        snapshot({ library: [] }),
+      ),
+    ).toEqual([]);
+    // Snapshots recorded before the first entry point have no library.
+    expect(
+      compareInterface(
+        snapshot(),
+        snapshot({ library: [entry("stable", before)] }),
+      ),
+    ).toEqual([]);
+  });
+});

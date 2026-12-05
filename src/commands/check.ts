@@ -5,6 +5,11 @@ import {
   completeCheckRecording,
 } from "../agent/check-state.js";
 import { turnEndBlocking } from "../agent/turn-end-blocking.js";
+import {
+  type A11yTreeBaseInput,
+  a11yTreeBaseFromRecord,
+  a11yTreeBaseFromRun,
+} from "../baseline/a11y-tree.js";
 import { resolveRunBaseline } from "../baseline/compare.js";
 import { rebaseHint } from "../baseline/rebase.js";
 import {
@@ -437,6 +442,9 @@ export async function checkWithReview(
   let recordedMode = all !== true && baseline === undefined;
   let baselineNotApplied: string | undefined;
   let bootstrap: Parameters<typeof recordBaseline>[0] | undefined;
+  let selectedRecord:
+    | import("../baseline/schema.js").BaselineRecord
+    | undefined;
   // Preflight: everything that can refuse the run does so here, before a
   // server starts or a capture begins.
   const validated =
@@ -455,6 +463,7 @@ export async function checkWithReview(
       comparisonCommit: options.executionContext?.commit,
       cwd: options.cwd,
     });
+    selectedRecord = selected?.record;
     if (selected === undefined) {
       const rebase = await rebaseHint({
         projectDirectory: validated.projectDirectory,
@@ -515,8 +524,67 @@ export async function checkWithReview(
   // Stress profiles: the flag's, else the configured list when the gate
   // runs them. A stored run (`--from`, `--latest`) captures nothing.
   const stressProfiles = stressSelectionFor(validated.project, stress);
+  const stateDirectory =
+    validated.stateProjectDirectory ?? validated.projectDirectory;
+  // `--baseline <run>`: the stored run gives both the known fingerprints and
+  // the before trees, so it is read before the review.
+  let storedBaseline:
+    | {
+        validated: typeof validated;
+        tuples: import("../checks/types.js").CheckTuple[];
+      }
+    | undefined;
+  if (baseline !== undefined) {
+    const storedValidated =
+      options.executionContext?.validated ??
+      (await validateProject({
+        project: options.project,
+        flow: options.flow,
+        cwd: options.cwd,
+      }));
+    const record = storedValidated.flows[0];
+    if (record !== undefined)
+      storedBaseline = {
+        validated: storedValidated,
+        tuples: (
+          await loadRunTuples(
+            storedValidated,
+            record.flow,
+            resolveStoredRun(
+              storedValidated.stateProjectDirectory ??
+                storedValidated.projectDirectory,
+              baseline,
+            ),
+            { lazyEvidence: true },
+          )
+        ).tuples,
+      };
+  }
+  const a11yTreeBase: A11yTreeBaseInput =
+    storedBaseline !== undefined
+      ? a11yTreeBaseFromRun(storedBaseline.tuples)
+      : recordedMode && comparison?.source === "fallback"
+        ? {
+            reason:
+              "the comparison record is a fallback behind the base; merged changes since it would read as this build's",
+          }
+        : recordedMode && comparison !== undefined
+          ? await a11yTreeBaseFromRecord(stateDirectory, comparison.record)
+          : recordedMode && selectedRecord !== undefined
+            ? await a11yTreeBaseFromRecord(stateDirectory, selectedRecord)
+            : recordedMode && bootstrap !== undefined
+              ? {
+                  reason:
+                    "no recorded baseline to compare with yet; this run records the first one",
+                }
+              : {
+                  reason:
+                    baselineNotApplied ??
+                    "check --all compares with no baseline",
+                };
   const result = await runReview({
     ...reviewOptions,
+    a11yTreeBase,
     ...(stressProfiles === undefined ? {} : { stressProfiles }),
     ...(options.gate || options.gateReport
       ? {
@@ -595,32 +663,12 @@ export async function checkWithReview(
           runDirectory: result.runDirectory,
         });
   let known: Set<string> | undefined;
-  if (baseline !== undefined) {
-    const validated =
-      options.executionContext?.validated ??
-      (await validateProject({
-        project: options.project,
-        flow: options.flow,
-        cwd: options.cwd,
-      }));
-    const record = validated.flows[0];
-    if (record !== undefined) {
-      const loaded = await loadRunTuples(
-        validated,
-        record.flow,
-        resolveStoredRun(
-          validated.stateProjectDirectory ?? validated.projectDirectory,
-          baseline,
-        ),
-        { lazyEvidence: true },
-      );
-      known = deterministicFingerprintSet(
-        loaded.tuples,
-        validated.project.capture.colorScheme,
-        await projectChecksConfig(validated),
-      );
-    }
-  }
+  if (storedBaseline !== undefined)
+    known = deterministicFingerprintSet(
+      storedBaseline.tuples,
+      storedBaseline.validated.project.capture.colorScheme,
+      await projectChecksConfig(storedBaseline.validated),
+    );
   const findings = findingSchema
     .array()
     .parse(JSON.parse(await readFile(result.findingsPath, "utf8")));

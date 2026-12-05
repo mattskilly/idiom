@@ -31,6 +31,7 @@ import {
   reapLeftoverServers,
 } from "../capture/server-registry.js";
 import type { ActorDependencies } from "../decisions/actor.js";
+import type { FigmaDependencies } from "../design/figma/client.js";
 import { IdiomError, RunFailure, type RunFailureJson } from "../errors.js";
 import { integrityCheck } from "../integrity/run.js";
 import type { VendoredDependencies } from "../integrity/vendored.js";
@@ -43,6 +44,10 @@ import { validateForRun } from "../preflight.js";
 import { preflightFindingNameRegistry } from "../review/names.js";
 import { isWebFlow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
+import {
+  checkFigmaDrift,
+  type FigmaDriftCheck,
+} from "../system/figma-drift.js";
 import { conditionLine, fromVendoredEdit } from "../unattended/condition.js";
 import { conditionStorePath, openConditions } from "../unattended/store.js";
 import {
@@ -103,6 +108,12 @@ export type DoctorReport = {
    * never affects `ok`; present only when any are open.
    */
   conditions?: DoctorCondition[] | undefined;
+  /**
+   * Figma files recorded in `design.sources`, checked for variables that
+   * changed since `system --learn` (skipped with a note without
+   * FIGMA_TOKEN). Advisory, never affects `ok`.
+   */
+  figmaDrift?: FigmaDriftCheck[] | undefined;
 };
 
 export type DoctorCondition = {
@@ -126,6 +137,8 @@ export type DoctorDependencies = {
   nodeVersion?: string | undefined;
   onLeftoverServer?: ((message: string) => void) | undefined;
   surfaces?: SurfaceDependencies | undefined;
+  /** The Figma API for the token drift check; tests record it. */
+  figma?: FigmaDependencies | undefined;
   /** The integrity check's seams (agent hints, plugin location). */
   integrity?:
     | {
@@ -177,6 +190,7 @@ export async function runDoctor(options: {
         });
   const steps: DoctorStep[] = [];
   let conditions: DoctorCondition[] = [];
+  let figmaDrift: FigmaDriftCheck[] | undefined;
   let leftovers: LeftoverServer[] = [];
   let interruptedRuns: InterruptedRun[] = [];
   let failure: RunFailure | undefined;
@@ -219,6 +233,7 @@ export async function runDoctor(options: {
       ...(failure === undefined ? {} : { failure: failure.failureJson() }),
       ...(surfaces === undefined ? {} : { surfaces }),
       ...(conditions.length === 0 ? {} : { conditions }),
+      ...(figmaDrift === undefined ? {} : { figmaDrift }),
     };
   };
 
@@ -268,8 +283,25 @@ export async function runDoctor(options: {
     id: "config",
     status: "pass",
     ms: config.ms,
-    detail: `${validated.flows.length} flow(s) valid`,
+    detail: `${validated.flows.length} flow(s) valid${
+      validated.project.design.sources?.length
+        ? `; tokens learned from ${validated.project.design.sources
+            .map((s) =>
+              s.kind === "figma"
+                ? `figma ${s.source} (version ${s.version})`
+                : `${s.kind} ${s.source}`,
+            )
+            .join(", ")}`
+        : ""
+    }`,
   });
+  if (validated.project.design.sources?.some((s) => s.kind === "figma"))
+    // Without FIGMA_TOKEN this records a skip note and touches no network.
+    figmaDrift = await checkFigmaDrift(
+      validated.projectDirectory,
+      validated.project,
+      { figma: { env: inherited, ...options.dependencies?.figma } },
+    );
   interruptedRuns = await findInterruptedRuns(
     join(
       validated.stateProjectDirectory ?? validated.projectDirectory,

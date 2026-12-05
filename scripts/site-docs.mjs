@@ -47,6 +47,7 @@ export const docsGroups = [
         source: "site/docs/testing-loading-empty-error-states.md",
       },
       { slug: "steer", source: "site/docs/steer.md" },
+      { slug: "storybook", source: "site/docs/storybook.md" },
       {
         slug: "design-compare",
         source: "docs/design-compare.md",

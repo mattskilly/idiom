@@ -6,6 +6,7 @@ import {
   experimentalOptions,
   fileFormats,
   jsonOutputs,
+  libraryStatus,
   mcpOutputs,
   mcpToolStatus,
   reportFileNames,
@@ -186,4 +187,17 @@ test("the format-version table lists every versioned project file", () => {
     (format) => Object.keys(format.migrations).length === 0,
   );
   expect(doc.includes("No migrations are currently needed")).toBe(none);
+});
+
+test("the package entry-point table matches the status registry", () => {
+  const rows = table("| Entry | Status |");
+  expect(
+    Object.fromEntries(
+      rows.map(([entry, status]) => [
+        (entry as string).replace("@mattskilly/idiom/", "./"),
+        status,
+      ]),
+    ),
+  ).toEqual(libraryStatus);
+  expect(rows).toHaveLength(Object.keys(libraryStatus).length);
 });

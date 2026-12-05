@@ -1,6 +1,11 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  type A11yTreeBaseInput,
+  a11yTreeBaseFromRecord,
+} from "../baseline/a11y-tree.js";
+import { resolveRunBaseline } from "../baseline/compare.js";
+import {
   type BaselineComparisonSummary,
   summarizeBaselineComparison,
   summarizeFinding,
@@ -46,6 +51,26 @@ function publishedBudgetViolations(
     }));
 }
 
+/**
+ * The recorded baseline's accessibility trees for `--since-baseline`, or
+ * undefined when there is none; summarizeBaselineComparison reports that.
+ */
+async function sinceBaselineTrees(
+  validated: Awaited<ReturnType<typeof validateProject>>,
+): Promise<A11yTreeBaseInput | undefined> {
+  const flow = validated.flows[0]?.flow;
+  if (flow === undefined) return undefined;
+  const { selected } = await resolveRunBaseline({ validated, flow }).catch(
+    () => ({ selected: undefined }),
+  );
+  return selected === undefined
+    ? undefined
+    : a11yTreeBaseFromRecord(
+        validated.stateProjectDirectory ?? validated.projectDirectory,
+        selected.record,
+      );
+}
+
 export async function reviewCommand(options: {
   flow: string;
   project?: string | undefined;
@@ -85,7 +110,10 @@ export async function reviewCommand(options: {
   const result = await runReview({
     ...reviewOptions,
     ...(sinceBaseline === true
-      ? { includeDeterministicOccurrences: true }
+      ? {
+          includeDeterministicOccurrences: true,
+          a11yTreeBase: await sinceBaselineTrees(validated),
+        }
       : {}),
   });
   const published = validated.flows.some(({ flow }) => isPublishedFlow(flow));

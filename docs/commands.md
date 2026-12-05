@@ -15,8 +15,10 @@ idiom init                   # safe project scaffold, then hand setup to your co
 idiom init --wire            # wire agent files, CI, hooks and Autobuild in one confirmed plan
 idiom init --validate        # setup is done? ready, or not ready + Fix
 idiom upgrade                # update the CLI, then vendored skills, preserving customization
+idiom record [flow]          # click through your app in a browser; marked screens become a flow
 idiom validate [flow]        # project + manifest validation
 idiom doctor [flow]          # boot the server once and diagnose setup
+idiom doctor --gate          # will the build gate run here, and what would it do?
 idiom reference add|list|remove  # manage visual references and anti-references
 idiom capture <flow>         # deterministic browser capture
 idiom check <flow>           # every deterministic finding, in fix order
@@ -725,12 +727,38 @@ idiom validate booking --project examples/booking
 
 `validate` and init with no accepted flow-generation offer are fully local: they make no model, network, or external API calls. Explicit `init --flows` or an accepted interactive offer visits the configured local app for route discovery. Validation treats setup command strings as data and never executes them.
 
+## record
+
+```sh
+idiom record settings                 # record a new flow, or add states to an existing one
+idiom record settings --url /settings # start somewhere other than the server's ready URL
+idiom record checkout --yes           # write without asking
+```
+
+`record` turns clicking through your app into a flow, so you never write steps or selectors by hand. It uses the server already answering at `server.readyUrl` when there is one (and requires it when `server.reuse` is set); otherwise it builds and starts the project's server on a free port and stops it afterwards. It then opens a visible Chromium window on the ready URL's path, or `--url <path>`.
+
+Click, type, choose options and press Enter or Escape as you normally would; each becomes a flow step. A small toolbar in the corner of the page records states:
+
+- **Mark state** (Alt+Shift+S) asks for a short name and records the screen as a state: the steps since the previous state, the URL, `expect.path`, and `expect.selectorPresent` from the first visible `h1`, main region or heading.
+- **Mark with dialog open** (Alt+Shift+D) does the same with the open dialog as the landmark.
+- **Undo last step** (Alt+Shift+Z) removes the most recent step; it never removes a marked state.
+- **Finish** ends the recording; closing the window or Ctrl+C does too.
+
+The toolbar's own clicks and keys never reach the page, so marking a state never closes the dialog you are marking. The first state starts from a URL; each later state starts `from` the one before it. A navigation that follows a click within three seconds becomes an `expectUrl` wait; typing a new address starts the next state from that URL. Steps after the last marked state are dropped and counted.
+
+Each step uses the most stable selector that matches its element alone: `data-testid` or `data-test`, then role and accessible name (`role=button[name="Save"]`), then a field's label, then an `id` that does not look generated, then a short CSS path. A value typed into a password field, or a field whose name, label, placeholder or autocomplete looks like a secret, is saved as `{ "env": "IDIOM_<NAME>" }`, never as what you typed; `record` prints each variable to set before `idiom capture` or `check`.
+
+Before anything is saved, `record` replays the steps once in a headless browser and reports every step whose selector did not resolve, with a selector that did resolve at that point when there is one (`Replay: settings step 2 (click [data-testid="go-1"]) did not resolve: … Try selector role=button[name="Go"].`). It then prints the manifest diff (a new `.idiom/flows/<flow>.json`, or the states appended to the existing flow) and runs the checks `idiom validate` runs on it. It writes nothing until you confirm; `--yes` writes without asking, and without a terminal and without `--yes` it writes nothing. A proposal that does not validate is never written.
+
+Adding states to an existing flow keeps its other fields and rewrites the file with two-space JSON, so a file formatted differently shows a larger diff. A flow with `target.storageState` is recorded and replayed signed in with that file; a missing file stops before any browser opens. A new flow needs `--surface <id>` when the project declares more than one surface. `record` supports web flows only.
+
 ## doctor
 
 ```sh
 idiom doctor            # the project's server, no flow setup
 idiom doctor booking    # also runs the flow's setup steps
 idiom doctor booking --port 4100 --json
+idiom doctor --gate [flow] [--changed <base>] [--start] [--json]
 ```
 
 `idiom doctor` boots the application server once, exactly as a capture would, and reports why a run could not start. It runs these steps in order, each with its timing:
@@ -751,6 +779,8 @@ idiom doctor booking --port 4100 --json
 Electron flows launch the app directly, so every server step is skipped for them. The first line is `idiom doctor <flow>: ok` or `idiom doctor <flow>: <failure>`; each failing or warning step adds a `fix:` line. The fixes cover the known causes: a start command that pins its port without `server.fixedPort`, a missing environment variable (add it to `server.env`), a port already in use, and a readiness URL that never returns `200`. `--json` prints `{ flow, ok, steps: [{ id, status, ms, detail, hint }], failure, surfaces }` (see [Where Idiom runs](#where-idiom-runs)).
 
 After the steps, doctor lists every open [unattended condition](#unattended-runs-never-fail-quietly) that nightly, the gate or the verify step recorded: `Open conditions (N):`, each with its one line, its ticket, and `seen <runs>× since <first>, last <last> by <mode>`, or `No open conditions from unattended runs.` The headline then reads `ok; N open condition(s)`. Conditions are informational here: they never change `ok` or doctor's exit code, and `--json` adds them as `conditions: [{ key, cause, line, mode, firstSeen, lastSeen, runs, ticket?, verdict?, advisory? }]` only when any are open. An [advisory](#unattended-runs-never-fail-quietly) condition (low probe coverage, an edited vendored file) ends its line with `(advisory)`.
+
+When `design.sources` records a Figma file and `FIGMA_TOKEN` is set, doctor runs the same [Figma drift](#figma-drift) check as nightly after the `config` step and prints the design-system question, or `Figma <file>: current (version <v>)`. Without a token it prints `note: Figma drift not checked for <file>: FIGMA_TOKEN is not set` and makes no request. The `config` step names the source as `tokens learned from figma <file> (version <v>)`. It never changes `ok` or the exit code; `--json` adds the same `figmaDrift` field.
 
 When a flow's newest run was interrupted, doctor prints one line for it, for example `Last check of booking (<runId>) stopped (process-gone) with payment/desktop in progress (probe); 11 of 14 finished. Partial list: .idiom/reports/<runId>/partial-report.json`, and `--json` adds `interruptedRuns: [{ runId, flow, reason, endedAt, finished, total, inProgress }]`. It is advisory: it never changes `ok` or the exit code.
 
@@ -793,6 +823,31 @@ When `autobuild.toml` exists, doctor reads the installed Autobuild version (see 
 
 The section is read-only and fast: it reads a bounded set of files, uses no network and takes well under a second. It starts no process (not even Git), except a bounded `ab --version` when `autobuild.toml` exists and neither `node_modules` nor `package.json` names the Autobuild version. It is informational and never changes doctor's exit code. `--json` adds `surfaces: { root, initialized, notice?, autobuild?: { version, source, tested, advisory? }, ms, entries: [{ id, label, status, path?, detail, fix? }] }`, where `id` is one of `autobuild-gate`, `autobuild-verifier`, `autobuild-landing`, `autobuild-plan`, `autobuild-implement`, `autobuild-code-review`, `github`, `agents`, `claude`, `cursor`, `claude-plugin`, `claude-hook`, `codex-mcp`, `git-hook` and `status` one of `wired`, `missing`, `stale`, `not-applicable`.
 
+### The build gate: doctor --gate
+
+`idiom doctor --gate` answers "will the build gate run here, and what would it do?" in one command, without running a check. It plans the gate exactly as `idiom check --gate --plan-only` does, so it starts no browser and captures nothing. It reads and reports, in order:
+
+- **Wiring.** The command Autobuild runs for the gate (`[commands].idiom-check`, as run by `[verify.idiom-check]`), verbatim, and any GitHub workflow that `uses: mattskilly/idiom@…`. Each one is labelled `Idiom CLI` (`idiom …`, `npx`/`bunx`/`pnpm exec @mattskilly/idiom …`, or `node …/build/cli.js …`), `Idiom Action`, or `wrapper: <script>` for anything else. A step missing from `[verify].steps`, or a CLI command that doesn't run `check --gate`, is reported as not wired.
+- **Wrapper probe.** When the Autobuild command is a wrapper, doctor runs it the way Autobuild does (`sh -c`, from the directory holding `autobuild.toml`), asking for the plan only: `check --gate --plan-only` is appended (only `--plan-only`, plus `--gate` if missing, when the command already says `check`). Exit 0 means it accepts. A non-zero exit is a refusal, quoting the first non-empty line of its stderr (or stdout) exactly. A wrapper still running after 60 seconds is stopped (only the process group doctor started) and reported as unverified; that is a warning, not the verdict.
+- **Plan.** For `--changed <base>`, or the gate's own base (`AB_VERIFY_BASE`, else the merge base): the changed UI files and the states that render each one, the flows and states selected (with how each was reached), the files `not covered` by any state, the estimate against `checks.gate.budgetMs`, and whether each selected flow has a baseline and what its new findings would be judged against.
+- **Server**, only with `--start`: doctor builds and starts the configured server, waits for `server.readyUrl`, stops it, and reports how long that took, or the step that failed and its fix (the same steps as plain `idiom doctor`).
+
+The report ends with one verdict line and, when there is something to do, a `Fix:` line, so the last two lines are what to paste into an issue. The first matching verdict wins:
+
+| Verdict | When |
+| --- | --- |
+| `gate: cannot plan (<message>)` | the plan failed: invalid config, no flows, an unknown base |
+| `gate: wrapper refuses check (scripts/idiom.ts: "Use validate, capture, or review…")` | the wired wrapper refused `check --gate --plan-only`; fix: let it pass `check --gate` through to Idiom, or set `[commands].idiom-check` to `idiom check --gate --fail-on major --deferred warn` |
+| `gate: not wired (<reason>)` | no `idiom-check` step and no Idiom Action, a step not in `[verify].steps`, or a command that doesn't run `check --gate`; fix: `idiom init --wire` or the edit named |
+| `gate: server does not start (<step>: <detail>)` | with `--start`, the server failed to build, start or answer |
+| `gate: not covered: src/editor/Toolbar.tsx` | a changed UI file no state renders (no state's url reaches its route, or no captured state shows its surface); fix: add a state whose url renders it, or capture the states without one |
+| `gate: over budget (est. 4m10s of 3m00s budget)` | the estimate exceeds `checks.gate.budgetMs` |
+| `gate: unjudged: no baseline for <flow>` | a selected flow has nothing to judge new findings against; fix: `idiom baseline record <flow>` |
+| `gate: ready (no UI changes since <base>; the gate skips)` | nothing the UI uses changed |
+| `gate: ready (2 states, est. 48s of 3m00s)` | otherwise |
+
+Doctor exits `0` when the verdict is `ready` and `1` otherwise; the verdict and `Fix:` lines also go to stderr. `--json` prints `{ ready, verdict: { kind, line, fix? }, wiring: { sources: [{ source, path, command, resolves, runsGate, label?, listed?, step?, stepKind?, skill? }], problems[] }, wrapper?: { command, outcome, exitCode?, message?, output?, ms }, plan, server?: { ok, ms, failure? }, problems: [{ kind, line, fix? }] }`. `verdict.kind` is one of `ready`, `cannot-plan`, `wrapper-refuses`, `not-wired`, `server`, `not-covered`, `over-budget`, `unjudged`; `problems[]` lists every failing condition in that order, the first being the verdict. `plan` is `{ base, baseReason?, skipped, changedUiFiles: [{ path, kind?, states[] }], flows[], states: [{ flow, state, rank }], notCovered[], estimateMs?, budgetMs?, noHistory?, overBudget, skippedWork, baselines: [{ flow, baseline, comparison? }] }`, or `{ error, hint? }` when the plan failed. `--changed` and `--start` require `--gate`, and `--port` with `--gate` requires `--start`.
+
 ## Unattended runs never fail quietly
 
 `idiom nightly`, `idiom check --gate` and `idiom verify` run where nobody watches: on a schedule, in CI, in a pre-push hook and as Autobuild verify steps. Three setup breaks used to make them exit quietly or pass, and now always exit `2` with one line on stderr per cause:
@@ -817,7 +872,7 @@ A state whose expectation stopped matching is **broken coverage**: `check` print
 
 Conditions outrank findings: a gate with a broken state and new findings prints its normal report, then the condition lines, and exits `2`, not `1`. The lines replace the usual `Fix:` line. `--json` output is unchanged except for an additive `conditions: [{ key, cause, line }]` (gate and nightly), and nightly's `conditionOutcomes` and `unchecked` (every requested flow that was not checked, whatever the cause).
 
-**One ticket per cause.** With a tracker (below), each distinct key files one triage ticket, titled `Idiom cannot <run|compare|review> <subject>: …`, and later runs update that same ticket's body (last seen, run count) instead of filing again. The body ends with `<!-- idiom-condition: <key> -->`, so the ticket is found again from `ab ticket list --labels <first label>` even when the local record is gone, as in a fresh build worktree. When a run that covers the cause passes (the app started; the flow compared against a usable baseline; the state captured cleanly at every coordinate that broke), the ticket gets one `Cleared: <date> by <mode>` line and stays where it is: Idiom never moves a ticket. A run that skipped the state clears nothing. Filing problems are one extra stderr line each and never change the exit.
+**One ticket per cause.** With a tracker (below), each distinct key files one triage ticket, titled `Idiom cannot <run|compare|review> <subject>: …`, and later runs update that same ticket's body (last seen, run count) instead of filing again. The body ends with `<!-- idiom-condition: <key> -->`, so the ticket is found again from `ab ticket list --labels <first label>` even when the local record is gone, as in a fresh build worktree. When a run that covers the cause passes (the app started; the flow compared against a usable baseline; the state captured cleanly at every coordinate that broke), the ticket gets one `Cleared: <date> by <mode>` line and stays where it is: Idiom never moves a ticket. A run that skipped the state clears nothing. Filing problems are one extra stderr line each and never change the exit. A cause that is the same problem with the same fix in every state files one ticket for the flow, not one per state: `contract-unavailable` conditions in one flow share one ticket keyed `contract:<flow>:unavailable`, listing every affected state with its viewports and schemes and its first and last seen. Later runs rewrite that list as states clear, and the ticket gets its `Cleared:` line only when the last state clears. Older per-state tickets for the same cause are adopted: the lowest is kept and retitled, and each other gets one `Superseded: <date> by <id>` line; none is deleted or moved. Expectation and contract-removal conditions, and design findings, stay one ticket per state, control or finding.
 
 **Where they go.** Nightly files through its own sink (autobuild triage; a directory sink records only). The gate and verify step file when `unattended.tracker` resolves to autobuild: `auto` (the default) means `autobuild.toml` above the project and `ab` on `PATH`; `off` never files; `IDIOM_UNATTENDED_TRACKER=off|autobuild|auto` overrides the config, for CI and tests. `ab` runs without the build session's `AB_BUILD`, `AB_PHASE` and `AB_SESSION`, and files into the first state whose roles include `triage`; labels are `unattended.labels` (default `idiom`, `idiom-condition`).
 
@@ -1600,6 +1655,17 @@ not checked: a (baseline-missing: no recorded baseline for "a" reachable from HE
 
 `--json` lists the same flows as `unchecked: [{ flow, cause, detail }]`, which is `[]` when every requested flow was checked. A missing baseline is also a `baseline:<flow>` condition, so repeated skips stay open in `idiom doctor` with their run count.
 
+<a id="figma-drift"></a>
+**Figma drift.** When `design.sources` records a Figma file (see [system](#system)), nightly asks Figma for the file's current version (one `?depth=1` request). The same version reports nothing. A newer version whose variables resolve to different tokens than the ones learned is reported as one design-system question per file, after the digest:
+
+```text
+design system question: Figma changed 3 tokens since you learned them (brand: #3355ff → #2f4fe0, 14 rendered uses of the old value; radius-md: 8px → 10px, 3 rendered uses of the old value; new: space-7 = 28px)
+  update: idiom system --learn https://www.figma.com/design/<file> --refresh-design (previews the diff and asks before applying)
+  rendered uses counted in run <runId>
+```
+
+Each changed token says how much of the product still renders its old value: the count of matching colours, spacings, radii or control heights in the latest complete stored capture (themed tokens count only their theme). Tokens of kind `other` are not counted, and without a complete capture the counts are left out. Removed variables are listed as `removed: <name>`, and more than six changes end with `…and N more`. The variables are fetched into the same per-version cache `system --learn` uses, without moving the version `variables/current.json` pins, so the offered command carries `--refresh-design`. Without `FIGMA_TOKEN`, or when Figma can't be reached or refuses, nightly prints `note: Figma drift not checked for <file>: <reason>` instead. Figma drift is advisory: it is never a condition, never files a ticket and never changes the exit code. `--json` adds `figmaDrift: [{ status: "skipped" | "current" | "drifted", fileKey, source, version?, learnedVersion?, note?, question?, command?, runId?, changes? }]` when the project records a Figma source, each change `{ change: "changed" | "added" | "removed", name, key, theme?, kind, old?, new?, uses? }`.
+
 **Schedule it.** `idiom init --wire --nightly` adds a nightly job to the GitHub workflow (see [Wire agents, CI, hooks and Autobuild](#wire-agents-ci-hooks-and-autobuild)). On a machine, `--print-schedule cron` prints a crontab line for 03:17 that runs in the project root with your current `PATH`, appending to `.idiom/reports/nightly.log`; `--print-schedule launchd` prints a macOS launch agent and the `launchctl bootstrap` command that loads it. Neither installs anything:
 
 ```sh
@@ -1686,7 +1752,26 @@ idiom fix studio-lab                          # Claude Code, 3 rounds, 5 finding
 idiom fix studio-lab --agent codex --top 10 --max-rounds 4
 idiom fix studio-lab --dry-run                 # fresh capture, prompt only on stdout
 idiom --project /path/to/app fix studio-lab
+idiom fix --from 2026-12-04T10-00-00-000Z-live # plan from a stored run, no capture
 ```
+
+`idiom fix --from <run>` plans repairs from a run Idiom already has instead of
+capturing: a flow review run in `.idiom/reports`, a quick review in
+`idiom-quick-reports`, or a live run that a Playwright test wrote with
+`judgeLivePage` or `toPassIdiom`, including one a teammate shared. It only plans.
+It prints the same repair prompt as `--dry-run`, built from that run's open,
+undecided findings in issue order, and it never launches an agent or a browser.
+Rejected and acknowledged findings are left out, and so is a live finding already
+in its state's live baseline, since it never failed the test. The prompt names
+the source run and says how to verify. For a flow run, that's `idiom verify <flow>
+--against <run> --spec <file>`, with the prompt's `idiom:finding` blocks saved as
+the spec. For a quick run, rerun `idiom quick` on the same pages. For a live run,
+Idiom can't reach those screens on its own, so the prompt says to rerun the
+Playwright test (`npx playwright test <file>`); `toPassIdiom` verifies. A run
+with incomplete coverage still plans the findings it recorded, with a coverage
+note on stderr and in the prompt. An unknown run id is an error that names where
+Idiom looked. `--from` takes no flow, and it refuses `--agent` and
+`--max-rounds`.
 
 Install and authenticate the chosen CLI first (`claude auth login` or `codex login`).
 Idiom invokes it non-interactively in the project repository, with the ordinary
@@ -2589,6 +2674,47 @@ and reused until `--refresh-design`. The proposal goes through the same confirme
 diff as code learning. Figma's variables REST endpoint is available only on
 Enterprise plans with a token carrying `file_variables:read`; otherwise learning
 fails with that explanation.
+
+Learning from a Figma file records it in `design.sources` as
+`{ "kind": "figma", "source": "https://www.figma.com/design/<file>", "fileKey", "version", "digest" }`:
+the version learned and a digest of the tokens it resolved to. [`idiom nightly`](#nightly)
+and [`idiom doctor`](#doctor) use that record to tell you when Figma's variables
+change ([Figma drift](#figma-drift)). Re-learning the same file updates its tokens
+in place, matched by collection, variable and theme, so a newer version replaces
+the old values instead of adding a second copy: the summary lists each
+`Updated token <name>: <old> → <new>`, and a variable deleted in Figma is listed
+as `removed in Figma; kept`, never deleted. The update goes through the same
+previewed, confirmed diff. A project that learned from Figma before the record
+existed gets no drift check until it re-learns once.
+
+<a id="learn-tokens-from-a-claude-design-or-artifact-export"></a>
+Learn tokens from a Claude Design or artifact share, or a local HTML export
+(a file or a directory):
+
+```sh
+idiom system --learn "https://claude.ai/design/p/<id>"
+idiom system --learn design-export/
+idiom system --learn design-export/index.html --yes
+```
+
+The source is loaded exactly as [design comparison](design-compare.md#html-and-claude-design)
+loads it: a local export is served from its folder, and a share is read from
+its rendered preview, never the share shell. Restricted or expired shares fail
+with the same export-HTML remedy. CSS custom properties declared on `:root` or
+`html` become tokens (colours, spacing, radii, and font sizes and families as
+`other`); a `[data-theme=<name>]` block becomes the `<name>` theme, and an
+`@media (prefers-color-scheme: dark)` block becomes `dark`. Custom properties in
+other `@media` or `@supports` blocks, or on other selectors, are skipped and
+listed. When the page declares fewer than 5 custom properties, Idiom proposes
+scales from computed styles instead: spacing and radius values repeated on at
+least 3 visible elements become `checks.scales` candidates labelled `inferred`
+(they are not added as tokens), and repeated font sizes are reported for
+reference. Each proposed token names its source (`custom property --brand on
+:root`, or `inferred from 14 elements`). The proposal goes through the same
+confirmed diff; nothing is written without confirmation. An existing token with
+the same name and theme is kept, whatever its source, and nothing is deleted.
+Applying records the source in `design.sources`, and `idiom doctor` shows where
+the tokens came from.
 
 `checks.scales.spacing` accepts CSS-pixel numbers and base-step entries such as
 `[8, 12, { "multipleOf": 4 }]`. The latter represents v4's unbounded `--spacing`

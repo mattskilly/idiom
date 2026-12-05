@@ -26,6 +26,7 @@ describe("idiom-local", () => {
       "server.json",
       "skills",
       "templates",
+      "types",
     ]);
   });
 

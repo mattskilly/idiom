@@ -28,6 +28,10 @@ Design/artifact shares use one accessible rendered preview: a visible iframe
 (including `srcdoc`) or explicit `rel="preview"` link. The editor/share shell is
 never the target. Missing, ambiguous, restricted or expired previews fail with
 an export-HTML remedy; not every share wrapper exposes a usable preview.
+
+The same export or share can seed the design system:
+[`idiom system --learn <source>`](commands.md#learn-tokens-from-a-claude-design-or-artifact-export)
+proposes its custom properties as tokens.
 Public previews need no Claude account integration.
 
 ### Figma frames and authentication

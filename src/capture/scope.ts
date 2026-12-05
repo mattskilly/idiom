@@ -1,5 +1,9 @@
 import { IdiomError } from "../errors.js";
-import { type Flow, isWebFlow } from "../schemas/flow.js";
+import {
+  assertStorybookReadable,
+  type Flow,
+  isWebFlow,
+} from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
 import {
   selectCaptureTuples,
@@ -53,6 +57,7 @@ export function resolveCaptureScope(options: {
   scope?: CaptureScope | undefined;
   tuples?: CaptureTupleSelection[] | undefined;
 }) {
+  assertStorybookReadable(options.flow);
   const declared = selectCaptureTuples(options);
   if (options.tuples !== undefined && hasScope(options.scope))
     throw new IdiomError(

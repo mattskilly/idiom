@@ -1,0 +1,9 @@
+:root {
+  --brand: #1f6feb;
+  --surface: #fff;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --radius-card: 12px;
+  --font-size-body: 16px;
+  --font-family-sans: Inter, sans-serif;
+}

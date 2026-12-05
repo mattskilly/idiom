@@ -5,6 +5,7 @@ import {
   contentPatternStateId,
   isWebFlow,
   stateChainLabel,
+  stateStorageState,
 } from "../src/schemas/flow.js";
 import {
   decisionSchema,
@@ -464,6 +465,40 @@ describe("schema behavior", () => {
     ]) {
       expect(flowSchema.safeParse({ ...electron, target }).success).toBe(false);
     }
+  });
+
+  test("web targets take an optional storage state and login URL, with no defaults", () => {
+    expect(flowSchema.parse(minimalFlow()).target).toEqual({ kind: "web" });
+    const signedIn = flowSchema.parse({
+      ...minimalFlow(minimalState({ storageState: "auth/admin.json" })),
+      target: {
+        kind: "web",
+        storageState: "playwright/.auth/user.json",
+        storageStateMaxAgeHours: 2,
+        loginUrl: "/login",
+      },
+    });
+    expect(signedIn.target).toEqual({
+      kind: "web",
+      storageState: "playwright/.auth/user.json",
+      storageStateMaxAgeHours: 2,
+      loginUrl: "/login",
+    });
+    expect(stateStorageState(signedIn, { id: "home" })).toBe("auth/admin.json");
+    const bad = flowSchema.safeParse({
+      ...minimalFlow(),
+      target: { kind: "web", loginUrl: "login" },
+    });
+    expect(bad.success).toBe(false);
+    expect(JSON.stringify(bad.error)).toContain(
+      "must be a path starting with / or an absolute http(s) URL",
+    );
+    expect(
+      flowSchema.safeParse({
+        ...minimalFlow(),
+        target: { kind: "web", storage: "x.json" },
+      }).success,
+    ).toBe(false);
   });
 
   test("declared surfaces default empty, trim values, and require unique ids", async () => {
@@ -1303,6 +1338,38 @@ test("checks.primaryRegion, alarm and naming default, validate and resolve at ca
     { naming: { surfaces: { tree: "", chip: "#chip" } } },
   ])
     expect(checksConfigSchema.safeParse(invalid).success).toBe(false);
+});
+
+test("a web fill value may be an env reference; Electron fills stay literal", async () => {
+  const { webStepSchema } = await import("../src/schemas/flow.js");
+  const fill = (value: unknown) =>
+    webStepSchema.safeParse({ action: "fill", selector: "#pw", value });
+  expect(fill({ env: "IDIOM_PASSWORD" }).success).toBe(true);
+  expect(fill({ env: "1bad" }).success).toBe(false);
+  expect(fill({ env: "IDIOM_X", extra: 1 }).success).toBe(false);
+  expect(
+    flowSchema.safeParse({
+      id: "desktop",
+      title: "Desktop",
+      intent: [],
+      setup: [],
+      target: {
+        kind: "electron",
+        launch: { executablePath: "electron" },
+        window: { title: "App" },
+      },
+      states: [
+        {
+          id: "s",
+          description: "S",
+          steps: [
+            { action: "fill", selector: "#pw", value: { env: "IDIOM_X" } },
+          ],
+          expect: {},
+        },
+      ],
+    }).success,
+  ).toBe(false);
 });
 
 test("longRunning is optional on web mutation steps only", async () => {

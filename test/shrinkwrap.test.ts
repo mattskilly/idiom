@@ -44,9 +44,18 @@ test("bun.lock converts to the npm lockfile of the runtime closure", () => {
     version: "9.0.0",
     dependencies: { "@s/a": "1.0.0", alias: "npm:@s/real@4.0.0", text: "1" },
     devDependencies: { dev: "1.0.0" },
+    peerDependencies: { q: "^1" },
+    peerDependenciesMeta: { q: { optional: true } },
   });
   const packages = shrinkwrap.packages as Record<string, Entry>;
-  expect(packages[""]).toMatchObject({ name: "x", version: "9.0.0" });
+  // The root carries its optional peer as npm writes it; the peer itself
+  // and dev dependencies stay out of the runtime closure.
+  expect(packages[""]).toMatchObject({
+    name: "x",
+    version: "9.0.0",
+    peerDependencies: { q: "^1" },
+    peerDependenciesMeta: { q: { optional: true } },
+  });
   expect(Object.keys(packages).sort()).toEqual(
     [
       "",

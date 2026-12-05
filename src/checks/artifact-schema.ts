@@ -1706,6 +1706,55 @@ const controlGapSchema = z
   })
   .strict();
 
+export const a11yTreeNodeSchema = z
+  .object({
+    role: z.string().min(1).max(40),
+    name: z.string().max(120),
+    level: z.number().int().min(1).max(6).optional(),
+    checked: z.enum(["true", "false", "mixed"]).optional(),
+    expanded: z.boolean().optional(),
+    selected: z.boolean().optional(),
+    disabled: z.boolean().optional(),
+    landmark: z.string().max(400),
+    selector: z.string(),
+    labelled: z.boolean().optional(),
+    iconOnly: z.boolean().optional(),
+    clickable: z.boolean().optional(),
+  })
+  .strict();
+
+export const a11yTreeSchema = z
+  .object({
+    version: z.literal(1),
+    nodes: z.array(a11yTreeNodeSchema).max(2000),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const contentKindSchema = z.enum(["text", "icon", "image", "control", "media"]);
+
+const componentContentSchema = z
+  .object({
+    scope: z.string().min(1),
+    item: z.string().min(1),
+    rect: rectSchema,
+    atRest: z.boolean(),
+    kinds: z.array(contentKindSchema).max(5),
+    parts: z
+      .array(
+        z
+          .object({
+            selector: z.string().min(1),
+            tag: z.string().min(1),
+            kind: contentKindSchema,
+            rect: rectSchema,
+          })
+          .strict(),
+      )
+      .max(12),
+  })
+  .strict();
+
 const toolbarLayoutSchema = z
   .object({
     toolbar: z.string().min(1),
@@ -2406,7 +2455,7 @@ const sizeSchema = z.object({ width: dimension, height: dimension }).strict();
 export const screenshotGeometrySchema = z
   .object({
     croppedFromHeight: dimension.optional(),
-    strategy: z.enum(["viewport", "full-page", "tiled"]),
+    strategy: z.enum(["viewport", "full-page", "tiled", "component"]),
     scale: finite.positive(),
     width: dimension,
     height: dimension,
@@ -2510,6 +2559,7 @@ const observationArtifactV2Schema = z
               "gap-scope",
               "centering-scope",
               "toolbar-scope",
+              "content-scope",
             ]),
             selector: z.string().min(1),
             matches: z.array(z.string().min(1)),
@@ -2559,6 +2609,8 @@ const observationArtifactV2Schema = z
       .max(100)
       .optional(),
     toolbarLayouts: boundedScan(toolbarLayoutSchema, 30).optional(),
+    componentContents: boundedScan(componentContentSchema, 100).optional(),
+    a11yTree: a11yTreeSchema.optional(),
     headingRhythms: boundedScan(headingRhythmSchema, 50).optional(),
     typeLegibility: boundedScan(typeLegibilitySchema, 100).optional(),
     numericColumns: boundedScan(numericColumnSchema, 50).optional(),

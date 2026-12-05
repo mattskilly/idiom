@@ -534,6 +534,7 @@ const lawCheckKeys: Record<string, string> = {
   "control-gap": "controlGap",
   "negative-spacing": "negativeSpacing",
   "toolbar-layout": "toolbarLayout",
+  "component-content": "componentContent",
   "layout-invariants": "invariants",
   "text-centering": "textCentering",
 };
@@ -651,6 +652,12 @@ export function craftCheckEntries(
           ? `- ${scope.name.replace(/[.!?]$/, "")}: ${scope.selector} stays on one row at every width (toolbar-layout).`
           : `- ${scope.name.replace(/[.!?]$/, "")}: inside ${scope.selector}, controls' vertical centres sit within ${scope.tolerance ?? checks.toolbarLayout.centreTolerance}px of each other (toolbar-layout).`,
       ]);
+  }
+  for (const scope of checks.componentContent?.scopes ?? []) {
+    const hover = scope.hoverOnly ?? [];
+    entries.push([
+      `- ${scope.name.replace(/[.!?]$/, "")}: items of ${scope.selector} show only ${scope.allow.length === 0 ? "nothing" : scope.allow.join(", ")} at rest${hover.length === 0 ? "" : `; ${hover.join(", ")} only on hover or focus`} (component-content).`,
+    ]);
   }
   for (const scope of checks.textCentering?.scopes ?? [])
     entries.push([

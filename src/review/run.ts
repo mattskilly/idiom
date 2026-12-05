@@ -2,6 +2,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { recordRunAttribution } from "../attribution/check.js";
 import type { RecordedIntroduction } from "../attribution/record.js";
+import { attachA11yTreeBase } from "../baseline/a11y-tree.js";
 import { tupleCoordinateKey as importCoordinate } from "../baseline/coordinate.js";
 import type { CaptureExecutionContext } from "../capture/execution-context.js";
 import {
@@ -410,6 +411,13 @@ export async function runReview(options: {
         declared?: string[] | undefined;
       }
     | undefined;
+  /**
+   * The comparison record's accessibility trees (or why there are none),
+   * attached to each tuple for a11y-tree-change; undefined leaves it skipped.
+   */
+  a11yTreeBase?:
+    | import("../baseline/a11y-tree.js").A11yTreeBaseInput
+    | undefined;
   gateReport?: import("../gate/types.js").GateReportSection | undefined;
   from?: string | undefined;
   latest?: boolean | undefined;
@@ -587,6 +595,8 @@ export async function runReview(options: {
     evidenceErrors: "errored",
     lazyEvidence: true,
   });
+  if (options.a11yTreeBase)
+    attachA11yTreeBase(loaded.tuples, options.a11yTreeBase);
   const issueRankingContext =
     options.includeIssueRankingContext === true
       ? buildIssueRankingContext(loaded.tuples)
@@ -1373,7 +1383,7 @@ function rejectedDeterministicOccurrences(options: {
   }).map((finding) => ({ ...finding, status: "rejected" as const }));
 }
 
-function acknowledgementStamper(options: {
+export function acknowledgementStamper(options: {
   catalog: Awaited<ReturnType<typeof loadReviewCatalog>>;
   entries: Parameters<typeof stampAcknowledgements>[1]["entries"];
   projectDirectory: string;

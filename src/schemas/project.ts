@@ -309,6 +309,16 @@ export const mediaFillConfigSchema = z
   })
   .strict()
   .prefault({});
+/** The kinds of content a component-content law allows or keeps to hover. */
+export const contentKinds = [
+  "text",
+  "icon",
+  "image",
+  "control",
+  "media",
+] as const;
+export type ContentKind = (typeof contentKinds)[number];
+
 export const collectionActions = ["open", "rename", "delete"] as const;
 export const collectionsConfigSchema = z
   .array(
@@ -783,6 +793,28 @@ export const checksConfigSchema = z
       .object({ enabled: z.boolean().default(true) })
       .strict()
       .prefault({}),
+    /** a11y-tree-change: compare each state's accessibility tree with its baseline. */
+    a11yTree: z
+      .object({
+        enabled: z.boolean().default(true),
+        ignore: z
+          .array(
+            z.union([
+              /** A CSS selector: its subtree is skipped at capture. */
+              z.string().trim().min(1),
+              /** A role/name pair: dropped at check time. */
+              z
+                .object({
+                  role: z.string().trim().min(1),
+                  name: z.string().optional(),
+                })
+                .strict(),
+            ]),
+          )
+          .default([]),
+      })
+      .strict()
+      .prefault({}),
     controlGap: z
       .object({
         enabled: z.boolean().default(true),
@@ -900,6 +932,49 @@ export const checksConfigSchema = z
       })
       .strict()
       .prefault({}),
+    /**
+     * Content laws: which kinds of content a component's items show at rest
+     * (a learned law). No zod default: configs without it hash as before.
+     */
+    componentContent: z
+      .object({
+        scopes: z
+          .array(
+            z
+              .object({
+                name: z.string().trim().min(1),
+                selector: z.string().trim().min(1),
+                allow: z.array(z.enum(contentKinds)),
+                hoverOnly: z.array(z.enum(contentKinds)).optional(),
+                /** The ruling the law cites, for example `ruling 3`. */
+                source: z.string().trim().min(1).optional(),
+              })
+              .strict()
+              .refine(
+                (scope) =>
+                  new Set(scope.allow).size === scope.allow.length &&
+                  new Set(scope.hoverOnly ?? []).size ===
+                    (scope.hoverOnly ?? []).length,
+                "componentContent.scopes allow and hoverOnly must not repeat a kind",
+              )
+              .refine(
+                (scope) =>
+                  !(scope.hoverOnly ?? []).some((kind) =>
+                    scope.allow.includes(kind),
+                  ),
+                "componentContent.scopes allow and hoverOnly must not share a kind",
+              ),
+          )
+          .refine(
+            (scopes) =>
+              new Set(scopes.map((scope) => scope.selector)).size ===
+              scopes.length,
+            "componentContent.scopes selectors must be unique",
+          )
+          .optional(),
+      })
+      .strict()
+      .optional(),
     images: z
       .object({
         enabled: z.boolean().default(true),
@@ -954,7 +1029,8 @@ export type CheckMark = {
     | "spacing-ignore"
     | "gap-scope"
     | "centering-scope"
-    | "toolbar-scope";
+    | "toolbar-scope"
+    | "content-scope";
   selector: string;
 };
 
@@ -970,6 +1046,17 @@ export function chromeDefaultsOptions(checks: ChecksSettings) {
     browserDefaultStyle: checks.browserDefaultStyle.enabled,
     unusedToken: checks.unusedToken.enabled,
   };
+}
+
+/** The accessibility-tree capture: its selector ignores, or undefined when off. */
+export function a11yTreeCaptureOptions(checks: ChecksSettings) {
+  return checks.a11yTree.enabled
+    ? {
+        ignore: checks.a11yTree.ignore.filter(
+          (entry): entry is string => typeof entry === "string",
+        ),
+      }
+    : undefined;
 }
 
 /** The in-page legibility and layout scans observe runs, from their rule toggles. */
@@ -988,6 +1075,7 @@ export function legibilityOptions(checks: ChecksSettings) {
     negativeSpacingDisplaySize: checks.negativeSpacing.displaySize,
     negativeSpacingDisplayTracking: checks.negativeSpacing.displayTracking,
     toolbarLayout: checks.toolbarLayout.enabled,
+    componentContent: (checks.componentContent?.scopes?.length ?? 0) > 0,
   };
 }
 
@@ -1122,6 +1210,11 @@ export function checkMarks(checks: ChecksSettings): CheckMark[] {
         ...(checks.toolbarLayout.scopes ?? []).map(({ selector }) => selector),
       ]),
     ].map((selector) => ({ purpose: "toolbar-scope" as const, selector })),
+    ...[
+      ...new Set(
+        (checks.componentContent?.scopes ?? []).map(({ selector }) => selector),
+      ),
+    ].map((selector) => ({ purpose: "content-scope" as const, selector })),
   ];
 }
 
@@ -1487,6 +1580,32 @@ const projectInputSchema = z
         designFile: z.string().default("DESIGN.md"),
         /** A written spec `idiom sweep` compares each surface against. */
         specFile: z.string().optional(),
+        /**
+         * Where learned tokens came from; shown by `idiom doctor`. A Figma
+         * entry pins the learned version and a digest of its tokens, so
+         * `idiom nightly` and `idiom doctor` can report that Figma changed.
+         */
+        sources: z
+          .array(
+            z.discriminatedUnion("kind", [
+              z
+                .object({
+                  kind: z.literal("claude-design"),
+                  source: z.string().trim().min(1),
+                })
+                .strict(),
+              z
+                .object({
+                  kind: z.literal("figma"),
+                  source: z.string().trim().min(1),
+                  fileKey: z.string().min(1),
+                  version: z.string().min(1),
+                  digest: z.string().regex(/^[0-9a-f]{64}$/),
+                })
+                .strict(),
+            ]),
+          )
+          .optional(),
       })
       .strict(),
     baselines: z

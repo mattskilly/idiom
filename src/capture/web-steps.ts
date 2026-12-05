@@ -10,6 +10,7 @@ import {
 } from "playwright";
 import { targetVisibility } from "../checks/visibility-dom.js";
 import {
+  type FillValue,
   holdsPointer,
   isReadinessStep,
   projectLogPathSchema,
@@ -100,6 +101,8 @@ type Owner = {
 export type ReachContext = {
   state: string;
   reachedFrom?: ReachedFrom | undefined;
+  /** Runs after navigation, before the first step (the signed-out check). */
+  afterNavigation?: (() => void) | undefined;
 };
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -393,6 +396,7 @@ export class WebStepRunner implements StepHealthGuard {
     );
     this.status = response?.status() ?? null;
     this.responseUrl = response?.url();
+    context?.afterNavigation?.();
     await this.motion?.initialize();
     const reachedFrom = context?.reachedFrom;
     for (const [index, step] of steps.entries()) {
@@ -554,16 +558,34 @@ export class WebStepRunner implements StepHealthGuard {
   }
 }
 
+/**
+ * The text a fill types: a literal passes through; `{ env }` reads the
+ * environment at run time. A missing variable names only the variable.
+ */
+export function resolveFillValue(
+  value: FillValue,
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  if (typeof value === "string") return value;
+  const resolved = environment[value.env];
+  if (resolved === undefined)
+    throw new Error(
+      `fill value needs ${value.env}; set it in the environment before capture`,
+    );
+  return resolved;
+}
+
 export async function runAction(
   page: Page,
   step: WebStep,
   readinessTimeout = 10000,
+  environment: NodeJS.ProcessEnv = process.env,
 ) {
   const readiness = isReadinessStep(step);
   const timeout = readiness ? readinessTimeout : 10000;
-  if (!readiness) return runActionWithTimeout(page, step, timeout);
+  if (!readiness) return runActionWithTimeout(page, step, timeout, environment);
   return withTimeoutDiagnostic("readiness", timeout, () =>
-    runActionWithTimeout(page, step, timeout),
+    runActionWithTimeout(page, step, timeout, environment),
   );
 }
 /** A press step's key with its `modifiers` joined on: `Shift+ArrowUp`. */
@@ -615,6 +637,7 @@ async function runActionWithTimeout(
   page: Page,
   step: WebStep,
   timeout: number,
+  environment: NodeJS.ProcessEnv,
 ) {
   switch (step.action) {
     case "click":
@@ -632,7 +655,9 @@ async function runActionWithTimeout(
     case "drag":
       return runDrag(page, step, timeout);
     case "fill":
-      return page.locator(step.selector).fill(step.value, { timeout });
+      return page
+        .locator(step.selector)
+        .fill(resolveFillValue(step.value, environment), { timeout });
     case "press": {
       const locator = page.locator(step.selector);
       const key = pressKey(step);

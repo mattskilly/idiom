@@ -24,7 +24,7 @@ import {
 import { IdiomError } from "../errors.js";
 import { loadRunTuples, resolveStoredRun } from "../review/artifacts.js";
 import type { ReviewRunResult } from "../review/run.js";
-import { type Flow, isWebFlow } from "../schemas/flow.js";
+import { type Flow, isStorybookFlow, isWebFlow } from "../schemas/flow.js";
 import {
   productionConfigExample,
   resolveGateConfig,
@@ -172,8 +172,9 @@ export async function checkChanged(
     resolveCaptureScope({ project: validated.project, flow, scope });
     scopes.set(flow.id, scope);
     const productionRequested =
-      options.prod === true ||
-      (isWebFlow(flow) && flow.server === "production");
+      !isStorybookFlow(flow) &&
+      (options.prod === true ||
+        (isWebFlow(flow) && flow.server === "production"));
     if (productionRequested && !isWebFlow(flow))
       throw new IdiomError(
         "production capture is only available for web flows",

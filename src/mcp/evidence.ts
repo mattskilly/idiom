@@ -1,4 +1,4 @@
-import { evidencePath } from "../artifact-path.js";
+import { evidencePath, safeIdentifier } from "../artifact-path.js";
 import { assertCompleteRun } from "../capture/run-lifecycle.js";
 
 export { evidencePath } from "../artifact-path.js";
@@ -14,7 +14,6 @@ import {
   sep,
 } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { tupleCoordinateKey } from "../baseline/coordinate.js";
 import { decodeFrame } from "../capture/filmstrips.js";
 import {
   captureTupleKey,
@@ -32,12 +31,11 @@ import {
   loadReviewCatalog,
 } from "../review/catalog.js";
 import { type FindingGroup, readGroups } from "../review/groups.js";
-import { type CheckIssue, collapseIssues } from "../review/issues.js";
+import { type CheckIssue, storedRunIssues } from "../review/issues.js";
 import { type Finding, findingSchema } from "../schemas/finding.js";
 import { validateProject } from "../validation.js";
 
-export const safeIdentifier = (value: string) =>
-  value !== "." && value !== ".." && !/[\\/\0]/.test(value);
+export { safeIdentifier } from "../artifact-path.js";
 
 /**
  * A successful tool result: the text agents read, and structuredContent that
@@ -244,16 +242,7 @@ export class EvidenceStore {
               issues:
                 cached?.runDirectory === item.runDirectory
                   ? cached.issues
-                  : collapseIssues(
-                      groups.map((group) => ({
-                        ...group,
-                        selector: findings.find(
-                          (finding) => finding.id === group.representative,
-                        )?.verification.params?.selector as string | undefined,
-                        coordinates: group.coordinates.map(tupleCoordinateKey),
-                      })),
-                      new Set(),
-                    ),
+                  : storedRunIssues(groups, findings),
               quick: false,
             },
             id,
@@ -266,25 +255,15 @@ export class EvidenceStore {
     if (cached?.runDirectory === record.runDirectory)
       return this.resolve(cached, record.finding.id);
     const groups = (await readGroups(record.runDirectory)) ?? [];
+    const findings = catalog.runs
+      .find((run) => run.runDirectory === record.runDirectory)
+      ?.findings.map((entry) => entry.finding) ?? [record.finding];
     return this.resolve(
       {
         runDirectory: record.runDirectory,
-        findings: catalog.runs
-          .find((run) => run.runDirectory === record.runDirectory)
-          ?.findings.map((entry) => entry.finding) ?? [record.finding],
+        findings,
         groups,
-        issues: collapseIssues(
-          groups.map((group) => ({
-            ...group,
-            selector: catalog.runs
-              .find((run) => run.runDirectory === record.runDirectory)
-              ?.findings.find(
-                (entry) => entry.finding.id === group.representative,
-              )?.finding.verification.params?.selector as string | undefined,
-            coordinates: group.coordinates.map(tupleCoordinateKey),
-          })),
-          new Set(),
-        ),
+        issues: storedRunIssues(groups, findings),
         quick: false,
       },
       record.finding.id,

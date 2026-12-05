@@ -1,11 +1,11 @@
-import { realpath } from "node:fs/promises";
+import { access, realpath } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import {
   discoverRouteTopology,
   routeCoverage,
   routeForFile,
 } from "../coverage/routes.js";
-import type { Flow } from "../schemas/flow.js";
+import { type Flow, isStorybookFlow } from "../schemas/flow.js";
 import {
   type DesignContext,
   defaultDesignContext,
@@ -151,10 +151,14 @@ export async function selectChangedStates(
     return result;
   }
   const topology = await discoverRouteTopology(project);
+  // Story states map through their story file's imports, not a route.
+  const stories = await storyFiles(project, repository, flows);
   // States no static route can claim (urlFrom, non-web targets, odd URLs) join every source edit.
   const unmappable = candidates.filter(({ flow: id, state: stateId }) => {
     const flow = flows.find((candidate) => candidate.id === id);
     const state = flow?.states.find((candidate) => candidate.id === stateId);
+    if (flow !== undefined && isStorybookFlow(flow))
+      return !stories.has(stateKey({ flow: id, state: stateId }));
     if (flow?.target.kind !== "web" || !state) return true;
     if (!("url" in state) || state.url === undefined) return true;
     try {
@@ -166,8 +170,12 @@ export async function selectChangedStates(
     }
   });
   const { buildImportGraph } = await import("./imports.js");
+  const storyEntries = [...new Set(stories.values())];
   const graph = await buildImportGraph(
-    topology.entries.map((entry) => resolve(project, entry.source)),
+    [
+      ...topology.entries.map((entry) => resolve(project, entry.source)),
+      ...storyEntries,
+    ],
     topology.globals,
   );
   // A module with an unknowable edge may depend on any file, so the routes reaching it are
@@ -199,7 +207,9 @@ export async function selectChangedStates(
     return reason;
   };
   const graphReasons = [
-    ...(topology.entries.length ? [] : ["no route entries"]),
+    ...(topology.entries.length || storyEntries.length
+      ? []
+      : ["no route entries"]),
     ...[...graph.uncertainModules.values()].flat().map(relativeReason),
     ...globalUncertainties.map(relativeReason),
     ...(unmappable.length ? [`${unmappable.length} unmappable state(s)`] : []),
@@ -227,6 +237,7 @@ export async function selectChangedStates(
     let reason = "route module or nearest route directory";
     const routes = new Set<string>();
     const chains: string[][] = [];
+    const storyStates: StateIdentity[] = [];
     const path = file.path.replaceAll(sep, "/");
     if (path === context.design) {
       kind = "global";
@@ -266,19 +277,34 @@ export async function selectChangedStates(
           for (const entry of nearest) routes.add(entry.route);
       }
       const consumers = graph.consumers.get(file.absolute);
+      for (const [key, storyFile] of stories) {
+        const chain =
+          storyFile === file.absolute ? [storyFile] : consumers?.get(storyFile);
+        if (chain === undefined) continue;
+        const [flow, state] = key.split("\0") as [string, string];
+        storyStates.push({ flow, state });
+        const shown = chain.map((path) => relative(changes.repository, path));
+        if (!chains.some((known) => known.join("\0") === shown.join("\0")))
+          chains.push(shown);
+      }
+      if (storyStates.length && !routes.size) {
+        kind = "import";
+        reason = "imported by Storybook stories";
+      }
       if (consumers) {
-        if (!routes.size) {
+        if (!routes.size && !storyStates.length) {
           kind = "import";
           reason = "transitive static import from route modules";
         }
         for (const [source, chain] of consumers) {
+          if (storyEntries.includes(source)) continue;
           for (const entry of topology.entries)
             if (resolve(project, entry.source) === source)
               routes.add(entry.route);
           chains.push(chain.map((path) => relative(changes.repository, path)));
         }
       }
-      if (!routes.size || globalUncertainties.length) {
+      if ((!routes.size && !storyStates.length) || globalUncertainties.length) {
         kind = "unresolved";
         reason =
           globalUncertainties[0] ??
@@ -296,6 +322,7 @@ export async function selectChangedStates(
               [...routes].map((route) => ({ route, source: file.path })),
               flows,
             ).routes.flatMap((route) => route.capturedBy),
+            ...storyStates,
             ...unmappable,
             ...suspectStates,
           ];
@@ -320,4 +347,37 @@ export async function selectChangedStates(
   result.selected = candidates.filter((state) => selected.has(stateKey(state)));
   result.skipped = candidates.filter((state) => !selected.has(stateKey(state)));
   return result;
+}
+
+/**
+ * Each story state's story file (its index `importPath`), keyed by state.
+ * The path is relative to where Storybook runs: the project, else the
+ * repository root. A story file that is not there leaves its state unmapped.
+ */
+async function storyFiles(
+  project: string,
+  repository: string,
+  flows: Flow[],
+): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const flow of flows) {
+    if (!isStorybookFlow(flow)) continue;
+    for (const state of flow.states) {
+      const importPath = state.story?.importPath;
+      if (importPath === undefined) continue;
+      for (const root of [project, repository]) {
+        const file = resolve(root, importPath);
+        if (
+          await access(file).then(
+            () => true,
+            () => false,
+          )
+        ) {
+          files.set(stateKey({ flow: flow.id, state: state.id }), file);
+          break;
+        }
+      }
+    }
+  }
+  return files;
 }

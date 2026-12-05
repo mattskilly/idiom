@@ -579,6 +579,77 @@ test("a law on an unknown surface with no capture or selector stays a ruling and
   });
 });
 
+test("a content law shows its diff and writes nothing until confirmed; words naming no kinds stay a ruling", async () => {
+  const { project } = await studioProject(directories);
+  const projectPath = join(project, ".idiom", "project.json");
+  const before = await readFile(projectPath, "utf8");
+  const observation = "cards show an icon and name; previews only on hover";
+  let shown = "";
+  const declined = await learnCommand({
+    project,
+    state: "editor",
+    observation,
+    selectors: [".card"],
+    dependencies: {
+      confirm: async (diff) => {
+        shown = diff;
+        return false;
+      },
+      gitTopology: noTopology,
+    },
+  });
+  expect(declined).toEqual({ recorded: false });
+  expect(shown).toContain(
+    "Compiles to component-content: items of the cards (.card) show only icon, text at rest; image only on hover or focus. Kinds are measured at capture; recapture to apply it.",
+  );
+  expect(shown.indexOf("Compiles to")).toBeLessThan(
+    shown.indexOf("+++ b/.idiom/project.json"),
+  );
+  expect(shown).toContain('"selector": ".card"');
+  expect(await readFile(projectPath, "utf8")).toBe(before);
+
+  const accepted = await learnCommand({
+    project,
+    state: "editor",
+    observation,
+    selectors: [".card"],
+    yes: true,
+    dependencies: { gitTopology: noTopology },
+  });
+  expect(accepted).toMatchObject({ recorded: true, kind: "law" });
+  expect(await projectChecks(project)).toMatchObject({
+    componentContent: {
+      scopes: [
+        {
+          name: "Cards show an icon and name; previews only on hover.",
+          selector: ".card",
+          allow: ["icon", "text"],
+          hoverOnly: ["image"],
+        },
+      ],
+    },
+  });
+
+  let prose = "";
+  const cramped = await learnCommand({
+    project,
+    state: "editor",
+    observation: "the cards feel cramped",
+    yes: true,
+    write: (message) => {
+      prose += `${message}\n`;
+    },
+    dependencies: { gitTopology: noTopology },
+  });
+  expect(cramped).toMatchObject({ recorded: true, kind: "ruling" });
+  expect(prose).not.toContain("Compiles to");
+  expect(
+    parseRulingBlocks(
+      await readFile(join(project, "DESIGN.md"), "utf8"),
+    ).resolutions.map((resolution) => resolution.wording),
+  ).toContain("The cards feel cramped.");
+});
+
 test("the interface-reach spacing law re-enables its check and shows in idiom context", async () => {
   const { project } = await studioProject(directories);
   const projectPath = join(project, ".idiom", "project.json");

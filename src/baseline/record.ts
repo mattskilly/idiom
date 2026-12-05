@@ -25,6 +25,7 @@ import { isStressViewportName, stressIsBaselined } from "../stress/select.js";
 import type { ValidationResult } from "../validation.js";
 import { deterministicCandidateRecords } from "../verify/evaluate.js";
 import { IDIOM_VERSION } from "../version.js";
+import { retainA11yTree } from "./a11y-tree.js";
 import { checksConfigHash } from "./config-hash.js";
 import { tupleCoordinate, tupleCoordinateKey } from "./coordinate.js";
 import { commitTree } from "./rebase.js";
@@ -252,6 +253,7 @@ async function assembleBaselineRecord(
   const configHash = checksConfigHash(validated.project.checks);
   let warned = false;
   let warnedRepeated = false;
+  let warnedA11yTree = false;
   for (const tuple of loaded.tuples) {
     const baseline = tuples.get(tupleCoordinateKey(tupleCoordinate(tuple)));
     if (!baseline) continue;
@@ -277,6 +279,23 @@ async function assembleBaselineRecord(
         );
       warned = true;
     }
+    const a11yTree =
+      tuple.failure === undefined && tuple.observations?.version === 2
+        ? tuple.observations.a11yTree
+        : undefined;
+    if (a11yTree)
+      try {
+        baseline.a11yTree = await retainA11yTree(
+          validated.stateProjectDirectory ?? validated.projectDirectory,
+          a11yTree,
+        );
+      } catch (error) {
+        if (!warnedA11yTree)
+          process.stderr.write(
+            `Warning: accessibility-tree evidence unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+        warnedA11yTree = true;
+      }
     if (!baseline.repeatedContainers) continue;
     try {
       const reference = await retainRepeatedEvidence({

@@ -35,7 +35,7 @@ import {
   selectChangedStates,
   stateKey,
 } from "../changed/select.js";
-import { isWebFlow } from "../schemas/flow.js";
+import { isStorybookFlow, isWebFlow } from "../schemas/flow.js";
 import { type ColorScheme, resolveGateConfig } from "../schemas/project.js";
 import { stressSelectionFor } from "../stress/select.js";
 import { type ValidationResult, validateProject } from "../validation.js";
@@ -659,6 +659,7 @@ export async function planGate(
   const production = flows.some(
     (flow) =>
       states.some((state) => state.flow === flow.id) &&
+      !isStorybookFlow(flow) &&
       (options.prod === true ||
         (isWebFlow(flow) && flow.server === "production")),
   );

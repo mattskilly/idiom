@@ -30,3 +30,7 @@ export async function evidencePath(
     );
   return target;
 }
+
+/** One path segment: no separators, NUL, `.` or `..`. */
+export const safeIdentifier = (value: string) =>
+  value !== "." && value !== ".." && !/[\\/\0]/.test(value);

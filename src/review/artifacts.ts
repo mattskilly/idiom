@@ -37,7 +37,12 @@ import { type CheckTuple, ERRORED_STAGE } from "../checks/types.js";
 import { loadDesignArtifacts } from "../design/artifacts.js";
 import { IdiomError } from "../errors.js";
 import { annotateDeclaredExpectations } from "../findings/settings.js";
-import { type Flow, isPublishedFlow, type WebFlow } from "../schemas/flow.js";
+import {
+  type Flow,
+  isPublishedFlow,
+  type StoryInfo,
+  type WebFlow,
+} from "../schemas/flow.js";
 import type { ColorScheme } from "../schemas/project.js";
 import type { ValidationResult } from "../validation.js";
 import { diffImages } from "../verify/compare.js";
@@ -104,6 +109,8 @@ type StoredMetadata = {
     from?: string[];
     /** Ids the state had before an `idiom upgrade` rename. */
     formerIds?: string[];
+    /** The Storybook story a story state renders. */
+    story?: StoryInfo;
   };
   viewport: { name: string; width: number; height: number };
   colorScheme?: ColorScheme;
@@ -220,6 +227,11 @@ function metadata(value: unknown, path: string): StoredMetadata {
         Array.isArray(item.state.formerIds) &&
         item.state.formerIds.every((id) => typeof id === "string" && id !== "")
       )) ||
+    (item.state.story !== undefined &&
+      (typeof item.state.story !== "object" ||
+        item.state.story === null ||
+        typeof item.state.story.id !== "string" ||
+        typeof item.state.story.title !== "string")) ||
     typeof item.viewport?.name !== "string" ||
     typeof item.viewport.width !== "number" ||
     typeof item.viewport.height !== "number" ||
@@ -954,6 +966,9 @@ export async function loadCaptureRun(options: {
         ...(record.state.formerIds === undefined
           ? {}
           : { formerStates: [...record.state.formerIds] }),
+        ...(record.state.story === undefined
+          ? {}
+          : { story: { ...record.state.story } }),
         ...(record.state.siblingGroup !== undefined
           ? { siblings: `sibling:${record.state.siblingGroup}` }
           : record.state.group !== undefined

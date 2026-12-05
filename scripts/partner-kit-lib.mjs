@@ -1,13 +1,22 @@
 // Pure helpers for scripts/partner-kit.mjs: read the Terminal path from
-// docs/tester-kit.md (each step's documented command and its doc line), build
+// docs/tester-kit.md (each step's documented command and its doc line) and
+// the GitHub-synced start (the workflow on the page it links to), build
 // the argv and environment each step runs with, check `report --show` for
 // leaks from the sample, decide each step and maintain the committed record.
 // No I/O here beyond the arguments each function takes, so
 // test/partner-kit.test.ts covers them offline.
 
+import { parse as parseYaml } from "yaml";
+import {
+  IDIOM_ACTION,
+  isPlanted,
+  parseWorkflowJob,
+} from "./check-pipelines-lib.mjs";
 import { PACKAGE_NAME } from "./first-run-lib.mjs";
+import { markdown } from "./github-action/common.mjs";
 
-export const STEP_IDS = [
+/** The Terminal start's steps, which parseTesterKit reads. */
+export const TERMINAL_STEP_IDS = [
   "quick",
   "verify",
   "rate",
@@ -16,6 +25,7 @@ export const STEP_IDS = [
   "report-show",
   "report-off",
 ];
+export const STEP_IDS = [...TERMINAL_STEP_IDS, "github"];
 export const RECORD_VERSION = 1;
 export const KIT_PATH = "docs/tester-kit.md";
 /** The rating prompt `idiom rate` writes before each key (src/rate/run.ts). */
@@ -71,26 +81,37 @@ function sectionBody(all, heading) {
   return { line: all[start].line, lines };
 }
 
-/** The `sh` fences of some lines: each command line with its doc line. */
-function shellFences(lines) {
+/** The fenced blocks of some lines: language, opening line and raw lines. */
+function fences(lines) {
   const result = [];
   let current;
   for (const { text, line } of lines) {
     const trimmed = text.trim();
     if (current === undefined) {
       const open = /^```(\w*)\s*$/.exec(trimmed);
-      if (open) current = { lang: open[1], lines: [] };
+      if (open) current = { lang: open[1], line, lines: [] };
     } else if (trimmed.startsWith("```")) {
-      if (["sh", "bash", "shell"].includes(current.lang))
-        result.push(current.lines);
+      result.push(current);
       current = undefined;
-    } else if (trimmed !== "" && !trimmed.startsWith("#"))
-      current.lines.push({ text: trimmed, line });
+    } else current.lines.push({ text, line });
   }
   return result;
 }
 
-const drift = (expected, found, line) => ({ drift: { expected, found, line } });
+/** The `sh` fences of some lines: each command line with its doc line. */
+function shellFences(lines) {
+  return fences(lines)
+    .filter((fence) => ["sh", "bash", "shell"].includes(fence.lang))
+    .map((fence) =>
+      fence.lines
+        .map(({ text, line }) => ({ text: text.trim(), line }))
+        .filter(({ text }) => text !== "" && !text.startsWith("#")),
+    );
+}
+
+const drift = (expected, found, line, doc) => ({
+  drift: { expected, found, line, ...(doc ? { doc } : {}) },
+});
 
 /** Finds the step's line among `candidates`, or drift naming what was found. */
 function matchStep(id, candidates, fallbackLine) {
@@ -114,6 +135,23 @@ function matchStep(id, candidates, fallbackLine) {
   );
 }
 
+/** A `### <heading>` under "## Choose your start", and that `##` section. */
+function startSection(all, heading) {
+  const index = all.findIndex(
+    (section) => section.level === 2 && section.heading === "Choose your start",
+  );
+  if (index === -1) return {};
+  const found = all
+    .slice(index + 1)
+    .find(
+      (section, offset, rest) =>
+        section.level === 3 &&
+        section.heading === heading &&
+        rest.slice(0, offset).every((before) => before.level === 3),
+    );
+  return { start: all[index], found };
+}
+
 /**
  * Reads the Terminal path from the tester kit. Each step is the documented
  * line it came from and its 1-based line in the file, or docs drift: what the
@@ -127,25 +165,12 @@ export function parseTesterKit(markdown) {
   let savedDirExample;
 
   // quick: the sh fence under "## Choose your start" → "### Terminal".
-  const start = all.findIndex(
-    (section) => section.level === 2 && section.heading === "Choose your start",
-  );
-  const terminal =
-    start === -1
-      ? undefined
-      : all
-          .slice(start + 1)
-          .find(
-            (section, index, rest) =>
-              section.level === 3 &&
-              section.heading === "Terminal" &&
-              rest.slice(0, index).every((before) => before.level === 3),
-          );
+  const { start, found: terminal } = startSection(all, "Terminal");
   if (!terminal)
     steps.quick = drift(
       '"### Terminal" under "## Choose your start"',
       null,
-      start === -1 ? 1 : all[start].line,
+      start?.line ?? 1,
     );
   else
     steps.quick = matchStep(
@@ -237,6 +262,325 @@ export function parseTesterKit(markdown) {
   }
 
   return { steps, ratingsPath, savedDirExample };
+}
+
+export const GITHUB_SECTION = "GitHub-synced, no terminal";
+/** The page's only variant a local pull request can run: the Action starts the app. */
+export const GITHUB_VARIANT = "Start a static or dev server";
+const WORKFLOW_NAME = /name it `(\.github\/workflows\/[^`]+\.ya?ml)`/;
+const LINK = /\[[^\]]*\]\(([^)\s]+)\)/g;
+
+/**
+ * The repo source of a docs link: `https://idiom.build/docs/<slug>` (with an
+ * optional `#…` or trailing `/`) or a relative `…/site/docs/<slug>.md`.
+ */
+export function docPathForLink(href) {
+  const site = /^https:\/\/idiom\.build\/docs\/([a-z0-9-]+)\/?(?:#.*)?$/.exec(
+    href,
+  );
+  if (site) return `site/docs/${site[1]}.md`;
+  const relative = /^(?:\.\.?\/)*site\/docs\/([a-z0-9-]+)\.md(?:#.*)?$/.exec(
+    href,
+  );
+  return relative ? `site/docs/${relative[1]}.md` : undefined;
+}
+
+const triggers = (on) =>
+  typeof on === "string"
+    ? [on]
+    : Array.isArray(on)
+      ? on
+      : on && typeof on === "object"
+        ? Object.keys(on)
+        : [];
+const indentOf = (text) => /^\s*/.exec(text)[0].length;
+
+/**
+ * Reads the GitHub-synced start: the kit section, the page it links to, the
+ * workflow file name that page gives and its "Start a static or dev server"
+ * workflow. Each problem is drift at its own line, with `doc` naming the file
+ * (the kit or the linked page). `readDoc(path)` returns a repo file's text or
+ * undefined; `actionInputs` are the input names in action.yml.
+ */
+export function parseGithubStart({ kit, readDoc, actionInputs }) {
+  const all = sections(kit);
+  const { start, found: section } = startSection(all, GITHUB_SECTION);
+  if (!section)
+    return drift(
+      `"### ${GITHUB_SECTION}" under "## Choose your start"`,
+      null,
+      start?.line ?? 1,
+      KIT_PATH,
+    );
+  let link;
+  for (const { text, line } of section.lines) {
+    for (const match of text.matchAll(LINK)) {
+      const path = docPathForLink(match[1]);
+      if (path) {
+        link = { text: text.trim(), line, href: match[1], path };
+        break;
+      }
+    }
+    if (link) break;
+  }
+  if (!link)
+    return drift(
+      "a link to the GitHub setup page (https://idiom.build/docs/<page>)",
+      section.lines.find(({ text }) => text.trim() !== "")?.text.trim() ?? null,
+      section.line,
+      KIT_PATH,
+    );
+  const page = readDoc(link.path);
+  if (page === undefined)
+    return drift(
+      `a page at ${link.path} for the link`,
+      link.href,
+      link.line,
+      KIT_PATH,
+    );
+
+  const pageLines = page.split(/\r?\n/);
+  const at = (doc, expected, found, line) => drift(expected, found, line, doc);
+  const title = pageLines.findIndex((text) => /^# /.test(text)) + 1 || 1;
+  const named = pageLines.findIndex((text) => WORKFLOW_NAME.test(text));
+  if (named === -1)
+    return at(
+      link.path,
+      "the workflow file name (name it `.github/workflows/<file>.yml`)",
+      null,
+      title,
+    );
+  const workflowPath = WORKFLOW_NAME.exec(pageLines[named])[1];
+
+  const variant = sectionBody(sections(page), GITHUB_VARIANT);
+  if (!variant)
+    return at(link.path, `section "## ${GITHUB_VARIANT}"`, null, title);
+  const fence = fences(variant.lines).find((block) =>
+    ["yaml", "yml"].includes(block.lang),
+  );
+  if (!fence)
+    return at(
+      link.path,
+      `a yaml workflow under "## ${GITHUB_VARIANT}"`,
+      null,
+      variant.line,
+    );
+  const fenceLines = fence.lines;
+  const firstLine = fenceLines[0]?.line ?? fence.line + 1;
+  const text = fenceLines.map((entry) => entry.text).join("\n");
+  const lineOf = (pattern, from = 0) =>
+    fenceLines.slice(from).find((entry) => pattern.test(entry.text));
+
+  let workflow;
+  try {
+    workflow = parseYaml(text);
+  } catch (error) {
+    return at(link.path, "a workflow that parses", error.message, firstLine);
+  }
+  if (!triggers(workflow?.on).includes("pull_request")) {
+    const onLine = lineOf(/^on:/);
+    return at(
+      link.path,
+      "a workflow that runs on pull_request",
+      onLine?.text.trim() ?? null,
+      onLine?.line ?? firstLine,
+    );
+  }
+  const jobIds = Object.keys(workflow?.jobs ?? {});
+  if (jobIds.length !== 1)
+    return at(
+      link.path,
+      "exactly one job",
+      jobIds.join(", ") || null,
+      lineOf(/^jobs:/)?.line ?? firstLine,
+    );
+  const [jobId] = jobIds;
+  const stepsLine = lineOf(/^\s+steps:/);
+  const usesIndex = fenceLines.findIndex((entry) =>
+    /^\s*-?\s*uses:\s*mattskilly\/idiom@/.test(entry.text),
+  );
+  const job = parseWorkflowJob(text, jobId);
+  if (usesIndex === -1 || !job.ok) {
+    const uses = fenceLines
+      .filter((entry) => /uses:/.test(entry.text))
+      .map((entry) => entry.text.trim());
+    return at(
+      link.path,
+      `a ${IDIOM_ACTION.source} step in the ${jobId} job`,
+      job.ok ? null : job.problems.join("; ") || uses.join("; ") || null,
+      stepsLine?.line ?? firstLine,
+    );
+  }
+  const unsupported = job.value.steps.find(
+    (entry) => entry.kind === "unsupported",
+  );
+  if (unsupported)
+    return at(
+      link.path,
+      "only checkout, setup-node, run and Idiom Action steps",
+      unsupported.reason,
+      stepsLine?.line ?? firstLine,
+    );
+  const action = job.value.steps.find((entry) => entry.kind === "action");
+  const usesLine = fenceLines[usesIndex];
+
+  // Each `with:` key on its own line: the lines of this step deeper than the
+  // `with:` line, up to the next line no deeper than the step's own dash.
+  const stepIndent = indentOf(usesLine.text);
+  const inputLines = {};
+  let withIndent;
+  for (const entry of fenceLines.slice(usesIndex + 1)) {
+    if (entry.text.trim() === "") continue;
+    const indent = indentOf(entry.text);
+    if (indent <= stepIndent) break;
+    if (withIndent === undefined) {
+      if (/^\s*with:\s*$/.test(entry.text)) withIndent = indent;
+      continue;
+    }
+    if (indent <= withIndent) break;
+    const key = /^\s+([A-Za-z0-9_-]+):/.exec(entry.text);
+    if (!key) continue;
+    if (!actionInputs.includes(key[1]))
+      return at(
+        link.path,
+        `an input of the mattskilly/idiom Action (action.yml): ${actionInputs.join(", ")}`,
+        entry.text.trim(),
+        entry.line,
+      );
+    inputLines[key[1]] = entry.line;
+  }
+  if (
+    !inputLines["start-command"] ||
+    !inputLines["ready-url"] ||
+    inputLines.url
+  )
+    return at(
+      link.path,
+      "start-command and ready-url, without url (the Action starts the app)",
+      usesLine.text.trim(),
+      usesLine.line,
+    );
+  const readyText = fenceLines.find(
+    (entry) => entry.line === inputLines["ready-url"],
+  ).text;
+  let port;
+  try {
+    const url = new URL(String(action.with["ready-url"]));
+    if (/^https?:$/.test(url.protocol) && url.port) port = Number(url.port);
+  } catch {}
+  if (!port)
+    return at(
+      link.path,
+      "a ready-url with an explicit port (http://127.0.0.1:<port>/)",
+      readyText.trim(),
+      inputLines["ready-url"],
+    );
+  const startText = fenceLines.find(
+    (entry) => entry.line === inputLines["start-command"],
+  ).text;
+  if (!new RegExp(`(?<!\\d)${port}(?!\\d)`).test(startText))
+    return at(
+      link.path,
+      `a start-command serving the ready-url port ${port}`,
+      startText.trim(),
+      inputLines["start-command"],
+    );
+  return {
+    doc: KIT_PATH,
+    line: link.line,
+    docLine: link.text,
+    linkedDoc: link.path,
+    workflowPath,
+    workflow: {
+      doc: link.path,
+      line: firstLine,
+      text,
+      jobId,
+      ref: action.ref,
+      port,
+      inputLines,
+    },
+  };
+}
+
+/**
+ * The documented workflow with a free port for the example port, on the
+ * start-command and ready-url lines only. Throws when a recorded line no
+ * longer holds the port: a parser bug, not drift.
+ */
+export function githubWorkflowFor(parsed, { port }) {
+  const { workflow } = parsed;
+  const lines = workflow.text.split("\n");
+  const pattern = new RegExp(`(?<!\\d)${workflow.port}(?!\\d)`, "g");
+  for (const name of ["start-command", "ready-url"]) {
+    const index = workflow.inputLines[name] - workflow.line;
+    if (!pattern.test(lines[index] ?? ""))
+      throw new Error(`${name} line has no port ${workflow.port}`);
+    pattern.lastIndex = 0;
+    lines[index] = lines[index].replace(pattern, String(port));
+  }
+  return {
+    text: lines.join("\n"),
+    substitutions: [
+      `a free port for the example port ${workflow.port} (start-command, ready-url)`,
+    ],
+  };
+}
+
+/** A quick-review finding (the Action's normalized shape) that is the planted one. */
+export function isPlantedQuick(finding, regression) {
+  return isPlanted(finding, regression) || finding?.rule === regression.rule;
+}
+
+/** The rule column of each finding bullet in a quick comment. */
+function commentRules(comment) {
+  return (comment ?? "")
+    .split("\n")
+    .map((line) => /^- \*\*[^*]+\*\* · (\S+?): /.exec(line)?.[1])
+    .filter(Boolean);
+}
+
+/**
+ * Whether a rendered quick comment lists the planted rule among its findings.
+ * The comment escapes Markdown (axe:color\-contrast), so the names are
+ * escaped the same way before comparing.
+ */
+export function commentNamesPlanted(comment, regression) {
+  const names = [regression.rule, ...(regression.ruleIds ?? [])].map(markdown);
+  return commentRules(comment).some((rule) => names.includes(rule));
+}
+
+/**
+ * "Fixed" in quick mode, which has no baseline or resolved section: the fix
+ * pass completed without review errors, the comment does not call the review
+ * incomplete or name the planted rule, and no planted finding remains.
+ */
+export function quickFixed(
+  { failed, operationalErrors = [], comment, findings = [] },
+  regression,
+) {
+  if (failed) return { ok: false, note: "the fix pass did not complete" };
+  if (operationalErrors.length > 0)
+    return {
+      ok: false,
+      note: `the fix review was incomplete: ${operationalErrors[0]}`,
+    };
+  if ((comment ?? "").includes("Review incomplete"))
+    return {
+      ok: false,
+      note: "the fix review was incomplete: the comment says Review incomplete",
+    };
+  if (commentNamesPlanted(comment, regression))
+    return {
+      ok: false,
+      note: `the fix comment still names ${regression.rule}`,
+    };
+  if (findings.some((finding) => isPlantedQuick(finding, regression)))
+    return {
+      ok: false,
+      note: `the fix review still finds ${regression.rule}`,
+    };
+  return { ok: true };
 }
 
 /** `npx @mattskilly/idiom …` tokens with the package pinned to the measured release. */
@@ -441,6 +785,7 @@ export const PREREQUISITES = {
   "report-on": ["init"],
   "report-show": ["init", "report-on"],
   "report-off": ["init"],
+  github: [],
 };
 
 /**
@@ -475,9 +820,18 @@ export function evaluateStep({ id, drift, blocked, ok, note }) {
     : { id, result: "failed", note: note ?? "failed" };
 }
 
-/** The run passes only when every step passed. */
-export function overallVerdict(steps) {
-  const missing = STEP_IDS.filter(
+/** The steps `--only` asks for, in STEP_IDS order; none means all. */
+export function selectSteps(only) {
+  if (!only?.length) return [...STEP_IDS];
+  for (const id of only)
+    if (!STEP_IDS.includes(id))
+      throw new Error(`unknown step ${id}; one of ${STEP_IDS.join(", ")}`);
+  return STEP_IDS.filter((id) => only.includes(id));
+}
+
+/** The run passes only when every selected step passed. */
+export function overallVerdict(steps, selected = STEP_IDS) {
+  const missing = selected.filter(
     (id) => !steps.some((step) => step.id === id),
   );
   if (missing.length > 0)
@@ -513,12 +867,15 @@ export function formatTable(run) {
   const resultWidth = Math.max(
     ...run.steps.map((step) => RESULT_WORDS[step.result].length),
   );
+  const docWidth = Math.max(
+    ...run.steps.map((step) => (step.doc ?? KIT_PATH).length),
+  );
   const rows = run.steps.map((step) =>
     [
       step.id.padEnd(idWidth),
       RESULT_WORDS[step.result].padEnd(resultWidth),
       seconds(step.ms).padStart(7),
-      `${KIT_PATH}:${step.line ?? "?"}`.padEnd(KIT_PATH.length + 5),
+      `${step.doc ?? KIT_PATH}:${step.line ?? "?"}`.padEnd(docWidth + 5),
       clip(step.docLine ?? ""),
     ].join("  "),
   );
@@ -534,7 +891,7 @@ export function formatTable(run) {
     ...new Set(run.steps.flatMap((step) => step.substitutions ?? [])),
   ];
   return [
-    `partner-kit: idiom ${run.idiomVersion ?? "?"} (${run.source.kind}), following ${KIT_PATH}`,
+    `partner-kit: idiom ${run.idiomVersion ?? "?"} (${run.source.kind}), following ${KIT_PATH}${run.only ? ` (only ${run.only.join(", ")})` : ""}`,
     ...rows.map((row) => `  ${row}`),
     ...(notes.length > 0 ? ["notes:", ...notes] : []),
     ...(substitutions.length > 0

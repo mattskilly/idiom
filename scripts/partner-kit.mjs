@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Rehearses docs/tester-kit.md ("Your first week with Idiom") as written, for
-// the Terminal start, against a bundled sample app with a planted problem.
+// the Terminal and GitHub-synced starts, against a bundled sample app with a
+// planted problem.
 //
 //   bun run check:partner-kit                       package.json's version from npm
 //   bun run check:partner-kit --version 0.26.0      a given published version
 //   bun run check:partner-kit --tarball <path>      a local npm pack tarball
-//   options: --record <file> (default docs/partner-kit.json), --no-record, --keep
+//   options: --only <step> (repeatable: quick, verify, rate, init, report-on,
+//            report-show, report-off, github), --record <file> (default
+//            docs/partner-kit.json), --no-record, --keep
 //
 // Every command comes from the kit's own code blocks; only the package pin
 // and the documented placeholders (the localhost URL, the example run
@@ -18,6 +21,20 @@
 // every step but `report --show` runs with IDIOM_NO_REPORT=1, and
 // `idiom report` itself never sends. The result is appended to the record.
 //
+// The `github` step follows the kit's "GitHub-synced, no terminal" section to
+// the page it links (site/docs/github-no-terminal.md) and takes that page's
+// "Start a static or dev server" workflow as written: committed to a local
+// sample repo without .idiom (the page says none is needed), run on a local
+// pull request with the planted regression, then again after the planted fix.
+// It reuses check:pipelines' Actions runner (scripts/pipelines/
+// github-action.mjs) and its declared substitutions: no GitHub runner, no
+// upload or comment POST (the comment is rendered with the Action's own
+// renderComment), the Action cloned from github.com/mattskilly/idiom at the
+// workflow's ref and its version input pinned to the measured version
+// (installed from npm by the Action). Only the example port is swapped for a
+// free one. Needs network (npm, the clone, the Action's browser install) and
+// git.
+//
 // Needs network access (the npx fetch, the browser self-install). Each step
 // is spawned as its own process group; on a timeout only that group, by the
 // PID this script spawned, is killed. Never kill by name or pattern: parallel
@@ -25,7 +42,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   cp,
   mkdir,
@@ -36,6 +53,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { arch, cpus, release, tmpdir, totalmem } from "node:os";
 import {
   basename,
@@ -46,8 +64,14 @@ import {
   normalize,
   resolve,
 } from "node:path";
+import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
-import { applyLine, isPlanted } from "./check-pipelines-lib.mjs";
+import { parse as parseYaml } from "yaml";
+import {
+  applyLine,
+  isPlanted,
+  parseWorkflowJob,
+} from "./check-pipelines-lib.mjs";
 import {
   cleanEnvironment,
   PACKAGE_NAME,
@@ -56,22 +80,44 @@ import {
 import {
   appendRun,
   blockedBy,
+  commentNamesPlanted,
   describeLeaks,
   evaluateStep,
   expectedRatings,
   findLeaks,
   forbiddenStrings,
   formatTable,
+  GITHUB_VARIANT,
+  githubWorkflowFor,
+  isPlantedQuick,
   KIT_PATH,
   keyFor,
   overallVerdict,
+  parseGithubStart,
   parseTesterKit,
   ptyArgv,
+  quickFixed,
   RATE_PROMPT_TEXT,
   STEP_IDS,
+  selectSteps,
   stepCommand,
   stepEnvironment,
+  TERMINAL_STEP_IDS,
 } from "./partner-kit-lib.mjs";
+import {
+  buildSampleOrigin,
+  commitLine,
+  git,
+  isolatedHome,
+  sampleRepo,
+  stepper,
+} from "./pipelines/common.mjs";
+import {
+  cloneAction,
+  commitWorkflow,
+  pullRequestRunner,
+  runnerSubstitutions,
+} from "./pipelines/github-action.mjs";
 import { runInteractive, runStep, stepNote } from "./process-step.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
@@ -83,6 +129,7 @@ const { values: args } = parseArgs({
   options: {
     version: { type: "string" },
     tarball: { type: "string" },
+    only: { type: "string", multiple: true },
     record: { type: "string" },
     "no-record": { type: "boolean", default: false },
     keep: { type: "boolean", default: false },
@@ -93,6 +140,14 @@ if (args.version && args.tarball) {
   console.error("partner-kit: pass --version or --tarball, not both");
   process.exit(2);
 }
+let selected;
+try {
+  selected = selectSteps(args.only);
+} catch (error) {
+  console.error(`partner-kit: ${error.message}`);
+  process.exit(2);
+}
+const terminalSelected = TERMINAL_STEP_IDS.some((id) => selected.includes(id));
 if (process.platform === "win32") {
   console.error(
     "partner-kit: needs script(1) for the rate step: macOS or Linux",
@@ -171,6 +226,17 @@ async function readJson(path) {
 
 const kitText = await readFile(join(repositoryRoot, KIT_PATH), "utf8");
 const kit = parseTesterKit(kitText);
+kit.steps.github = parseGithubStart({
+  kit: kitText,
+  readDoc: (path) =>
+    existsSync(join(repositoryRoot, path))
+      ? readFileSync(join(repositoryRoot, path), "utf8")
+      : undefined,
+  actionInputs: Object.keys(
+    parseYaml(readFileSync(join(repositoryRoot, "action.yml"), "utf8"))
+      ?.inputs ?? {},
+  ),
+});
 
 const nodeBin = dirname(process.execPath);
 if (!existsSync(join(nodeBin, "npx"))) {
@@ -206,23 +272,26 @@ await writeFile(base.npm_config_userconfig, "");
 const fixtureRoot = join(repositoryRoot, "scripts", "fixtures", "pipelines");
 const regression = await readJson(join(fixtureRoot, "regression.json"));
 const app = join(root, "work", "app");
-// The kit's Terminal start runs from a directory without Idiom
-// configuration, so the sample's own .idiom/ (used by the build setups) stays
-// behind; `init --yes` creates one later, as the kit says.
-await cp(join(fixtureRoot, "app"), app, {
-  recursive: true,
-  filter: (source) => basename(source) !== ".idiom",
-});
 const plantedFile = join(app, regression.file);
-await writeFile(
-  plantedFile,
-  applyLine(
-    await readFile(plantedFile, "utf8"),
-    regression.line,
-    regression.regression,
-  ),
-);
-const pageHtml = await readFile(join(app, "public", "index.html"), "utf8");
+let pageHtml;
+if (terminalSelected) {
+  // The kit's Terminal start runs from a directory without Idiom
+  // configuration, so the sample's own .idiom/ (used by the build setups)
+  // stays behind; `init --yes` creates one later, as the kit says.
+  await cp(join(fixtureRoot, "app"), app, {
+    recursive: true,
+    filter: (source) => basename(source) !== ".idiom",
+  });
+  await writeFile(
+    plantedFile,
+    applyLine(
+      await readFile(plantedFile, "utf8"),
+      regression.line,
+      regression.regression,
+    ),
+  );
+  pageHtml = await readFile(join(app, "public", "index.html"), "utf8");
+}
 
 const results = {};
 const steps = [];
@@ -237,13 +306,17 @@ let originalFindings = [];
 /** Records one step: its doc line, the command run and the result. */
 function record(id, outcome, extra = {}) {
   const parsed = kit.steps[id];
+  const doc = parsed.drift ? parsed.drift.doc : parsed.doc;
   const step = {
     ...outcome,
+    ...(doc && doc !== KIT_PATH ? { doc } : {}),
     line: parsed.drift ? parsed.drift.line : parsed.line,
     docLine: parsed.drift ? (parsed.drift.found ?? null) : parsed.docLine,
     ms: Math.round(extra.ms ?? 0),
     ...(extra.command ? { command: extra.command } : {}),
     ...(extra.substitutions ? { substitutions: extra.substitutions } : {}),
+    ...(extra.subSteps ? { subSteps: extra.subSteps } : {}),
+    ...(extra.evidence ? { evidence: extra.evidence } : {}),
   };
   results[id] = step;
   steps.push(step);
@@ -260,6 +333,7 @@ const shown = (argv) =>
  * without running. `check` turns the process result into { ok, note }.
  */
 async function step(id, { run, check }) {
+  if (!selected.includes(id)) return;
   const blocked = blockedBy(id, kit.steps[id], results);
   if (blocked) {
     record(
@@ -305,8 +379,170 @@ const findingsOf = async (summary) => {
   return Array.isArray(findings) ? findings : undefined;
 };
 
+/** A free local port: listen on 0, read it, close. */
+async function freePort() {
+  const server = createNetServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  await new Promise((done) => server.close(() => done()));
+  return port;
+}
+
+/**
+ * GitHub-synced start: the page's "Start a static or dev server" workflow as
+ * written, run on a local pull request through check:pipelines' runner.
+ */
+async function githubStep() {
+  const id = "github";
+  const parsed = kit.steps.github;
+  const blocked = blockedBy(id, parsed, results);
+  if (blocked) {
+    record(
+      id,
+      blocked.result === "docs-drift"
+        ? evaluateStep({ id, drift: blocked })
+        : evaluateStep({ id, blocked: blocked.note }),
+    );
+    return;
+  }
+  console.log(`partner-kit: ${id} — ${parsed.docLine}`);
+  const started = performance.now();
+  const subSteps = [];
+  const evidence = {
+    workflow: `${parsed.linkedDoc}:${parsed.workflow.line}`,
+    actionRef: parsed.workflow.ref,
+  };
+  let substitutions = [];
+  const finish = (verdict) =>
+    record(id, evaluateStep({ id, ...verdict }), {
+      ms: performance.now() - started,
+      command: `${parsed.workflowPath} (${GITHUB_VARIANT}) via run.mjs on a local pull request`,
+      substitutions,
+      subSteps: subSteps.map(({ id: subId, ms, ok, note }) => ({
+        id: subId,
+        ms,
+        ok,
+        ...(note ? { note } : {}),
+      })),
+      evidence,
+    });
+  if (!idiomVersion)
+    return finish({
+      ok: false,
+      note: "cannot tell the tarball's version for the Action's version input",
+    });
+  const fail = (reason) => {
+    throw Object.assign(new Error(reason), { partial: true });
+  };
+  try {
+    const context = {
+      root: join(root, "github"),
+      evidenceRoot: join(root, "evidence"),
+      nodeBin,
+      lang: process.env.LANG,
+      term: process.env.TERM,
+      prefix: base.npm_config_prefix,
+      regression,
+      idiomVersion,
+      actionRepository: "mattskilly/idiom",
+    };
+    await mkdir(context.root, { recursive: true });
+    context.originPath = await buildSampleOrigin({
+      root: context.root,
+      fixtureApp: join(fixtureRoot, "app"),
+      regression,
+      env: base,
+      exclude: [".idiom"],
+    });
+    const home = await isolatedHome(context, "partner-kit-github");
+    const runStepFor = stepper(home, subSteps);
+    const repo = await sampleRepo(context, home, "main");
+    const workflow = githubWorkflowFor(parsed, { port: await freePort() });
+    const job = parseWorkflowJob(workflow.text, parsed.workflow.jobId);
+    if (!job.ok) throw new Error(job.problems.join("; "));
+    const actionStep = job.value.steps.find((entry) => entry.kind === "action");
+    substitutions = [
+      ...runnerSubstitutions(idiomVersion, "the Action's default `latest`"),
+      ...workflow.substitutions,
+      "the sample repo without .idiom, as the page says a project needs none",
+    ];
+    const mainSha = await commitWorkflow({
+      repo,
+      home,
+      workflowPath: parsed.workflowPath,
+      workflowText: workflow.text,
+      branch: regression.branch,
+    });
+    const action = await cloneAction({
+      context,
+      home,
+      step: runStepFor,
+      ref: actionStep.ref,
+    });
+    if (!action.ok) return finish({ ok: false, note: subSteps.at(-1)?.note });
+    evidence.actionSha = action.actionSha;
+    const pass = pullRequestRunner({
+      context,
+      home,
+      step: runStepFor,
+      steps: subSteps,
+      repo,
+      job: job.value,
+      actionDir: action.actionDir,
+      actionYml: action.actionYml,
+      actionStep,
+      mainSha,
+      fail,
+    });
+    const firstFailure = () =>
+      subSteps.find((entry) => !entry.ok)?.note ?? "a sub-step failed";
+
+    const first = await pass(
+      "regression",
+      git(repo, ["rev-parse", "HEAD"], home.env),
+    );
+    if (first.failed)
+      return finish({
+        ok: false,
+        note: `regression pass: ${firstFailure()}`,
+      });
+    const named = commentNamesPlanted(first.comment, regression);
+    const found = first.findings.some((finding) =>
+      isPlantedQuick(finding, regression),
+    );
+    const caught = named && found;
+    evidence.caught = caught;
+    evidence.commentExcerpt = first.comment.slice(0, 1200);
+
+    const fixedHead = await commitLine(
+      repo,
+      home,
+      regression,
+      regression.regression,
+      regression.fix,
+      regression.fixMessage,
+    );
+    const second = await pass("fix", fixedHead);
+    const fixed = quickFixed(second, regression);
+    evidence.fixed = fixed.ok;
+    if (!caught)
+      return finish({
+        ok: false,
+        note: named
+          ? `the regression result has no ${regression.rule} finding`
+          : `the regression comment does not name ${regression.rule}`,
+      });
+    if (second.failed)
+      return finish({ ok: false, note: `fix pass: ${firstFailure()}` });
+    return finish(fixed);
+  } catch (error) {
+    if (!error.partial) console.error(error);
+    return finish({ ok: false, note: error.message });
+  }
+}
+
 try {
-  sample = await serve(join(app, "public"));
+  if (terminalSelected) sample = await serve(join(app, "public"));
 
   // Terminal start: the one-line quick review shows the planted finding.
   await step("quick", {
@@ -449,7 +685,9 @@ try {
         : { ok: false, note: "project.json report is not false" },
   });
 
-  const decision = overallVerdict(steps);
+  if (selected.includes("github")) await githubStep();
+
+  const decision = overallVerdict(steps, selected);
   const run = {
     measuredAt: new Date().toISOString(),
     idiomVersion,
@@ -474,6 +712,7 @@ try {
       node: process.version,
       npm: toolVersion(join(nodeBin, "npm"), base),
     },
+    only: args.only?.length ? selected : undefined,
     steps: STEP_IDS.map((id) => results[id]).filter(Boolean),
     passed: decision.passed,
     failure: decision.failure,

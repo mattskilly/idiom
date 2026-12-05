@@ -4,8 +4,11 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { parse as parseYaml } from "yaml";
 // @ts-expect-error The build-setup helpers are plain Node ESM without declarations.
 import * as lib from "../scripts/check-pipelines-lib.mjs";
+// @ts-expect-error The build-setup drivers are plain Node ESM without declarations.
+import { INPUT_ENV } from "../scripts/pipelines/github-action.mjs";
 // @ts-expect-error The step runner is plain Node ESM without declarations.
 import { runStep, stepNote } from "../scripts/process-step.mjs";
 import { githubWriter, PR_DISCOVERY } from "../src/wiring/github.js";
@@ -624,4 +627,25 @@ describe("release docs", () => {
     ).scripts;
     expect(scripts["check:pipelines"]).toBe("node scripts/check-pipelines.mjs");
   });
+});
+
+test("the local Actions runner maps every action.yml input as the Action does", () => {
+  const action = parseYaml(
+    readFileSync(join(import.meta.dirname, "..", "action.yml"), "utf8"),
+  );
+  const env = action.runs.steps.find(
+    (step: { id?: string }) => step.id === "run",
+  ).env;
+  const expected = Object.fromEntries(
+    Object.entries(env as Record<string, string>).flatMap(([name, value]) => {
+      const input = /^\$\{\{ inputs\.([a-z-]+) \}\}$/.exec(value)?.[1];
+      return input ? [[input, name]] : [];
+    }),
+  );
+  expect(
+    Object.keys(action.inputs)
+      .filter((name) => name !== "token")
+      .sort(),
+  ).toEqual(Object.keys(expected).sort());
+  expect(INPUT_ENV).toEqual(expected);
 });

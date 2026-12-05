@@ -138,6 +138,7 @@ test("legibility and layout precision sweep over the gate and field apps", {
             raggedRow: true,
             controlGap: true,
             negativeSpacing: true,
+            componentContent: false,
             toolbarLayout: true,
           },
           textOcclusion: true,

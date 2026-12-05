@@ -1572,6 +1572,25 @@ test("toolbar-layout states its law and each learned toolbar law in the craft br
   );
 });
 
+test("a component-content law states itself in the craft brief", () => {
+  expect(
+    craft({
+      componentContent: {
+        scopes: [
+          {
+            name: "Cards show an icon and name; previews only on hover.",
+            selector: ".card",
+            allow: ["icon", "text"],
+            hoverOnly: ["image"],
+          },
+        ],
+      },
+    }).flat(),
+  ).toContain(
+    "- Cards show an icon and name; previews only on hover: items of .card show only icon, text at rest; image only on hover or focus (component-content).",
+  );
+});
+
 test("the brief states its precedence and ends with the whole Idiom design floor", async () => {
   const directory = await project();
   const brief = await contextCommand({

@@ -1,6 +1,8 @@
+import { tupleCoordinateKey } from "../baseline/coordinate.js";
 import type { Finding } from "../schemas/finding.js";
 import { severityRank as sharedSeverityRank } from "../schemas/severity.js";
 import { normalizeSelectorHint } from "./fingerprint.js";
+import type { FindingGroup } from "./groups.js";
 import {
   affectedCounts,
   comparePriority,
@@ -219,5 +221,24 @@ export function categoryCounts(
     (left, right) =>
       right.findings - left.findings ||
       left.category.localeCompare(right.category),
+  );
+}
+
+/**
+ * Issues for a stored run's persisted groups, ranked without the live
+ * check's primary-action context.
+ */
+export function storedRunIssues(
+  groups: readonly FindingGroup[],
+  findings: readonly Finding[],
+): CheckIssue[] {
+  return collapseIssues(
+    groups.map((group) => ({
+      ...group,
+      selector: findings.find((finding) => finding.id === group.representative)
+        ?.verification.params?.selector as string | undefined,
+      coordinates: group.coordinates.map(tupleCoordinateKey),
+    })),
+    new Set(),
   );
 }

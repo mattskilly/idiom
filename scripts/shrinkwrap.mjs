@@ -145,6 +145,12 @@ export function shrinkwrapFromBunLock(lockText, packageJson) {
     ...(packageJson.dependencies
       ? { dependencies: packageJson.dependencies }
       : {}),
+    ...(packageJson.peerDependencies
+      ? { peerDependencies: packageJson.peerDependencies }
+      : {}),
+    ...(packageJson.peerDependenciesMeta
+      ? { peerDependenciesMeta: packageJson.peerDependenciesMeta }
+      : {}),
     ...(packageJson.bin ? { bin: packageJson.bin } : {}),
     ...(packageJson.engines ? { engines: packageJson.engines } : {}),
   };

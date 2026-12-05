@@ -397,6 +397,9 @@ export async function writeTupleArtifacts(options: {
       ...(tuple.state.formerIds === undefined
         ? {}
         : { formerIds: tuple.state.formerIds }),
+      ...("story" in tuple.state && tuple.state.story !== undefined
+        ? { story: tuple.state.story }
+        : {}),
     },
     ...(combination === undefined
       ? {}

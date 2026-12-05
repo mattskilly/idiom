@@ -11,7 +11,7 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "api", "site/*.ts"],
+  "include": ["src", "test", "types", "api", "site/*.ts"],
   "exclude": [
     "test/fixtures/gate-app",
     "test/fixtures/builder-app",

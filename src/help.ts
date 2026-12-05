@@ -27,7 +27,15 @@ export const HELP_GROUPS: readonly {
 }[] = [
   {
     title: "Setup",
-    commands: ["start", "init", "validate", "doctor", "reference", "design"],
+    commands: [
+      "start",
+      "init",
+      "record",
+      "validate",
+      "doctor",
+      "reference",
+      "design",
+    ],
   },
   {
     title: "Daily loop",
@@ -92,6 +100,7 @@ export const COMMAND_EXAMPLES: Record<
     "idiom fix booking",
     "idiom fix booking --dry-run  # print the repair prompt only",
     "idiom fix booking --top 3 --max-rounds 2",
+    "idiom fix --from 2026-12-04T10-00-00-000Z-live  # plan from a stored run, no capture",
   ],
   decide: [
     "idiom decide --list",

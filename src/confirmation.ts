@@ -58,6 +58,12 @@ export type InitConfirmationRequest =
   | { kind: "offer-report-consent"; prompt: string; path: string }
   | { kind: "offer-state-id-rename"; prompt: string; path: string }
   | {
+      kind: "apply-recorded-flow";
+      prompt: string;
+      path: string;
+      diff: string;
+    }
+  | {
       kind: "apply-state-id-rename";
       prompt: string;
       path: string;

@@ -195,6 +195,8 @@ export const runRecordSchema = z
       })
       .strict()
       .optional(),
+    /** A Playwright storage state was loaded; never its path or contents. */
+    storageState: z.literal(true).optional(),
     probe: z
       .object({
         policy: z.enum(["once-per-state", "everywhere", "unsupported"]),

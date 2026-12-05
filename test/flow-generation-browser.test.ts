@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 import { expect, test } from "vitest";
 import { createBrowserLauncher } from "../src/capture/browser.js";
 import { captureCommand } from "../src/commands/capture.js";
-import { initProject } from "../src/commands/init.js";
+import { initProject, initSummaryLines } from "../src/commands/init.js";
 import { validateCommand } from "../src/commands/validate.js";
 import { openFlowBrowser } from "../src/flows/browser.js";
 import { discoverFlowRoutes } from "../src/flows/discover.js";
@@ -449,11 +449,26 @@ test("init --flows omits actual non-HTML documents, including filesystem and set
     } finally {
       await live.close();
     }
-    await initProject({ project: f.directory, flows: true, yes: true });
+    // A Playwright setup project's storage state is proposed for the flow.
+    await writeFile(
+      join(f.directory, "playwright.config.ts"),
+      "const authFile = path.join(__dirname, 'playwright/.auth/user.json');\nexport default { projects: [{ name: 'setup' }, { use: { storageState: authFile } }] };\n",
+    );
+    const result = await initProject({
+      project: f.directory,
+      flows: true,
+      yes: true,
+    });
     const generated = flowSchema.parse(
       JSON.parse(
         await readFile(join(f.directory, ".idiom/flows/site.json"), "utf8"),
       ),
+    );
+    expect(generated.target).toMatchObject({
+      storageState: "playwright/.auth/user.json",
+    });
+    expect(initSummaryLines(result)).toContain(
+      "Create or refresh it with your Playwright auth setup: npx playwright test --project setup",
     );
     const urls = generated.states.map((state) => state.url);
     expect(urls).toEqual(expect.arrayContaining(["/mime-index", "/no-h1"]));

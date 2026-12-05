@@ -16,6 +16,17 @@ import {
   type UnattendedMode,
 } from "./condition.js";
 import {
+  type ConditionGroup,
+  conditionGroup,
+  conditionMarker,
+  groupTitle,
+  isMemberMarkerKey,
+  markerKey,
+  naturalIdCompare,
+  reasonOf,
+  renderGroupBody,
+} from "./group.js";
+import {
   type ConditionEntry,
   conditionStorePath,
   recordConditions,
@@ -34,7 +45,14 @@ export type UnattendedConfig = {
 export type ConditionOutcome = {
   key: string;
   ticket?: string | undefined;
-  kind: "created" | "updated" | "unchanged" | "cleared" | "skipped" | "error";
+  kind:
+    | "created"
+    | "updated"
+    | "unchanged"
+    | "cleared"
+    | "superseded"
+    | "skipped"
+    | "error";
   message?: string | undefined;
 };
 
@@ -57,9 +75,7 @@ export type ConditionReport = {
 /** The outcome message of an advisory condition. */
 export const ADVISORY_NOT_FILED = "advisory; recorded for idiom doctor";
 
-export function conditionMarker(key: string): string {
-  return `<!-- idiom-condition: ${key} -->`;
-}
+export { conditionMarker };
 
 function renderBody(condition: Condition, entry: ConditionEntry): string {
   return [
@@ -204,11 +220,27 @@ export async function reportConditions(options: {
         kind: "skipped",
         message: ADVISORY_NOT_FILED,
       });
-  const filed = observed.filter((condition) => condition.advisory !== true);
+  const filedAll = observed.filter((condition) => condition.advisory !== true);
+  // One ticket per cause: conditions that share a flow, cause and fix file
+  // as one group ticket; the store stays per state so clearing stays exact.
+  const groups = new Map<string, ConditionGroup>();
+  const filed: Condition[] = [];
+  for (const condition of filedAll) {
+    const group = conditionGroup(condition);
+    if (group === undefined) filed.push(condition);
+    else groups.set(group.key, group);
+  }
+  // A run that only clears still updates or clears its group's ticket.
+  for (const entry of recorded.resolved) {
+    const group = conditionGroup(entry);
+    if (group !== undefined && entry.ticket !== undefined)
+      groups.set(group.key, group);
+  }
   const withTicket = recorded.resolved.filter(
-    (entry) => entry.ticket !== undefined,
+    (entry) =>
+      entry.ticket !== undefined && conditionGroup(entry) === undefined,
   );
-  if (filed.length === 0 && withTicket.length === 0)
+  if (filedAll.length === 0 && withTicket.length === 0 && groups.size === 0)
     return { conditions, outcomes, messages, storePath };
 
   let tracker: AutobuildTracker | undefined = options.tracker;
@@ -230,7 +262,7 @@ export async function reportConditions(options: {
     }
   }
   if (tracker === undefined || options.file === false) {
-    for (const condition of filed)
+    for (const condition of filedAll)
       outcomes.push({ key: condition.key, kind: "skipped" });
     return { conditions, outcomes, messages, storePath };
   }
@@ -318,6 +350,30 @@ export async function reportConditions(options: {
       );
     }
   }
+  for (const group of groups.values()) {
+    try {
+      await fileGroup({
+        tracker,
+        group,
+        entries: recorded.entries,
+        mode: options.mode,
+        now,
+        label,
+        labels,
+        triageState,
+        listed,
+        tickets,
+        outcomes,
+        messages,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      outcomes.push({ key: group.key, kind: "error", message });
+      messages.push(
+        `idiom ${options.mode}: could not file ${group.key}: ${message}`,
+      );
+    }
+  }
   for (const entry of withTicket) {
     try {
       const ticket = await tracker.show(entry.ticket as string);
@@ -344,4 +400,138 @@ export async function reportConditions(options: {
     );
   }
   return { conditions, outcomes, messages, storePath };
+}
+
+/**
+ * File, update or clear one group's ticket from the store's open members.
+ * Older per-state tickets for the same cause are adopted: one is kept and
+ * retitled, the rest get a `Superseded:` line. None is deleted or moved.
+ */
+async function fileGroup(options: {
+  tracker: AutobuildTracker;
+  group: ConditionGroup;
+  entries: readonly ConditionEntry[];
+  mode: UnattendedMode;
+  now: Date;
+  label: string;
+  labels: readonly string[];
+  triageState: string | undefined;
+  listed: { tickets?: TrackerTicket[] };
+  tickets: Map<string, string>;
+  outcomes: ConditionOutcome[];
+  messages: string[];
+}): Promise<void> {
+  const { tracker, group, outcomes } = options;
+  const members = options.entries.filter(
+    (entry) => conditionGroup(entry)?.key === group.key,
+  );
+  const open = members.filter((entry) => entry.resolvedAt === undefined);
+  const candidates = new Map<string, TrackerTicket>();
+  const consider = (ticket: TrackerTicket | undefined) => {
+    if (ticket === undefined || ticket.resolved) return;
+    if (ticket.body.includes("\nSuperseded: ")) return;
+    const key = markerKey(ticket.body);
+    if (key === undefined) return;
+    if (key !== group.key && !isMemberMarkerKey(group, key)) return;
+    candidates.set(ticket.ref.id, ticket);
+  };
+  for (const id of new Set(members.flatMap((entry) => entry.ticket ?? [])))
+    consider(await tracker.show(id));
+  options.listed.tickets ??= await tracker.listLabelled(options.label);
+  for (const ticket of options.listed.tickets) consider(ticket);
+  const ordered = [...candidates.values()].sort((left, right) =>
+    naturalIdCompare(left.ref.id, right.ref.id),
+  );
+  const kept =
+    ordered.find((ticket) => markerKey(ticket.body) === group.key) ??
+    ordered[0];
+  const remember = (id: string) => {
+    for (const member of members) options.tickets.set(member.key, id);
+  };
+
+  if (open.length === 0) {
+    // Every state cleared: note it on every open candidate, the kept one and
+    // any older per-state ticket not yet adopted, as per-state filing did.
+    if (kept === undefined) return;
+    remember(kept.ref.id);
+    const last = [...members].sort((left, right) =>
+      (right.resolvedAt ?? "").localeCompare(left.resolvedAt ?? ""),
+    )[0];
+    const line = `Cleared: ${(last?.resolvedAt ?? options.now.toISOString()).slice(0, 10)} by idiom ${last?.resolvedBy ?? options.mode}`;
+    for (const ticket of ordered) {
+      if (ticket.body.includes("Cleared: ")) continue;
+      await tracker.update({
+        id: ticket.ref.id,
+        body: `${ticket.body.trimEnd()}\n\n${line}\n`,
+        labels: ticket.labels,
+      });
+      outcomes.push({
+        key:
+          ticket.ref.id === kept.ref.id
+            ? group.key
+            : (markerKey(ticket.body) ?? group.key),
+        ticket: ticket.ref.id,
+        kind: "cleared",
+      });
+    }
+    return;
+  }
+
+  const body = renderGroupBody(group, open, options.mode);
+  const first = [...open].sort((left, right) =>
+    (left.state ?? "").localeCompare(right.state ?? ""),
+  )[0] as ConditionEntry;
+  const title = groupTitle(group, reasonOf(first));
+  let keptId: string;
+  if (kept !== undefined) {
+    keptId = kept.ref.id;
+    const retitle = markerKey(kept.body) !== group.key;
+    if (kept.body === body && !retitle)
+      outcomes.push({ key: group.key, ticket: keptId, kind: "unchanged" });
+    else {
+      await tracker.update({
+        id: keptId,
+        body,
+        labels: [...new Set([...kept.labels, ...options.labels])],
+        ...(retitle ? { title } : {}),
+      });
+      outcomes.push({ key: group.key, ticket: keptId, kind: "updated" });
+    }
+  } else {
+    if (options.triageState === undefined) {
+      outcomes.push({
+        key: group.key,
+        kind: "skipped",
+        message: "no ticket state has the triage role",
+      });
+      options.messages.push(
+        `idiom ${options.mode}: could not file ${group.key}: no autobuild ticket state has the triage role`,
+      );
+      return;
+    }
+    const created = await tracker.create({
+      title,
+      body,
+      state: options.triageState,
+      labels: options.labels,
+    });
+    keptId = created.ref.id;
+    outcomes.push({ key: group.key, ticket: keptId, kind: "created" });
+  }
+  remember(keptId);
+  const date = options.now.toISOString().slice(0, 10);
+  for (const ticket of ordered) {
+    if (ticket.ref.id === keptId) continue;
+    await tracker.update({
+      id: ticket.ref.id,
+      body: `${ticket.body.trimEnd()}\n\nSuperseded: ${date} by ${keptId} (one ticket per cause: ${group.key})\n`,
+      labels: ticket.labels,
+    });
+    outcomes.push({
+      key: markerKey(ticket.body) ?? group.key,
+      ticket: ticket.ref.id,
+      kind: "superseded",
+      message: `superseded by ${keptId}`,
+    });
+  }
 }

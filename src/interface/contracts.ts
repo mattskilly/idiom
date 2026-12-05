@@ -4,6 +4,7 @@
  * src/interface/surfaces.ts classifies them for the contract test.
  */
 import { z } from "zod";
+import { GATE_VERDICT_KINDS } from "../doctor/gate-verdicts.js";
 import { SURFACE_IDS, SURFACE_STATUSES } from "../doctor/surfaces.js";
 import { findingSeveritySchema } from "../schemas/severity.js";
 import { INTERFACE_VERSION } from "./version.js";
@@ -83,11 +84,135 @@ export const doctorReportContract = z.looseObject({
       }),
     )
     .optional(),
+  /** Figma variables changed since `system --learn`; advisory, never affects `ok`. */
+  figmaDrift: z
+    .array(
+      z.looseObject({
+        status: z.enum(["skipped", "current", "drifted"]),
+        fileKey: z.string(),
+        source: z.string(),
+        version: z.string().optional(),
+        learnedVersion: z.string().optional(),
+        note: z.string().optional(),
+        question: z.string().optional(),
+        command: z.string().optional(),
+        runId: z.string().optional(),
+        changes: z
+          .array(
+            z.looseObject({
+              change: z.enum(["changed", "added", "removed"]),
+              name: z.string(),
+              key: z.string(),
+              theme: z.string().optional(),
+              kind: z.string(),
+              old: z.string().optional(),
+              new: z.string().optional(),
+              uses: z.number().optional(),
+            }),
+          )
+          .optional(),
+      }),
+    )
+    .optional(),
 });
 
 /** `idiom doctor --json`. */
 export const doctorJsonContract = doctorReportContract.extend({
   interfaceVersion: z.literal(INTERFACE_VERSION),
+});
+
+/** `idiom doctor --gate --json`: will the build gate run here, and what would it do. */
+export const doctorGateJsonContract = z.looseObject({
+  interfaceVersion: z.literal(INTERFACE_VERSION),
+  ready: z.boolean(),
+  verdict: z.looseObject({
+    kind: z.enum(GATE_VERDICT_KINDS),
+    line: z.string(),
+    fix: z.string().optional(),
+  }),
+  wiring: z.looseObject({
+    sources: z.array(
+      z.looseObject({
+        source: z.enum(["autobuild", "github-action"]),
+        path: z.string(),
+        command: z.string(),
+        resolves: z.enum(["idiom-cli", "wrapper"]),
+        runsGate: z.boolean(),
+        label: z.string().optional(),
+        listed: z.boolean().optional(),
+        step: z.boolean().optional(),
+        stepKind: z.string().optional(),
+        skill: z.string().optional(),
+      }),
+    ),
+    problems: z.array(z.string()),
+  }),
+  wrapper: z
+    .looseObject({
+      command: z.string(),
+      outcome: z.enum(["accepts", "refuses", "timeout", "error"]),
+      exitCode: z.number().optional(),
+      message: z.string().optional(),
+      output: z.string().optional(),
+      ms: z.number(),
+    })
+    .optional(),
+  plan: z.union([
+    z.looseObject({
+      base: z.string(),
+      baseReason: z.string().optional(),
+      skipped: z.boolean(),
+      changedUiFiles: z.array(
+        z.looseObject({
+          path: z.string(),
+          kind: z.string().optional(),
+          states: z.array(z.string()),
+        }),
+      ),
+      flows: z.array(z.string()),
+      states: z.array(
+        z.looseObject({
+          flow: z.string(),
+          state: z.string(),
+          rank: z.string(),
+        }),
+      ),
+      notCovered: z.array(z.string()),
+      estimateMs: z.number().optional(),
+      budgetMs: z.number().optional(),
+      noHistory: z.boolean().optional(),
+      overBudget: z.boolean(),
+      skippedWork: z.number(),
+      baselines: z.array(
+        z.looseObject({
+          flow: z.string(),
+          baseline: z.boolean(),
+          comparison: z.string().optional(),
+        }),
+      ),
+    }),
+    z.looseObject({ error: z.string(), hint: z.string().optional() }),
+  ]),
+  server: z
+    .looseObject({
+      ok: z.boolean(),
+      ms: z.number(),
+      failure: z
+        .looseObject({
+          step: z.string(),
+          detail: z.string().optional(),
+          hint: z.string().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  problems: z.array(
+    z.looseObject({
+      kind: z.enum(GATE_VERDICT_KINDS),
+      line: z.string(),
+      fix: z.string().optional(),
+    }),
+  ),
 });
 
 /** The once-per-session newer-version notice (src/update/notice.ts). */

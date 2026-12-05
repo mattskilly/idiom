@@ -244,6 +244,10 @@ export type BrowserTuple = CaptureHooks & {
   viewport: SelectedViewport;
   colorScheme?: SelectedColorScheme | undefined;
   navigationUrl: string;
+  /** Absolute path of a Playwright storage state loaded into the context. */
+  storageState?: string | undefined;
+  /** Flow `target.loginUrl`: landing on it means the session expired. */
+  loginUrl?: string | undefined;
   /** Flow-resolved `hideWebdriver`; falls back to `capture.hideWebdriver`. */
   hideWebdriver?: boolean | undefined;
   /** Flow `explicitDismiss`: modals the dismissal probe does not click outside. */

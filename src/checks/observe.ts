@@ -602,6 +602,11 @@ export type ObserveOptions = {
   legibility?: LegibilityOptions | undefined;
   /** Record `textOcclusions`: text covered by an opaque element above it. */
   textOcclusion?: boolean | undefined;
+  /**
+   * Record the compact accessibility tree (`a11yTree`), skipping subtrees
+   * matching `ignore`. Read by capture/page.ts, not observePage.
+   */
+  a11yTree?: { ignore: string[] } | undefined;
   /** Regions judged by the empty-state check (resolved at capture time). */
   emptyState?:
     | {
@@ -2915,6 +2920,12 @@ async function observeWithTokens(
                 })),
               toolbarScopes: markMatches
                 .filter(({ mark }) => mark.purpose === "toolbar-scope")
+                .map(({ mark, elements }) => ({
+                  selector: mark.selector,
+                  elements,
+                })),
+              contentScopes: markMatches
+                .filter(({ mark }) => mark.purpose === "content-scope")
                 .map(({ mark, elements }) => ({
                   selector: mark.selector,
                   elements,

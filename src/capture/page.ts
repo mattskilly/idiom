@@ -16,10 +16,12 @@ import type {
 } from "../checks/types.js";
 import { inventoryBlankMedia } from "../checks/visual-blank-dom.js";
 import { classifyDocument } from "../document.js";
+import { STORY_ROOT } from "../storybook/index.js";
 import {
   applyStressSubstitution,
   isSubstitutionProfile,
 } from "../stress/dom.js";
+import { captureA11yTree } from "./a11y-tree.js";
 import { settleAnimations } from "./animation-settle.js";
 import { ExplanationCollector, mergeExplanations } from "./explanations.js";
 import {
@@ -35,6 +37,7 @@ import {
   fullPageSize,
   withScreenshotGeometry,
 } from "./screenshot.js";
+import { SignedOutError } from "./storage-state.js";
 import {
   mergeTimelines,
   type TimelineCollector,
@@ -50,7 +53,6 @@ import type {
   TupleResult,
 } from "./types.js";
 import { sampleBlankMedia } from "./visual-blank.js";
-
 import { type StepHealthGuard, WebStepFailure } from "./web-steps.js";
 
 /** Matches the media-fill default: compression noise on a flat background stays inside it. */
@@ -88,6 +90,12 @@ export async function collectPageEvidence(options: {
    */
   pointerHeld?: (() => boolean) | undefined;
   assertDestination?: (() => void) | undefined;
+  /**
+   * Throws SignedOutError when the page sits on the flow's login URL. Runs
+   * before the destination and expectation checks: an expired session is
+   * unjudged (`errored`), never a design finding.
+   */
+  assertSignedIn?: (() => void) | undefined;
   createAxe: AxeFactory;
   collectConsole: () => Promise<ConsoleRecord[]>;
   tokens: Parameters<typeof observePage>[1];
@@ -177,6 +185,7 @@ export async function collectPageEvidence(options: {
   try {
     activity(options.reachStage);
     status = await options.reach();
+    options.assertSignedIn?.();
     stage = "expectation";
     options.assertDestination?.();
     if (options.observe?.loadingStuck) {
@@ -218,11 +227,13 @@ export async function collectPageEvidence(options: {
       options.signal,
       () => options.healthGuard?.checkpoint() ?? Promise.resolve(),
     ).catch((error: unknown) => {
+      options.assertSignedIn?.();
       options.assertDestination?.();
       throw error;
     });
 
     activity(stage);
+    options.assertSignedIn?.();
     options.assertDestination?.();
     const documentType = await options.page.evaluate(() => ({
       contentType: document.contentType,
@@ -407,6 +418,14 @@ export async function collectPageEvidence(options: {
       const rendered = await observeRenderedSurface(options.page);
       if (rendered) observations = { ...observations, rendered };
     }
+    if (observations.version === 2 && !nonHtml && options.observe?.a11yTree) {
+      // A failed walk only leaves a11y-tree-change unavailable.
+      const a11yTree = await captureA11yTree(
+        options.page,
+        options.observe.a11yTree.ignore,
+      ).catch(() => undefined);
+      if (a11yTree) observations = { ...observations, a11yTree };
+    }
     if (observations.version === 2)
       observations = {
         ...observations,
@@ -455,11 +474,15 @@ export async function collectPageEvidence(options: {
       };
       await options.healthGuard?.checkpoint();
     }
-    if (options.assertDestination !== undefined) {
+    if (
+      options.assertDestination !== undefined ||
+      options.assertSignedIn !== undefined
+    ) {
       stage = "expectation";
       activity(stage);
       try {
-        options.assertDestination();
+        options.assertSignedIn?.();
+        options.assertDestination?.();
       } catch (error) {
         dom = undefined;
         axe = undefined;
@@ -498,7 +521,12 @@ export async function collectPageEvidence(options: {
         animations.unresolved
           ? { ...options.screenshotOptions, animations: "allow" }
           : options.screenshotOptions,
-        { maxFullPageHeight: options.maxFullPageHeight },
+        {
+          maxFullPageHeight: options.maxFullPageHeight,
+          ...("story" in options.state && options.state.story !== undefined
+            ? { componentRoot: STORY_ROOT }
+            : {}),
+        },
       );
       screenshot = captured.buffer;
       geometry = captured.geometry;
@@ -588,7 +616,26 @@ export async function collectPageEvidence(options: {
     await options.healthGuard?.finish();
   } catch (error) {
     failure = error;
-    if (!(error instanceof WebStepFailure)) {
+    // A step that fails on the login form is still a signed-out session; a
+    // navigation that never answered has no landed URL worth judging.
+    if (
+      !(error instanceof SignedOutError) &&
+      (status !== undefined || error instanceof WebStepFailure)
+    ) {
+      try {
+        options.assertSignedIn?.();
+      } catch (signedOut) {
+        failure = signedOut;
+      }
+    }
+    if (failure instanceof SignedOutError) {
+      stage = "errored";
+      dom = undefined;
+      axe = undefined;
+      observations = undefined;
+      screenshot = undefined;
+      screenshotGeometry = undefined;
+    } else if (!(error instanceof WebStepFailure)) {
       try {
         await options.healthGuard?.checkpoint();
       } catch (healthError) {

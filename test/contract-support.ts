@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Argument, Command, Option } from "commander";
 import { z } from "zod";
 import { deterministicCheckIds } from "../src/checks/types.js";
@@ -7,11 +9,13 @@ import {
   experimentalOptions,
   fileFormats,
   jsonOutputs,
+  libraryStatus,
   mcpOutputs,
   mcpToolStatus,
   type SurfaceStatus,
 } from "../src/interface/surfaces.js";
 import { EXIT_CODES, INTERFACE_VERSION } from "../src/interface/version.js";
+import { TO_PASS_IDIOM_OPTIONS } from "../src/playwright/options.js";
 import { mcpClient } from "./mcp-support.js";
 
 export type JsonSchema = Record<string, unknown>;
@@ -74,7 +78,46 @@ export type InterfaceSnapshot = {
     }[];
   };
   rules: string[];
+  /** Package entry points; absent in snapshots recorded before the first one. */
+  library?: LibrarySnapshot[];
 };
+export type LibrarySnapshot = {
+  subpath: string;
+  status: SurfaceStatus | "unclassified";
+  exports: string[];
+  matcher: string;
+  options: string[];
+};
+
+const repositoryRoot = join(import.meta.dirname, "..");
+
+/** The package's entry points: package.json `exports`, their published types and options. */
+export function librarySnapshot(): LibrarySnapshot[] {
+  const metadata = JSON.parse(
+    readFileSync(join(repositoryRoot, "package.json"), "utf8"),
+  ) as { exports?: Record<string, string | { types?: string }> };
+  return Object.entries(metadata.exports ?? {})
+    .filter(([subpath]) => subpath !== "./package.json")
+    .map(([subpath, target]) => {
+      const types = typeof target === "string" ? undefined : target.types;
+      const declared =
+        types === undefined
+          ? ""
+          : readFileSync(join(repositoryRoot, types), "utf8");
+      const names = [...declared.matchAll(/^export declare const (\w+)/gm)].map(
+        (match) => match[1] as string,
+      );
+      if (/^export default /m.test(declared)) names.push("default");
+      return {
+        subpath,
+        status: libraryStatus[subpath] ?? ("unclassified" as const),
+        exports: names.sort(),
+        matcher: "toPassIdiom",
+        options: [...TO_PASS_IDIOM_OPTIONS].sort(),
+      };
+    })
+    .sort(byKey((entry) => entry.subpath));
+}
 
 const byKey =
   <T>(key: (value: T) => string) =>
@@ -224,6 +267,7 @@ export async function buildInterfaceSnapshot(): Promise<InterfaceSnapshot> {
       .sort(byKey((file) => file.id)),
     mcp,
     rules: [...deterministicCheckIds].sort(),
+    library: librarySnapshot(),
   };
 }
 
@@ -404,6 +448,29 @@ export function compareInterface(
         ),
       );
     }
+  }
+
+  const library = new Map(
+    (current.library ?? []).map((entry) => [entry.subpath, entry]),
+  );
+  for (const old of previous.library ?? []) {
+    if (!isStable(old.status)) continue;
+    const label = `package entry "${old.subpath}"`;
+    const next = library.get(old.subpath);
+    if (next === undefined) {
+      issues.push(`${label}: removed`);
+      continue;
+    }
+    if (!isStable(next.status))
+      issues.push(`${label}: demoted from ${old.status} to ${next.status}`);
+    for (const name of old.exports)
+      if (!next.exports.includes(name))
+        issues.push(`${label}: export ${name} removed`);
+    if (next.matcher !== old.matcher)
+      issues.push(`${label}: matcher ${old.matcher} removed`);
+    for (const name of old.options)
+      if (!next.options.includes(name))
+        issues.push(`${label}: option ${name} removed`);
   }
 
   const rules = new Set(current.rules);

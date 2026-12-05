@@ -11,7 +11,7 @@ This project's design law, decisions and learned rules come first; this floor ap
 - On first load nothing claims prior work: undo and redo start disabled, no "unsaved changes" mark. (`fresh-state`)
 - A single-select group shows one visibly selected option on the element itself, and a disabled row never takes the hover highlight. (`selected-state`, `disabled-highlight`, `parent-selection`, `selection-outline`)
 - A dialog has one heading, a visible close control and a reachable primary action, popovers close on Escape or an outside click, and a disclosure shows whether it is open. (`dialog-shell`, `popover-dismissal`, `disclosure-affordance`)
-- Every enabled control does something visible and each action has one entry point, link-like text is a link, a button never looks like a field, and icon-only or disabled controls say what or why. (`dead-control`, `duplicate-entry`, `dead-affordance`, `disguised-control`, `unexplained-control`, `a11y-label`)
+- Every enabled control does something visible and each action has one entry point, link-like text is a link, a button never looks like a field, and icon-only or disabled controls say what or why, build after build. (`dead-control`, `duplicate-entry`, `dead-affordance`, `disguised-control`, `unexplained-control`, `a11y-label`, `a11y-tree-change`)
 
 ## Measured craft
 

@@ -5,7 +5,13 @@ import {
   interruptedRunLine,
 } from "../doctor/run.js";
 import { renderSurfaces } from "../doctor/surfaces.js";
+import { renderFigmaDrift } from "../system/figma-drift.js";
 
+export {
+  type GateDoctorReport,
+  renderGateDoctor,
+  runGateDoctor,
+} from "../doctor/gate.js";
 export { type DoctorReport, runDoctor } from "../doctor/run.js";
 export {
   inspectSurfaces,
@@ -48,6 +54,8 @@ export function renderDoctorReport(
     )
       lines.push(`   ${"".padEnd(width)}  fix: ${step.hint}`);
   }
+  const figma = renderFigmaDrift(report.figmaDrift, { includeCurrent: true });
+  if (figma.length > 0) lines.push("", ...figma);
   if (open.length > 0 || options.noneOpenLine !== false)
     lines.push(
       "",

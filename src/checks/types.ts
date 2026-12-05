@@ -5,7 +5,7 @@ import type { InteractionInventory } from "../interaction-contract/schema.js";
 import type { DesignDriftConfig } from "../schemas/design.js";
 import type { DesignDriftEvidence } from "../schemas/finding.js";
 import type { EffectiveInvariant } from "../schemas/invariant.js";
-import type { ColorScheme } from "../schemas/project.js";
+import type { ColorScheme, ContentKind } from "../schemas/project.js";
 import type { FindingSeverity } from "../schemas/severity.js";
 import type { SpacingTarget } from "../schemas/targets.js";
 import type {
@@ -122,9 +122,49 @@ export const deterministicCheckIds = [
   "negative-spacing",
   "toolbar-layout",
   "invented-content",
+  "component-content",
+  "a11y-tree-change",
 ] as const;
 
 export type DeterministicCheckId = (typeof deterministicCheckIds)[number];
+
+/** One recorded node of the compact accessibility tree. */
+export type A11yTreeNode = {
+  /** Computed role, or "generic" for a clickable generic. */
+  role: string;
+  /** Whitespace-collapsed accessible name, at most 120 chars. */
+  name: string;
+  /** Headings 1–6. */
+  level?: number | undefined;
+  checked?: "true" | "false" | "mixed" | undefined;
+  expanded?: boolean | undefined;
+  selected?: boolean | undefined;
+  disabled?: boolean | undefined;
+  /** Ancestor landmark/dialog path, "" at top level, e.g. `main > region "Billing"`. */
+  landmark: string;
+  /** Observe-parity selector. */
+  selector: string;
+  /** Form fields: named by a label, aria-label, aria-labelledby or title (false when only a placeholder or nothing). */
+  labelled?: boolean | undefined;
+  /** The name has no letter or digit, or its text is set in an icon font. */
+  iconOnly?: boolean | undefined;
+  /** A generic element recorded because it looks clickable. */
+  clickable?: boolean | undefined;
+};
+
+export type A11yTreeObservation = {
+  version: 1;
+  nodes: A11yTreeNode[];
+  truncated: boolean;
+};
+
+/** The before tree a tuple is compared with, or why there is none. */
+export type A11yTreeBase = { tree: A11yTreeObservation } | { reason: string };
+
+/** A CSS selector (skipped at capture) or a role/name pair (dropped at check time). */
+export type A11yTreeIgnore =
+  | string
+  | { role: string; name?: string | undefined };
 
 export type Rect = {
   x: number;
@@ -1265,7 +1305,19 @@ export type SelectorMarkPurpose =
   /** A surface whose labels keep a text-centering tolerance (a learned law). */
   | "centering-scope"
   /** A toolbar toolbar-layout measures (configured selectors and learned laws' surfaces). */
-  | "toolbar-scope";
+  | "toolbar-scope"
+  /** A component's items a component-content law classifies (a learned law). */
+  | "content-scope";
+
+/** A learned content law: the kinds a component's items show at rest. */
+export type ComponentContentScope = {
+  name: string;
+  selector: string;
+  allow: ContentKind[];
+  hoverOnly?: ContentKind[] | undefined;
+  /** The ruling the law cites, for example `ruling 3`. */
+  source?: string | undefined;
+};
 
 /** A learned toolbar law: one row, or controls centred within a tolerance. */
 export type ToolbarLayoutScope = {
@@ -1433,6 +1485,28 @@ export type ToolbarLayoutObservation = {
    * (0.93 = the row is 93% full). Absent in older captures.
    */
   fill?: number | undefined;
+};
+
+/** One visible-at-rest descendant of a component item, with its content kind. */
+export type ComponentContentPart = {
+  selector: string;
+  tag: string;
+  kind: ContentKind;
+  rect: Rect;
+};
+
+/** A component item a content law covers: the kinds it shows at rest. */
+export type ComponentContentObservation = {
+  /** The `content-scope` mark selector the item matched. */
+  scope: string;
+  item: string;
+  rect: Rect;
+  /** False when the item matched `:hover` or `:focus-within` when observed. */
+  atRest: boolean;
+  /** Distinct kinds shown at rest, sorted. */
+  kinds: ContentKind[];
+  /** Example parts: one per kind first, then the other non-text parts (≤ 12). */
+  parts: ComponentContentPart[];
 };
 
 /** A negative letter-spacing or word-spacing on painted text, at the element that sets it. */
@@ -2045,6 +2119,10 @@ export type ObservationArtifactV2 = Omit<
   assumedContent?: AssumedContentObservation[] | undefined;
   /** Absent in captures that predate the toolbar-layout scan (or when disabled). */
   toolbarLayouts?: GeometryScan<ToolbarLayoutObservation> | undefined;
+  /** Absent in captures that predate the component-content scan (or with no scopes). */
+  componentContents?: GeometryScan<ComponentContentObservation> | undefined;
+  /** The compact accessibility tree; absent in captures that predate it or with checks.a11yTree off. */
+  a11yTree?: A11yTreeObservation | undefined;
   /** Absent in captures that predate the heading-rhythm scan (or when disabled). */
   headingRhythms?: GeometryScan<HeadingRhythmObservation> | undefined;
   /** Absent in captures that predate the type-legibility scan (or when disabled). */
@@ -2101,7 +2179,8 @@ export type ObservationArtifactV2 = Omit<
  */
 export type ScreenshotGeometry = {
   croppedFromHeight?: number | undefined;
-  strategy: "viewport" | "full-page" | "tiled";
+  /** `component`: from the page origin to an isolated story's root. */
+  strategy: "viewport" | "full-page" | "tiled" | "component";
   /** Device px per CSS px. */
   scale: number;
   /** CSS px of the captured image. */
@@ -2216,6 +2295,8 @@ export type CheckTuple = {
   commit: string;
   createdAt: string;
   observations?: ObservationArtifact | undefined;
+  /** The comparison record's accessibility tree for this coordinate, or why there is none; attached by runReview. */
+  a11yTreeBase?: A11yTreeBase | undefined;
   /** Absent for runs captured before action timelines were recorded. */
   timelines?: ActionTimelineArtifact | undefined;
   filmstrips?: import("./filmstrip-schema.js").FilmstripManifest | undefined;
@@ -2257,6 +2338,8 @@ export type CheckTuple = {
           | undefined;
       }
     | undefined;
+  /** The Storybook story this tuple renders; page-level checks skip it. */
+  story?: import("../schemas/flow.js").StoryInfo | undefined;
   /**
    * The declared sibling-group key: `sibling:<name>` from a state's
    * siblingGroup, or `group:<flow>:<label>` from its flow-scoped group.
@@ -2356,6 +2439,10 @@ export type ChecksConfig = {
         scopes?: ToolbarLayoutScope[] | undefined;
       }
     | undefined;
+  componentContent?:
+    | { scopes?: ComponentContentScope[] | undefined }
+    | undefined;
+  a11yTree?: { enabled: boolean; ignore: A11yTreeIgnore[] } | undefined;
   images?: { enabled: boolean; distortionTolerance: number } | undefined;
   layoutShift?: { enabled: boolean; max: number } | undefined;
   interactionShift?: { enabled: boolean; minDistance: number } | undefined;

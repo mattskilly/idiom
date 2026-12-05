@@ -10,13 +10,14 @@ import type { BrowserLaunch } from "../../learn/target.js";
 import { collectSystemPage, type SystemDependencies } from "../collect.js";
 import { compareValueDrift, type DriftResult } from "../drift.js";
 import type { SystemPageModel } from "../types.js";
+import { extractDesignExport } from "./design-export.js";
 import {
   applySystemDraft,
   draftSystemLearning,
   type SystemDraft,
 } from "./draft.js";
 import { extractSources } from "./extract.js";
-import { extractFigmaVariables } from "./figma.js";
+import { extractFigmaVariables, figmaVariablesPrefix } from "./figma.js";
 import { inlineDeclarations } from "./inline.js";
 import { normalizeCssValues } from "./normalize.js";
 import { tokenIdentity } from "./schema.js";
@@ -38,6 +39,10 @@ export type SystemLearningResult = {
 export type LearningSource = {
   /** A Figma file URL: learn tokens from its variables instead of code. */
   figma?: FigmaRef | undefined;
+  /** A Claude Design/artifact share URL or local HTML export. */
+  design?: string | undefined;
+  /** Resolves a relative `design` path (the user's working directory). */
+  cwd?: string | undefined;
   refresh?: boolean | undefined;
 };
 async function prepareLearning(
@@ -55,7 +60,14 @@ async function prepareLearning(
         deps: dependencies.figma,
       })
     : undefined;
-  const extraction = figma ?? (await extractSources(projectDirectory));
+  const exported = source.design
+    ? await extractDesignExport(projectDirectory, source.design, {
+        launch: dependencies.launchBrowser,
+        cwd: source.cwd,
+      })
+    : undefined;
+  const extraction =
+    figma ?? exported ?? (await extractSources(projectDirectory));
   const before = await readFile(
     join(projectDirectory, ".idiom", "project.json"),
     "utf8",
@@ -65,8 +77,16 @@ async function prepareLearning(
       c.rootFontSize === undefined ? [] : [c.rootFontSize],
     ),
     launch: dependencies.launchBrowser,
+    ...(exported ? { mergeByName: true, record: exported.record } : {}),
+    ...(figma && source.figma
+      ? {
+          record: figma.record,
+          replaceFrom: figmaVariablesPrefix(source.figma.fileKey),
+        }
+      : {}),
   });
   if (figma) draft.summary.unshift(figma.summary);
+  if (exported) draft.summary.unshift(...exported.summary);
   if (model.drift) {
     const proposed = inlineDeclarations(
       JSON.parse(draft.after).design?.tokens ?? [],

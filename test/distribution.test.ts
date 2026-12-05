@@ -119,7 +119,7 @@ beforeAll(async () => {
   // The pack proves the allowlisted layout; the development bundle in build/
   // supplies this commit's code in that layout. At release the two are
   // byte-identical, so the release gate tests the shipped bytes.
-  for (const name of ["cli.js", "main.js"]) {
+  for (const name of ["cli.js", "main.js", "playwright.js"]) {
     const built = join(repositoryRoot, "build", name);
     await access(built).catch(() => {
       throw new Error(`${built} is missing: run bun run build first`);
@@ -164,27 +164,32 @@ test("the runtime entry is a launcher with no static imports", async () => {
   );
 });
 
-test("the program is one self-contained file", async () => {
-  // Releases commit only dist/cli.js and dist/main.js, so a code-split bundle
-  // would import chunks that a Git install never receives.
-  const program = await readFile(
-    join(dirname(runtimeEntry), "main.js"),
-    "utf8",
-  );
-  expect(program).not.toMatch(/(?:from|import\()\s*["']\.\.?\//);
-  expect(program).not.toMatch(/^#!/);
+test("the program and the Playwright entry are self-contained files", async () => {
+  // Releases commit only dist/cli.js, dist/main.js and dist/playwright.js, so
+  // a code-split bundle would import chunks that a Git install never receives.
+  for (const name of ["main.js", "playwright.js"]) {
+    const program = await readFile(join(dirname(runtimeEntry), name), "utf8");
+    expect(program, name).not.toMatch(/(?:from|import\()\s*["']\.\.?\//);
+    expect(program, name).not.toMatch(/^#!/);
+  }
 });
 
-test("Git tracks both distribution files despite the dist/ ignore", async () => {
+test("Git tracks the distribution files despite the dist/ ignore", async () => {
   // A Git install receives only tracked files. 0.20.0's first distribution
   // commit tracked the launcher without the program it loads.
   const { stdout } = await execFileAsync("git", ["ls-files", "--", "dist/"], {
     cwd: repositoryRoot,
   });
-  expect(stdout.split("\n").filter(Boolean).sort()).toEqual([
-    "dist/cli.js",
-    "dist/main.js",
-  ]);
+  const tracked = stdout.split("\n").filter(Boolean).sort();
+  expect(tracked).toEqual(
+    expect.arrayContaining(["dist/cli.js", "dist/main.js"]),
+  );
+  // dist/ is written only by a release, so dist/playwright.js is untracked
+  // until the first release that builds it.
+  for (const file of tracked)
+    expect(["dist/cli.js", "dist/main.js", "dist/playwright.js"]).toContain(
+      file,
+    );
 });
 
 test("the committed release bundle still runs", async () => {
@@ -206,6 +211,8 @@ test("minimal packed payload excludes repository-development inputs", async () =
   const files = packedFiles;
   expect(files).toContain("dist/cli.js");
   expect(files).toContain("dist/main.js");
+  expect(files).toContain("dist/playwright.js");
+  expect(files).toContain("types/playwright.d.ts");
   expect(files).toContain("templates/project.json");
   expect(files).toContain("templates/autobuild.idiom.toml");
   expect(files).toContain("templates/idiom-verify/SKILL.md");

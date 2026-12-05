@@ -109,6 +109,8 @@ export const categorySalience = {
   "negative-spacing": 4,
   "toolbar-layout": 7,
   "invented-content": 4,
+  "component-content": 7,
+  "a11y-tree-change": 4,
   hierarchy: 4,
   density: 4,
   "brand-alignment": 4,

@@ -23,7 +23,7 @@ import { type Finding, findingSchema } from "../schemas/finding.js";
 import { validateProject } from "../validation.js";
 import { deterministicCandidateRecords } from "../verify/evaluate.js";
 import type { Occurrence } from "./compare.js";
-import { rankFindingIds } from "./handoff/rank.js";
+import { type RankingSummary, rankFindingIds } from "./handoff/rank.js";
 
 export type FixSnapshot = {
   projectDirectory: string;
@@ -48,7 +48,7 @@ export async function eligibleRecords(
 }
 
 /** Match check's open-work statuses for both assignment and remaining counts. */
-function repairEligible(
+export function repairEligible(
   catalog: ReviewCatalog,
   decisions: Awaited<ReturnType<typeof readDecisionLog>>,
   record: CatalogFinding,
@@ -89,7 +89,7 @@ export async function refreshEligibility(snapshot: FixSnapshot): Promise<void> {
  * selection or excluded from it.
  */
 export function selectTargets(
-  snapshot: FixSnapshot,
+  snapshot: { summary: RankingSummary },
   records: CatalogFinding[],
   top: number,
 ): CatalogFinding[] {
@@ -106,7 +106,7 @@ export function selectTargets(
 
 /** The root cause a selection attempts, when it is one. */
 export function selectedCause(
-  snapshot: FixSnapshot,
+  snapshot: { summary: Pick<CheckSummary, "issues"> },
   selected: CatalogFinding[],
 ): RootCause | undefined {
   if (selected.length === 0) return undefined;

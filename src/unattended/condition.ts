@@ -540,6 +540,14 @@ export function contractRemovalKey(
 ): string {
   return `contract:${flow}/${state}:${createHash("sha256").update(interactionKey(entry)).digest("hex")}`;
 }
+/** The one fix for a contract the run could not judge, whatever the state. */
+export const CONTRACT_UNAVAILABLE_FIX =
+  "recapture the selected base or run idiom baseline advance; for verify provide --against <capture>";
+
+export function contractUnavailableKey(flow: string, state: string): string {
+  return `contract:${flow}/${state}:unavailable`;
+}
+
 /** Stable identities aggregate every affected coordinate, independently of findings. */
 export function fromInteractionContract(
   contract: InteractionContract,
@@ -565,7 +573,10 @@ export function fromInteractionContract(
   };
   for (const comparison of contract.comparisons) {
     const coordinate = `${comparison.viewport}/${comparison.colorScheme}`;
-    const unavailableKey = `contract:${comparison.flow}/${comparison.state}:unavailable`;
+    const unavailableKey = contractUnavailableKey(
+      comparison.flow,
+      comparison.state,
+    );
     const common = {
       mode,
       flows: [comparison.flow],
@@ -580,7 +591,7 @@ export function fromInteractionContract(
         key: unavailableKey,
         subcause: "contract-unavailable",
         what: `contract: unjudged ${comparison.flow}/${comparison.state}: ${comparison.reason}`,
-        fix: "recapture the selected base or run idiom baseline advance; for verify provide --against <capture>",
+        fix: CONTRACT_UNAVAILABLE_FIX,
       });
       continue;
     }

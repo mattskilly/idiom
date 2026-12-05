@@ -9,6 +9,7 @@ import {
 import { IdiomError } from "../errors.js";
 import type { ElectronFlow } from "../schemas/flow.js";
 import {
+  a11yTreeCaptureOptions,
   briefMarks,
   checkMarks,
   chromeDefaultsOptions,
@@ -464,6 +465,7 @@ export function createElectronLauncher(
               chromeDefaults: chromeDefaultsOptions(tuple.project.checks),
               legibility: legibilityOptions(tuple.project.checks),
               textOcclusion: tuple.project.checks.textOcclusion.enabled,
+              a11yTree: a11yTreeCaptureOptions(tuple.project.checks),
               emptyState: tuple.project.checks.emptyState,
               bandEdges: tuple.project.checks.bandEdges?.enabled === true,
               wordBreak: tuple.project.checks.wordBreak?.enabled === true,

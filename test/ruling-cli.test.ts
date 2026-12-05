@@ -497,6 +497,44 @@ test("--wording that a toolbar stays on one row configures toolbar-layout", asyn
   await loadProjectContext({ project: directory });
 });
 
+test("--wording that states a content law configures component-content and cites the ruling", async () => {
+  const directory = await project();
+  const projectPath = join(directory, ".idiom", "project.json");
+  const wording = "Dialogs never show images.";
+  let shown = "";
+  const recorded = await rulingCommand({
+    project: directory,
+    decision: "ruling-1",
+    wording,
+    dependencies: {
+      confirm: async (diff) => {
+        shown = diff;
+        return true;
+      },
+    },
+  });
+  expect(shown.split("\n")[0]).toBe(
+    'Compiles to component-content: items of the dialog (dialog, [role="dialog"]) show only text, icon, control at rest. Kinds are measured at capture; recapture to apply it.',
+  );
+  expect(recorded).toMatchObject({
+    recorded: true,
+    compiled: { check: "component-content" },
+  });
+  expect(
+    JSON.parse(await readFile(projectPath, "utf8")).checks.componentContent,
+  ).toEqual({
+    scopes: [
+      {
+        name: wording,
+        selector: 'dialog, [role="dialog"]',
+        allow: ["text", "icon", "control"],
+        source: "ruling 1",
+      },
+    ],
+  });
+  await loadProjectContext({ project: directory });
+});
+
 test("--wording on a surface outside the vocabulary records the ruling alone", async () => {
   const directory = await project();
   const projectPath = join(directory, ".idiom", "project.json");
@@ -510,4 +548,20 @@ test("--wording on a surface outside the vocabulary records the ruling alone", a
   expect(result.recorded).toBe(true);
   expect(result).not.toHaveProperty("compiled");
   expect(await readFile(projectPath, "utf8")).toBe(projectBefore);
+  // A content law about cards (outside the vocabulary) is the ruling alone too.
+  const other = await project();
+  const otherBefore = await readFile(
+    join(other, ".idiom", "project.json"),
+    "utf8",
+  );
+  const cards = await rulingCommand({
+    project: other,
+    decision: "ruling-1",
+    wording: "Cards show an icon and name; previews only on hover.",
+    dependencies: { confirm: async () => true },
+  });
+  expect(cards).not.toHaveProperty("compiled");
+  expect(await readFile(join(other, ".idiom", "project.json"), "utf8")).toBe(
+    otherBefore,
+  );
 });

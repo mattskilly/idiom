@@ -1,5 +1,7 @@
 import { posix, win32 } from "node:path";
 import { z } from "zod";
+import { validGlob } from "../../plugins/claude/hooks/lib.mjs";
+import { IdiomError } from "../errors.js";
 import { designDeclarationSchema } from "./design.js";
 import { invariantSchema } from "./invariant.js";
 import { colorSchemeSchema } from "./project.js";
@@ -222,6 +224,15 @@ const offsetSchema = z
   );
 /** A counted press repeats at most this many times. */
 export const maxPressCount = 200;
+export const envNameSchema = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be an environment variable name");
+/** A web fill value: literal text, or `{ "env": "NAME" }` read at run time. */
+export const fillValueSchema = z.union([
+  z.string(),
+  z.object({ env: envNameSchema }).strict(),
+]);
+export type FillValue = z.infer<typeof fillValueSchema>;
 const countMessage = `must be a whole number from 1 to ${maxPressCount}`;
 
 const actionWebStepSchema = z.discriminatedUnion("action", [
@@ -237,7 +248,7 @@ const actionWebStepSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("fill"),
       selector: nonblank,
-      value: z.string(),
+      value: fillValueSchema,
       longRunning: z.boolean().optional(),
     })
     .strict(),
@@ -454,6 +465,9 @@ export const webStateSchema = z
     // Declared siblings for sibling-chrome: run-wide, or within this flow.
     siblingGroup: nonblank.optional(),
     group: nonblank.optional(),
+    // A Playwright storage state for this state alone (a second role);
+    // overrides the flow's target.storageState.
+    storageState: nonblank.optional(),
   })
   .strict()
   .superRefine((state, context) => {
@@ -746,7 +760,60 @@ export const electronStateSchema = z
   .strict()
   .superRefine(siblingIssue);
 
-const webTargetSchema = z.object({ kind: z.literal("web") }).strict();
+/** Hours after which a loaded Playwright storage state draws a staleness warning. */
+export const DEFAULT_STORAGE_STATE_MAX_AGE_HOURS = 24;
+
+const loginUrlSchema = nonblank.refine(
+  (url) =>
+    url.startsWith("/") || (/^https?:\/\//i.test(url) && URL.canParse(url)),
+  "must be a path starting with / or an absolute http(s) URL",
+);
+
+const webTargetSchema = z
+  .object({
+    kind: z.literal("web"),
+    // Playwright storage state (cookies + localStorage) loaded into every
+    // state's browser context; a path relative to the project. Idiom passes
+    // the path to Playwright and never reads the file itself.
+    storageState: nonblank.optional(),
+    storageStateMaxAgeHours: z.number().positive().optional(),
+    // A settled URL on this path means the session expired: the state errors
+    // as signed out instead of being judged.
+    loginUrl: loginUrlSchema.optional(),
+  })
+  .strict();
+const storyGlobSchema = nonblank.refine(
+  (pattern) => validGlob(pattern),
+  "must be a glob of * and ** (no braces, !, .. or absolute paths)",
+);
+/** A flow whose states are a Storybook's stories, read from its index. */
+const storybookTargetSchema = z
+  .object({
+    kind: z.literal("storybook"),
+    // A running Storybook (http://localhost:6006).
+    url: z.string().url().optional(),
+    // A built Storybook (storybook-static/) Idiom serves itself.
+    staticDir: nonblank.optional(),
+    // Globs on story id or title; any match keeps a story.
+    include: z.array(storyGlobSchema).min(1).optional(),
+    // Globs on story id or title; any match drops a story.
+    exclude: z.array(storyGlobSchema).optional(),
+    // A story with at least one of these tags is kept.
+    tags: z.array(nonblank).min(1).optional(),
+  })
+  .strict()
+  .refine(
+    (target) => (target.url === undefined) !== (target.staticDir === undefined),
+    "provide exactly one of url and staticDir",
+  );
+export type StorybookTarget = z.infer<typeof storybookTargetSchema>;
+/** The story a state generated from a Storybook index renders. */
+export type StoryInfo = {
+  id: string;
+  title: string;
+  name?: string | undefined;
+  importPath?: string | undefined;
+};
 const electronTargetSchema = z
   .object({
     kind: z.literal("electron"),
@@ -1032,7 +1099,9 @@ const webFlowSchema = z
       .strict()
       .optional(),
     server: z.literal("production").optional(),
-    target: webTargetSchema.default({ kind: "web" }),
+    target: z
+      .discriminatedUnion("kind", [webTargetSchema, storybookTargetSchema])
+      .default({ kind: "web" }),
     health: flowHealthSchema.prefault({}),
     states: z.array(webStateSchema).default([]),
     // Plain routes captured as states without hand-writing each one.
@@ -1050,6 +1119,27 @@ const webFlowSchema = z
   })
   .strict()
   .superRefine((flow, context) => {
+    if (flow.target.kind === "storybook") {
+      const message =
+        'not allowed with target kind "storybook"; states come from the Storybook index';
+      if (flow.states.length > 0)
+        context.addIssue({ code: "custom", path: ["states"], message });
+      for (const field of [
+        "routes",
+        "pages",
+        "kind",
+        "budget",
+        "toggles",
+        "combinations",
+        "toggleStates",
+        "toggleRegions",
+        "content",
+        "server",
+      ] as const)
+        if (flow[field] !== undefined)
+          context.addIssue({ code: "custom", path: [field], message });
+      return;
+    }
     contentIssues(flow, context);
     const published = flow.kind === "published";
     for (const field of ["pages", "budget"] as const) {
@@ -1267,6 +1357,8 @@ export type WebFlowState = z.infer<typeof webStateSchema> & {
   combination?: StateCombination | undefined;
   /** Present on states declared with `from`, flattened at parse time. */
   reachedFrom?: ReachedFrom | undefined;
+  /** Present on states expanded from a Storybook index. */
+  story?: StoryInfo | undefined;
 };
 type ParsedElectronFlowState = z.infer<typeof electronStateSchema>;
 export type ElectronFlowState = Omit<ParsedElectronFlowState, "expect"> & {
@@ -1283,6 +1375,11 @@ export type WebFlow = Omit<
   viewports?: string[] | undefined;
   /** Sizes of viewports a published flow names by width (`"1280"`). */
   viewportSizes?: Record<string, FlowViewportSize> | undefined;
+  /**
+   * Why a Storybook flow loaded with no states: its Storybook could not be
+   * read during a project-wide load. Capturing it reports this reason.
+   */
+  storybookUnavailable?: string | undefined;
 };
 export type ElectronFlow = Omit<
   z.infer<typeof electronFlowSchema>,
@@ -1298,7 +1395,14 @@ export const flowSchema = z.union([
 ]) as z.ZodType<Flow>;
 
 export function isWebFlow(flow: Flow): flow is WebFlow {
-  return flow.target.kind === "web";
+  return flow.target.kind !== "electron";
+}
+
+/** A web flow whose states are a Storybook's stories. */
+export function isStorybookFlow(
+  flow: Flow,
+): flow is WebFlow & { target: StorybookTarget } {
+  return flow.target.kind === "storybook";
 }
 
 export function isPublishedFlow(
@@ -1309,6 +1413,27 @@ export function isPublishedFlow(
 
 export function isElectronFlow(flow: Flow): flow is ElectronFlow {
   return flow.target.kind === "electron";
+}
+
+/** Refuse to capture a Storybook flow whose stories could not be read. */
+export function assertStorybookReadable(flow: Flow): void {
+  if (isWebFlow(flow) && flow.storybookUnavailable !== undefined)
+    throw new IdiomError(flow.storybookUnavailable);
+}
+
+/**
+ * The Playwright storage state path (project-relative) in force for a state:
+ * its own, else its flow's. Undefined for electron flows and when unset.
+ */
+export function stateStorageState(
+  flow: Flow,
+  state: { id: string },
+): string | undefined {
+  if (!isWebFlow(flow)) return undefined;
+  const declared = flow.states.find((candidate) => candidate.id === state.id);
+  const targetState =
+    flow.target.kind === "web" ? flow.target.storageState : undefined;
+  return declared?.storageState ?? targetState;
 }
 
 /**

@@ -32,6 +32,7 @@ import { applyWrites, type Entry, inspect } from "../skills/paths.js";
 import { seedPristine } from "../skills/pristine.js";
 import type { SkillName, UpgradeReport } from "../skills/types.js";
 import { type UpgradeDependencies, upgradeSkills } from "../skills/upgrade.js";
+import { proposeStorybookFlow } from "../storybook/detect.js";
 import { discoverSources } from "../system/learn/discover.js";
 import { applySystemDraft } from "../system/learn/draft.js";
 import {
@@ -99,6 +100,15 @@ export type InitResult = {
       | "applied"
       | "no-changes";
   };
+  /** `init --flows` found `.storybook/` and proposed a components flow. */
+  storybook?:
+    | {
+        kind: "generated" | "unchanged" | "preserved";
+        path: string;
+        mode: "staticDir" | "url";
+        note: string;
+      }
+    | undefined;
   flows:
     | { kind: "not-requested" | "declined" }
     | (Generation & {
@@ -589,6 +599,49 @@ export async function initProject(options: {
     const { project } = await validateProjectConfiguration({
       project: projectDirectory,
     });
+    const storybook = await proposeStorybookFlow(projectDirectory, {
+      surface:
+        options.surface ??
+        (project.surfaces.length === 1 ? project.surfaces[0]?.id : undefined),
+    });
+    if (storybook !== undefined) {
+      const relativePath = ".idiom/flows/components.json";
+      const file = join(projectDirectory, relativePath);
+      const snapshot = await entrySnapshot(file);
+      let kind: "generated" | "unchanged" | "preserved";
+      if (snapshot === "absent") {
+        for (const directory of [".idiom", ".idiom/flows"]) {
+          const entry = await lstat(join(projectDirectory, directory));
+          if (!entry.isDirectory() || entry.isSymbolicLink())
+            throw setupRefusal(
+              "protected-path",
+              `${directory} must be a regular directory for flow generation`,
+              "replace it with a regular directory (not a symlink), then rerun idiom init --flows",
+            );
+        }
+        await writeFile(file, storybook.content, {
+          encoding: "utf8",
+          flag: "wx",
+        });
+        result.created.push(relativePath);
+        kind = "generated";
+      } else if (
+        snapshot.startsWith("file:") &&
+        (await readFile(file, "utf8")) === storybook.content
+      ) {
+        result.unchanged.push(relativePath);
+        kind = "unchanged";
+      } else {
+        result.skipped.push(relativePath);
+        kind = "preserved";
+      }
+      result.storybook = {
+        kind,
+        path: relativePath,
+        mode: storybook.mode,
+        note: storybook.note,
+      };
+    }
     const generated = await (options.generateFlows ?? generateSiteFlow)({
       directory: projectDirectory,
       project,
@@ -808,7 +861,7 @@ export function initSummaryLines(result: InitResult): string[] {
     lines.push(
       outcome.kind === "no-routes"
         ? "No discoverable routes; no site flow written."
-        : `Site flow ${outcome.kind}: .idiom/flows/site.json (${outcome.routeCount} routes, ${outcome.stateCount} candidate states, ${outcome.setup.length} setup-required routes).`,
+        : `Site flow ${outcome.kind}: .idiom/flows/site.json (${outcome.routeCount} routes, ${outcome.stateCount} candidate states, ${outcome.setup.length} ${outcome.storageState ? "signed-in" : "setup-required"} routes).`,
     );
     for (const note of [
       ...outcome.warnings,
@@ -816,6 +869,16 @@ export function initSummaryLines(result: InitResult): string[] {
       ...outcome.setup,
     ])
       lines.push(note);
+    if (outcome.storageState !== undefined) {
+      lines.push(
+        `Signed-in routes use the Playwright storage state ${outcome.storageState.path} (declared in ${outcome.storageState.config}) through target.storageState.`,
+        "Create or refresh it with your Playwright auth setup: npx playwright test --project setup",
+      );
+      if (outcome.storageState.loginUrl !== undefined)
+        lines.push(
+          `A capture that lands on ${outcome.storageState.loginUrl} errors as signed out instead of being judged.`,
+        );
+    }
     if (outcome.content !== undefined && outcome.stateCount === 0)
       lines.push("TODO-only flow: no concrete states are ready to capture.");
     if (outcome.surfaceKindsOutcome === "written")
@@ -825,6 +888,10 @@ export function initSummaryLines(result: InitResult): string[] {
     else if (outcome.surfaceKindsOutcome === "declined")
       lines.push("Surface kinds declined; the flow uses the default kind.");
   }
+  if (result.storybook !== undefined)
+    lines.push(
+      `Storybook flow ${result.storybook.kind}: ${result.storybook.path} (${result.storybook.mode}). ${result.storybook.note}`,
+    );
   if (result.seededComparables !== undefined)
     lines.push(
       `Seeded ${result.seededComparables} comparable product(s) from PRODUCT.md into brief.references.`,

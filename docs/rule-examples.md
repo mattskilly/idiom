@@ -1804,3 +1804,40 @@ Unconfirmed content is explicitly marked as assumed.
 ```html
 <p data-assumed>Jane Doe</p>
 ```
+
+### `component-content`
+
+#### Fails
+
+Under the law "cards show an icon and name; previews only on hover", one card shows its preview at rest.
+
+```html
+<div class="card"><svg aria-hidden="true">…</svg><span>Features</span><img src="preview.png" width="120" height="80" alt=""></div>
+```
+
+#### Passes
+
+The preview appears only on hover; at rest the card shows its icon and name.
+
+```html
+<style>.card img { display: none } .card:hover img { display: block }</style>
+<div class="card"><svg aria-hidden="true">…</svg><span>Features</span><img src="preview.png" width="120" height="80" alt=""></div>
+```
+
+### `a11y-tree-change`
+
+#### Fails
+
+The baseline had a "Save" text button; the change swaps it for an unlabelled icon button (`button "Save" → button ""`).
+
+```html
+<main><button type="button"><svg viewBox="0 0 16 16">…</svg></button></main>
+```
+
+#### Passes
+
+The change renames the button; a copy change on a non-empty name is not reported.
+
+```html
+<main><button type="button">Save changes</button></main>
+```

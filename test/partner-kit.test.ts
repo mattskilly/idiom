@@ -3,6 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
+// @ts-expect-error The build-setup helpers are plain Node ESM without declarations.
+import { parseWorkflowJob } from "../scripts/check-pipelines-lib.mjs";
+// @ts-expect-error The Action's scripts are plain Node ESM without declarations.
+import { renderQuickComment } from "../scripts/github-action/quick.mjs";
 // @ts-expect-error The partner-kit helpers are plain Node ESM without declarations.
 import * as lib from "../scripts/partner-kit-lib.mjs";
 import { run } from "../src/cli.js";
@@ -12,19 +17,26 @@ import { enqueue } from "../src/maintainer-report/queue.js";
 const {
   appendRun,
   blockedBy,
+  commentNamesPlanted,
+  docPathForLink,
   evaluateStep,
   expectedRatings,
   findLeaks,
   forbiddenStrings,
   formatTable,
+  githubWorkflowFor,
   overallVerdict,
   PAGE_TEXT_FLOOR,
   packageArgv,
+  parseGithubStart,
   parseTesterKit,
   ptyArgv,
+  quickFixed,
   STEP_IDS,
+  selectSteps,
   stepCommand,
   stepEnvironment,
+  TERMINAL_STEP_IDS,
 } = lib;
 
 const repositoryRoot = join(import.meta.dirname, "..");
@@ -45,13 +57,13 @@ type Step = {
 const parse = (text: string): Record<string, Step> =>
   parseTesterKit(text).steps;
 const drifted = (steps: Record<string, Step>) =>
-  STEP_IDS.filter((id: string) => steps[id]?.drift !== undefined);
+  TERMINAL_STEP_IDS.filter((id: string) => steps[id]?.drift !== undefined);
 
 describe("reading the tester kit", () => {
   test("the real kit parses clean, each step pointing at its own line", () => {
     const parsed = parseTesterKit(kit);
     expect(drifted(parsed.steps)).toEqual([]);
-    for (const id of STEP_IDS) {
+    for (const id of TERMINAL_STEP_IDS) {
       const step = parsed.steps[id];
       expect(kitLines[step.line - 1]).toContain(step.docLine);
     }
@@ -258,7 +270,7 @@ describe("no report is sent", () => {
   });
 
   test("every step but report --show runs with IDIOM_NO_REPORT=1", () => {
-    for (const id of STEP_IDS) {
+    for (const id of TERMINAL_STEP_IDS) {
       const env = stepEnvironment(id, { IDIOM_NO_REPORT: "1", HOME: "/h" });
       expect(env.HOME).toBe("/h");
       if (id === "report-show")
@@ -390,5 +402,247 @@ describe("verdict, table and record", () => {
       readFileSync(join(repositoryRoot, "package.json"), "utf8"),
     ).scripts;
     expect(scripts["check:partner-kit"]).toBe("node scripts/partner-kit.mjs");
+  });
+});
+
+const PAGE = "site/docs/github-no-terminal.md";
+const page = readFileSync(join(repositoryRoot, PAGE), "utf8");
+const pageLines = page.split("\n");
+const actionInputs = Object.keys(
+  parseYaml(readFileSync(join(repositoryRoot, "action.yml"), "utf8")).inputs,
+);
+const regression = JSON.parse(
+  readFileSync(
+    join(repositoryRoot, "scripts/fixtures/pipelines/regression.json"),
+    "utf8",
+  ),
+);
+const githubStart = (
+  kitText: string = kit,
+  pageText: string | undefined = page,
+) =>
+  parseGithubStart({
+    kit: kitText,
+    readDoc: (path: string) => (path === PAGE ? pageText : undefined),
+    actionInputs,
+  });
+const lineOf = (lines: string[], needle: string) =>
+  lines.findIndex((line) => line.includes(needle)) + 1;
+
+describe("reading the GitHub-synced start", () => {
+  test("the real kit and page parse clean, pointing at their own lines", () => {
+    const parsed = githubStart();
+    expect(parsed.drift).toBeUndefined();
+    expect(parsed.doc).toBe("docs/tester-kit.md");
+    expect(kitLines[parsed.line - 1]).toContain(parsed.docLine);
+    expect(parsed.docLine).toContain("idiom.build/docs/github-no-terminal");
+    expect(parsed.linkedDoc).toBe(PAGE);
+    expect(parsed.workflowPath).toBe(".github/workflows/idiom.yml");
+    expect(pageLines[parsed.workflow.line - 1]).toBe(
+      parsed.workflow.text.split("\n")[0],
+    );
+    expect(parsed.workflow.port).toBe(4173);
+    expect(parsed.workflow.ref).toBe("main");
+  });
+
+  test.each([
+    ["start-command:", "start-cmd:"],
+    ["ready-url:", "ready_url:"],
+  ])("renaming the %s input is drift at that page line", (from, to) => {
+    const line = lineOf(pageLines, `          ${from}`);
+    const parsed = githubStart(
+      kit,
+      page.replace(`          ${from}`, `          ${to}`),
+    );
+    expect(parsed.drift).toMatchObject({ doc: PAGE, line });
+    expect(parsed.drift.found).toContain(to);
+  });
+
+  test.each([
+    [
+      "the kit section heading removed",
+      () =>
+        githubStart(kit.replace("### GitHub-synced, no terminal", "### Other")),
+      "docs/tester-kit.md",
+      lineOf(kitLines, "## Choose your start"),
+    ],
+    [
+      "the link pointing elsewhere",
+      () =>
+        githubStart(
+          kit.replace(
+            "https://idiom.build/docs/github-no-terminal",
+            "https://example.com/x",
+          ),
+        ),
+      "docs/tester-kit.md",
+      lineOf(kitLines, "### GitHub-synced, no terminal"),
+    ],
+    [
+      "the linked page missing",
+      () => parseGithubStart({ kit, readDoc: () => undefined, actionInputs }),
+      "docs/tester-kit.md",
+      lineOf(kitLines, "idiom.build/docs/github-no-terminal"),
+    ],
+    [
+      "the workflow file name dropped",
+      () => githubStart(kit, page.replace("and name it", "and call it")),
+      PAGE,
+      lineOf(pageLines, "# Use Idiom from GitHub"),
+    ],
+    [
+      "the variant heading renamed",
+      () =>
+        githubStart(
+          kit,
+          page.replace("## Start a static or dev server", "## Start a server"),
+        ),
+      PAGE,
+      lineOf(pageLines, "# Use Idiom from GitHub"),
+    ],
+    [
+      "the trigger changed to push",
+      () =>
+        githubStart(
+          kit,
+          page.replace(
+            "name: Idiom app review\non: pull_request",
+            "name: Idiom app review\non: push",
+          ),
+        ),
+      PAGE,
+      lineOf(pageLines, "name: Idiom app review") + 1,
+    ],
+    [
+      "another action in place of Idiom's",
+      () =>
+        githubStart(
+          kit,
+          page.replace(
+            /(Start a static or dev server[\s\S]*?)mattskilly\/idiom@main/,
+            "$1someone/else@main",
+          ),
+        ),
+      PAGE,
+      pageLines.findIndex(
+        (line, index) =>
+          index > lineOf(pageLines, "## Start a static") && /steps:/.test(line),
+      ) + 1,
+    ],
+  ])("%s is drift at its own line", (_name, parse, doc, line) => {
+    expect(parse().drift).toMatchObject({ doc, line });
+  });
+
+  test("docPathForLink maps idiom.build and site/docs links only", () => {
+    for (const href of [
+      "https://idiom.build/docs/github-no-terminal",
+      "https://idiom.build/docs/github-no-terminal/",
+      "https://idiom.build/docs/github-no-terminal#start",
+      "../site/docs/github-no-terminal.md",
+    ])
+      expect(docPathForLink(href)).toBe(PAGE);
+    expect(docPathForLink("https://example.com/docs/x")).toBeUndefined();
+    expect(docPathForLink("mcp.md")).toBeUndefined();
+  });
+
+  test("githubWorkflowFor swaps the port on start-command and ready-url only", () => {
+    const parsed = githubStart();
+    const { text, substitutions } = githubWorkflowFor(parsed, { port: 51234 });
+    const before = parsed.workflow.text.split("\n");
+    const after = text.split("\n");
+    const changed = after.flatMap((line: string, index: number) =>
+      line === before[index] ? [] : [line.trim()],
+    );
+    expect(changed).toEqual([
+      "start-command: npm run dev -- --host 127.0.0.1 --port 51234 # EDIT",
+      "ready-url: http://127.0.0.1:51234/ # EDIT port and page path",
+    ]);
+    expect(parseWorkflowJob(text, parsed.workflow.jobId).ok).toBe(true);
+    expect(substitutions).toEqual([
+      "a free port for the example port 4173 (start-command, ready-url)",
+    ]);
+  });
+
+  test("the rendered quick comment names the planted finding, then not", () => {
+    const planted = {
+      severity: "major",
+      rule: "axe:color-contrast",
+      explanation: "Text contrast is too low",
+      layer: "deterministic",
+      basis: "measured",
+      detail: "",
+      evidence: [],
+    };
+    const other = {
+      ...planted,
+      rule: "heading-order",
+      explanation: "contrast",
+    };
+    const render = (findings: unknown[], operationalErrors: string[] = []) =>
+      renderQuickComment(
+        {
+          target: "http://127.0.0.1:1/",
+          advisory: true,
+          operationalErrors,
+          findings,
+        },
+        undefined,
+      );
+    expect(commentNamesPlanted(render([planted]), regression)).toBe(true);
+    const clean = render([other]);
+    expect(commentNamesPlanted(clean, regression)).toBe(false);
+    const pass = { operationalErrors: [], comment: clean, findings: [other] };
+    expect(quickFixed(pass, regression)).toEqual({ ok: true });
+    expect(
+      quickFixed({ ...pass, comment: render([planted]) }, regression).note,
+    ).toBe("the fix comment still names contrast");
+    expect(
+      quickFixed(
+        { ...pass, operationalErrors: ["boom"], comment: render([], ["boom"]) },
+        regression,
+      ).note,
+    ).toBe("the fix review was incomplete: boom");
+    expect(
+      quickFixed(
+        { ...pass, comment: render([], ["boom"]), operationalErrors: [] },
+        regression,
+      ).ok,
+    ).toBe(false);
+  });
+
+  test("--only selects steps in order and refuses unknown ids", () => {
+    expect(selectSteps(undefined)).toEqual(STEP_IDS);
+    expect(selectSteps(["github"])).toEqual(["github"]);
+    expect(selectSteps(["github", "quick"])).toEqual(["quick", "github"]);
+    expect(() => selectSteps(["nope"])).toThrow(/unknown step nope; one of/);
+    const github = { id: "github", result: "passed", ms: 0, line: 48 };
+    expect(overallVerdict([github], ["github"])).toEqual({
+      passed: true,
+      failure: null,
+    });
+    expect(overallVerdict([github]).failure).toMatch(
+      /^missing step\(s\): quick/,
+    );
+  });
+
+  test("the table shows a github drift row at the page line", () => {
+    const table = formatTable({
+      idiomVersion: "9.9.9",
+      source: { kind: "tarball" },
+      steps: [
+        {
+          id: "github",
+          result: "docs-drift",
+          doc: PAGE,
+          line: 94,
+          docLine: "start-cmd: npm run dev",
+          expected: "an input",
+          found: "start-cmd: npm run dev",
+        },
+      ],
+      passed: false,
+      failure: "docs drift: github",
+    });
+    expect(table).toContain(`${PAGE}:94`);
   });
 });

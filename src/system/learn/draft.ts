@@ -8,12 +8,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { fileDiff } from "../../learn/diff.js";
-import { appendJsonArrayItem } from "../../learn/json-edit.js";
+import { appendJsonArrayItem, setJsonValue } from "../../learn/json-edit.js";
 import type { BrowserLaunch } from "../../learn/target.js";
 import { projectSchema } from "../../schemas/project.js";
 import { normalizeInBrowser } from "./normalize.js";
 import { type DesignToken, tokenIdentity } from "./schema.js";
 import type {
+  DesignSourceRecord,
   Extraction,
   NormalizationInput,
   NormalizedValue,
@@ -32,6 +33,16 @@ export async function draftSystemLearning(
   options: {
     rootFontSizes?: number[] | undefined;
     launch?: BrowserLaunch | undefined;
+    /** Also match existing tokens by name and theme, whatever their source. */
+    mergeByName?: boolean | undefined;
+    /** Recorded in `design.sources` with the learned tokens. */
+    record?: DesignSourceRecord | undefined;
+    /**
+     * A `source.path` prefix (one Figma file's cached variables). Existing
+     * tokens under it are updated in place, matched by key and theme, so a
+     * re-learn of a newer version replaces rather than duplicates them.
+     */
+    replaceFrom?: string | undefined;
   } = {},
 ): Promise<SystemDraft> {
   const raw = JSON.parse(before);
@@ -92,12 +103,38 @@ export async function draftSystemLearning(
       throw new Error(`Cannot preserve JSON formatting at ${path.join(".")}`);
     after = edited;
   };
+  const set = (path: string[], value: unknown) => {
+    const edited = setJsonValue(after, path, value);
+    if (edited === undefined)
+      throw new Error(`Cannot preserve JSON formatting at ${path.join(".")}`);
+    after = edited;
+  };
   const existing: DesignToken[] = raw.design?.tokens ?? [];
+  const replaceFrom = options.replaceFrom;
+  const replaceable = replaceFrom
+    ? existing.filter((t) => t.source.path.startsWith(replaceFrom))
+    : [];
+  const sameSlot = (a: DesignToken, b: DesignToken) =>
+    a.source.key === b.source.key && (a.theme ?? null) === (b.theme ?? null);
+  /** Prior token identity → its replacement. */
+  const replacements = new Map<string, DesignToken>();
   for (const [index, token] of candidates.entries()) {
-    const prior = existing.find(
-      (t) => tokenIdentity(t) === tokenIdentity(token),
-    );
-    if (prior && (prior.value !== token.value || prior.kind !== token.kind)) {
+    const replaced = replaceable.find((t) => sameSlot(t, token));
+    const prior =
+      replaced ??
+      existing.find((t) => tokenIdentity(t) === tokenIdentity(token)) ??
+      (options.mergeByName
+        ? existing.find(
+            (t) =>
+              t.name === token.name &&
+              (t.theme ?? null) === (token.theme ?? null),
+          )
+        : undefined);
+    if (
+      !replaced &&
+      prior &&
+      (prior.value !== token.value || prior.kind !== token.kind)
+    ) {
       summary.push(`Preserved existing token ${token.name}: ${prior.value}`);
       continue;
     }
@@ -108,7 +145,17 @@ export async function draftSystemLearning(
       source: token.source,
       ...(token.theme === undefined ? {} : { theme: token.theme }),
     };
-    if (!prior) append(["design", "tokens"], persisted);
+    if (replaced) {
+      replacements.set(tokenIdentity(replaced), persisted);
+      if (
+        replaced.value !== persisted.value ||
+        replaced.kind !== persisted.kind
+      )
+        summary.push(
+          `Updated token ${token.name}${token.theme ? ` (${token.theme})` : ""}: ${replaced.value} → ${persisted.value}`,
+        );
+    } else if (!prior && !token.inferred)
+      append(["design", "tokens"], persisted);
     const count = roots.length || 1;
     const values = normalized.slice(index * count, index * count + count);
     const value: NormalizedValue | undefined = values[0];
@@ -152,6 +199,30 @@ export async function draftSystemLearning(
     if (token.notes?.length)
       summary.push(`${token.name}: ${token.notes.join("; ")}`);
   }
+  for (const token of replaceable)
+    if (!candidates.some((t) => sameSlot(token, t)))
+      summary.push(
+        `${token.name}${token.theme ? ` (${token.theme})` : ""}: removed in Figma; kept`,
+      );
+  if (replacements.size) {
+    const current: DesignToken[] = JSON.parse(after).design?.tokens ?? [];
+    const updated = current.map((t) => replacements.get(tokenIdentity(t)) ?? t);
+    if (JSON.stringify(updated) !== JSON.stringify(current))
+      set(["design", "tokens"], updated);
+  }
+  const record = options.record;
+  if (record?.kind === "figma") {
+    const current: DesignSourceRecord[] =
+      JSON.parse(after).design?.sources ?? [];
+    const sources = [
+      ...current.filter(
+        (s) => !(s.kind === "figma" && s.fileKey === record.fileKey),
+      ),
+      record,
+    ];
+    if (JSON.stringify(sources) !== JSON.stringify(current))
+      set(["design", "sources"], sources);
+  } else if (record) append(["design", "sources"], record);
   for (const kind of ["spacing", "radius", "control-height", "color"])
     if (!candidates.some((t) => t.kind === kind && !t.reason))
       summary.push(`${kind}: no supported declarations; scale unchanged.`);

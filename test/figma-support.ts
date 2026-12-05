@@ -90,3 +90,31 @@ export function pngSize(buffer: Buffer) {
   const png = PNG.sync.read(buffer);
   return { width: png.width, height: png.height };
 }
+
+/** The fixture's light accent, moved from #143c78 (rgb 20, 60, 120) to #334de6. */
+export async function changedVariables(): Promise<unknown> {
+  const variables = structuredClone(
+    (await figmaFixture("variables.json")) as {
+      meta: { variables: Record<string, { valuesByMode: object }> };
+    },
+  );
+  const accent = variables.meta.variables["VariableID:1:5"];
+  if (!accent) throw new Error("fixture lost color/accent");
+  accent.valuesByMode = {
+    ...accent.valuesByMode,
+    "1:0": { r: 0.2, g: 0.3, b: 0.9, a: 1 },
+  };
+  return variables;
+}
+
+/** Figma at version 4712 with the accent changed. */
+export async function driftedFigma(calls: string[] = []) {
+  const file = (await figmaFixture("file.json")) as object;
+  return recordedFigma(
+    {
+      "?depth=1": { body: { ...file, version: "4712" } },
+      "/variables/local": { body: await changedVariables() },
+    },
+    calls,
+  );
+}

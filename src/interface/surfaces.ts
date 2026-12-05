@@ -17,6 +17,7 @@ import type {
   gateSkipJson,
 } from "../commands/check-json.js";
 import type { InitValidateReport } from "../commands/init-validate.js";
+import type { GateDoctorReport } from "../doctor/gate.js";
 import type { DoctorReport } from "../doctor/run.js";
 import type { RunFailureJson } from "../errors.js";
 import { interactionContractSchema } from "../interaction-contract/schema.js";
@@ -34,6 +35,7 @@ import { surfaceKindSchema } from "../schemas/surface-kind.js";
 import {
   changedSelectionContract,
   designVerdictContract,
+  doctorGateJsonContract,
   doctorJsonContract,
   doctorReportContract,
   runFailureContract,
@@ -41,7 +43,7 @@ import {
 } from "./contracts.js";
 import { INTERFACE_VERSION } from "./version.js";
 
-export { doctorJsonContract };
+export { doctorGateJsonContract, doctorJsonContract };
 
 export type SurfaceStatus = "stable" | "stable-additive" | "experimental";
 
@@ -108,6 +110,12 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   hook: "stable",
   "hook post-tool-use": "stable",
   validate: "stable",
+  record: "experimental",
+};
+
+/** Package entry points (package.json `exports`) by subpath, as docs/stability.md's entry-point table states them. */
+export const libraryStatus: Record<string, SurfaceStatus> = {
+  "./playwright": "experimental",
 };
 
 /** Options on a stable command that are not promised yet: still changing. docs/stability.md names each one in its command's row. */
@@ -559,6 +567,10 @@ export type _DoctorContract = Satisfies<
   Stamped<DoctorReport>,
   z.infer<typeof doctorJsonContract>
 >;
+export type _DoctorGateContract = Satisfies<
+  Stamped<GateDoctorReport>,
+  z.infer<typeof doctorGateJsonContract>
+>;
 export type _ChangedSelectionContract = Satisfies<
   ChangedSelection,
   z.infer<typeof changedSelectionContract>
@@ -664,6 +676,14 @@ export const jsonOutputs: JsonOutput[] = [
     description: "{ flow?, ok, steps, failure?, surfaces? }",
     status: "stable-additive",
     contract: doctorJsonContract,
+  },
+  {
+    id: "doctor --gate",
+    command: "doctor",
+    description:
+      "{ ready, verdict, wiring, wrapper?, plan, server?, problems }",
+    status: "stable-additive",
+    contract: doctorGateJsonContract,
   },
   {
     id: "upgrade",

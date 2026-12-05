@@ -49,7 +49,9 @@ test("every checks.<key> the doc names is a real setting", async () => {
     "utf8",
   );
   const keys = new Set(
-    [...text.matchAll(/checks\.([A-Za-z]+)/g)].map((match) => match[1]),
+    [...text.matchAll(/checks\.([A-Za-z][A-Za-z0-9]*)/g)].map(
+      (match) => match[1],
+    ),
   );
   const known = Object.keys(checksConfigSchema.shape);
   expect([...keys].filter((key) => !known.includes(key as string))).toEqual([]);

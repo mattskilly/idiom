@@ -45,6 +45,7 @@ const entrySchema = z.looseObject({
   flows: z.array(z.string()).default([]),
   state: z.string().optional(),
   line: z.string(),
+  what: z.string().optional(),
   mode: z.enum(["nightly", "gate", "verify", "watch"]),
   firstSeen: z.string(),
   lastSeen: z.string(),
@@ -67,6 +68,8 @@ export type ConditionEntry = {
   flows: string[];
   state?: string | undefined;
   line: string;
+  /** The condition's own `what`, so a grouped ticket can quote each reason. */
+  what?: string | undefined;
   mode: UnattendedMode;
   firstSeen: string;
   lastSeen: string;
@@ -206,6 +209,8 @@ export type RecordOutcome = {
   observed: ConditionEntry[];
   /** Conditions this run cleared (they were open and the run covered them). */
   resolved: ConditionEntry[];
+  /** Every stored entry after this run, open and resolved. */
+  entries: ConditionEntry[];
   /** Set when the store could not be written; the exit never depends on it. */
   warning?: string | undefined;
 };
@@ -228,6 +233,7 @@ function upsert(
       flows: condition.flows,
       ...(condition.state === undefined ? {} : { state: condition.state }),
       line: conditionLine(condition),
+      what: condition.what,
       mode,
       firstSeen: previous === undefined || reopened ? now : previous.firstSeen,
       lastSeen: now,
@@ -264,7 +270,7 @@ function upsert(
     entries[index] = done;
     resolved.push(done);
   }
-  return { observed: seen, resolved };
+  return { observed: seen, resolved, entries };
 }
 
 function covers(scope: ClearedScope, entry: ConditionEntry): boolean {

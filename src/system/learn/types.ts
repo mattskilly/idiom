@@ -1,9 +1,15 @@
+import type { Project } from "../../schemas/project.js";
 import type { DesignToken, TokenKind } from "./schema.js";
+
+/** One `design.sources` entry: where learned tokens came from. */
+export type DesignSourceRecord = NonNullable<
+  Project["design"]["sources"]
+>[number];
 
 export type { DesignToken, TokenKind } from "./schema.js";
 export type Source = {
   path: string;
-  kind: "tailwind" | "css" | "dtcg" | "figma" | "design-md";
+  kind: "tailwind" | "css" | "dtcg" | "figma" | "design-md" | "claude-design";
 };
 export type ExtractedToken = DesignToken & {
   cascade?: string | undefined;
@@ -15,6 +21,8 @@ export type ExtractedToken = DesignToken & {
   default?: boolean | undefined;
   base?: boolean | undefined;
   environment?: Record<string, string> | undefined;
+  /** A scale candidate inferred from computed styles, not an authored token. */
+  inferred?: boolean | undefined;
 };
 export type Extraction = {
   sources: Source[];

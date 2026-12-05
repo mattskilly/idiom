@@ -85,7 +85,11 @@ export async function rulingCommand(options: {
     resolution.outcome === "rule" &&
     resolution.scale === undefined &&
     resolution.wording !== undefined
-      ? await compiledLaw(context.projectDirectory, resolution.wording)
+      ? await compiledLaw(
+          context.projectDirectory,
+          resolution.wording,
+          resolution.id,
+        )
       : undefined;
   const recorded = await recordRuling({
     designPath,
@@ -116,6 +120,7 @@ export async function rulingCommand(options: {
 async function compiledLaw(
   projectDirectory: string,
   wording: string,
+  id: string,
 ): Promise<
   | {
       preface: string;
@@ -137,6 +142,8 @@ async function compiledLaw(
     law,
     sentence(wording),
     law.scope?.selector,
+    // A content law cites its ruling: "ruling-3" reads "ruling 3".
+    { source: /^ruling-/.test(id) ? id.replace("-", " ") : `ruling ${id}` },
   );
   const compiled = {
     check: edit.check,

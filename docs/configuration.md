@@ -276,6 +276,39 @@ already-loaded initial renderer, so an app must not sample either only during
 boot. The launch `colorScheme` is a requested context preference, not proof the
 initial document observed it before boot.
 
+### Storybook flows
+
+A design system that keeps every component state in Storybook can have Idiom judge those stories directly, with no states to write by hand. Storybook is optional; Idiom never needs it. A Storybook flow is a web flow whose target names the Storybook:
+
+```json
+{
+  "id": "components",
+  "title": "Components",
+  "intent": ["Every component story meets the design system"],
+  "setup": [],
+  "target": {
+    "kind": "storybook",
+    "staticDir": "storybook-static",
+    "include": ["Components/**"],
+    "exclude": ["*--playground"],
+    "tags": ["ui"]
+  }
+}
+```
+
+- `staticDir`: a built Storybook (`storybook build` writes `storybook-static/`), project-relative. Idiom serves it itself on a free local port for each capture.
+- `url`: a running Storybook, for example `"http://localhost:6006"`. Idiom reuses it and never starts or stops it, and only a local (loopback) Storybook is captured. Give exactly one of `url` and `staticDir`.
+- `include` and `exclude`: globs matched against each story's id (`components-button--primary`) and its title (`Components/Button`). A story is kept when any `include` glob matches (every story when `include` is unset), then dropped when any `exclude` glob matches. `*` stops at `/` in a title; `**` crosses it.
+- `tags`: keep only stories with at least one of these tags.
+
+Idiom reads the Storybook's `index.json` (Storybook 7 and later), or `stories.json` (6.4 and later), when flows load. Docs entries are skipped. Each remaining story becomes one state: its id is the story id, its description is the story's title and name, it loads `iframe.html?id=<story-id>&viewMode=story`, and it is ready once `#storybook-root` (or `#root`) has rendered a child. A Storybook flow takes no `states`, `routes`, `toggles`, `content` or `server` of its own, and `--prod` does not apply to it. Storybook is never required for the rest of the project. When the index cannot be read (Storybook isn't running, or `storybook-static/` isn't built, as in a fresh clone or CI), commands that load every flow, such as `idiom validate`, `check --changed`, the build gate and verify, carry on with the Storybook flow empty, and `idiom validate` prints a warning saying how to build or start it. Naming the flow (`idiom check components`, `idiom validate components`) or capturing it fails with that reason, as does a filter no story matches.
+
+Story states are captured component-sized: at each configured viewport the screenshot runs from the page's top-left corner to the bottom-right of the rendered root, not the whole page. Element and design-system checks run as usual: contrast, control gap, token drift, scales, overflow, clipped text, target size, focus visibility and the rest. Page-level checks are reported as not applicable for story states rather than run, because an isolated component has no page around it: `heading-structure` (page title and outline), `primary-region` and `shell-visibility` (landmarks and the app shell), `band-edges` and `frame` (first-screen layout), `page-content` (the page's primary call to action) and `published-budget`. The run's check coverage lists them with the reason "page-level check; not applicable to an isolated story".
+
+`idiom check --changed` maps a changed component file to the stories that import it, through each story's `importPath` in the index (the `*.stories.*` file). Editing `src/Card.tsx` selects the stories whose story file imports it, directly or through other modules; editing a story file selects its own stories. `importPath` is read relative to the project directory, then the repository root.
+
+`idiom init --flows` proposes this flow as `.idiom/flows/components.json` when the project has a `.storybook/` directory: with `staticDir` when `storybook-static/` exists, otherwise with the `url` its `storybook` script serves (the port from `-p` or `--port`, else 6006), and a note on how to build or start it. An existing `components.json` is never replaced.
+
 ### Steps
 
 Web states can reach a screen through ordered `steps`, executed after the state URL loads and before normal settle, expectations, and evidence collection:
@@ -315,7 +348,7 @@ The supported action shapes are:
 | `dblclick` | `selector`, optional `modifiers` |
 | `hover` | `selector`: moves the pointer over the element and leaves it there |
 | `drag` | `selector` (the source), exactly one of `target` (a selector) or `offset` (`{ "x": …, "y": … }` in CSS pixels), optional `hold` (default `false`) |
-| `fill` | `selector`, `value` (may be empty) |
+| `fill` | `selector`, `value` (may be empty, or `{ "env": "IDIOM_PASSWORD" }` to type an environment variable's value, so a secret never sits in the manifest; an unset variable fails the step and names only the variable) |
 | `press` | `selector`, `key` (for example `Enter` or `ControlOrMeta+k`), optional `count` (1–200, default 1), optional `modifiers` |
 | `select` | `selector`, exactly one of `value` or `label` |
 | `waitFor` | `selector`, optional `state`: `visible` (default) or `hidden` |
@@ -399,6 +432,33 @@ Many screens are one interaction away from a state you already capture. A web st
 Exactly one of `url`, `urlFrom` and `from` is required. Chains may be several hops long (`named` from `versions` from `empty`) and may be declared in any order; an unknown id or a cycle fails `idiom validate` at `states[i].from`. A chained state inherits the root's URL source, every ancestor's `steps` (root first) and their `health.allow` rules; it does not inherit `expect`, `mask`, `settleMs`, `loading`, `loadingSettleMs`, `viewports`, `focus`, `probe`, `fresh`, `intentionallyEmpty`, `intentionallyHidden`, `intendedChanges`, `data` or `invariants`, so each state is judged on its own declaration. Every tuple still starts from a fresh browser context, and the probe's restoration replays the whole chain. A failing step names the state that declared it and the chain, for example `Step 1 (click) of "empty" reaching versions from empty: …`; steps of states without `from` keep the plain `Step 1 (click): …` form. Report coverage and `idiom coverage` show chained states as `versions from empty`, and capture metadata records `state.from` (the ancestors, nearest first). Toggles and `toggleStates` accept chained states as bases.
 
 States that should share persistent chrome, such as the panels behind each rail button, can declare siblings for `sibling-chrome`. `siblingGroup: "<name>"` groups states across the whole run, including other flows; `group: "<label>"` groups states within the same flow. A state declares one or the other, not both (`idiom validate` reports `states[i].group`); Electron states accept both fields too. Toggle combinations inherit their base's declaration, while a state reached with `from` keeps only its own. Declarations are recorded in capture metadata (`state.siblingGroup` / `state.group`), so recapture after adding them. Groups are never inferred.
+
+### Signed-in flows (Playwright storage state)
+
+Most apps worth checking sit behind a login. If a Playwright setup project already signs in and saves a storage state (cookies and localStorage) for your tests, a web flow can reuse it instead of scripting the login again or putting credentials in the flow:
+
+```json
+{
+  "id": "account",
+  "target": {
+    "kind": "web",
+    "storageState": "playwright/.auth/user.json",
+    "storageStateMaxAgeHours": 24,
+    "loginUrl": "/login"
+  },
+  "states": [
+    { "id": "account", "description": "Account", "url": "/account", "expect": {} },
+    { "id": "admin", "description": "Admin", "url": "/admin", "storageState": "playwright/.auth/admin.json", "expect": {} }
+  ]
+}
+```
+
+- `target.storageState` is a path relative to the project. It is loaded into the browser context of every state in the flow, exactly as Playwright's `storageState` option loads it. A state's own `storageState` overrides it, for a second role. Generated route, page and toggle states inherit the flow's (toggle combinations inherit their base state's).
+- Idiom passes the path to Playwright and never reads, copies, logs or uploads the file. A run records only that a storage state was used (`storageState: true` in `run.json`), never its path or contents. Keep `playwright/.auth/` in `.gitignore`.
+- A missing file stops the run before any server starts, as a configuration error (exit 2) with the fix line `run your Playwright auth setup (npx playwright test --project setup)`.
+- A file older than `target.storageStateMaxAgeHours` (default 24) prints a warning with the same fix line; the run continues.
+- `target.loginUrl` (optional; a path starting with `/` or an absolute http(s) URL) names the login page. A state whose page lands there (query and hash ignored), whether by a redirect or a client-side navigation, is reported as `errored: signed out` and is never judged, so an expired session never becomes a design finding. A state that navigates to the login page on purpose is captured normally.
+- `idiom init --flows` reads `playwright.config.*` as text (it never runs it). When the config declares a `storageState` path, the generated site flow sets `target.storageState`, plus `target.loginUrl` when discovered routes redirected to a login page, and the summary explains the setup command.
 
 ### Declare data states
 
@@ -685,6 +745,8 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `negative-spacing` | on by default (`checks.negativeSpacing`): a negative `letter-spacing` or `word-spacing` on interface text, once at the element that sets it, except display tracking (letter-spacing on text of at least `displaySize`, default 20px, within `displayTracking`, default -0.03em); `scope: "all"` and `include` widen it to page content, `ignore` narrows it |
 | `toolbar-layout` | on by default (`checks.toolbarLayout`): a `role="toolbar"` (or a `selectors` match) whose items wrap to a second row (major), an item whose vertical centre sits more than `centreTolerance` (default 1px) from its row's, or one control whose border, radius or height differs from all its agreeing siblings; segmented groups are exempt |
 | `invented-content` | on by default (`checks.inventedContent`), minor: stock names, companies, addresses, 555 phone numbers and example.com emails; unsourced social proof and ratings; all-round or repeated stat strips; leftover `lorem`, `TODO`, `TBD` and `{{…}}`. `copy.properNouns` and glossary terms are exempt; `data-assumed` elements are listed as assumed content instead |
+| `component-content` | off until `checks.componentContent.scopes` names a component (major): an item showing, at rest, a kind of content (`text`, `icon`, `image`, `control`, `media`) its law does not allow there or keeps to hover and focus; `image` covers `media`; kinds are measured at capture |
+| `a11y-tree-change` | on by default (`checks.a11yTree`): against the baseline's accessibility tree, a control whose name became empty or icon-only and a removed landmark or dialog (major); a heading level change, a field that lost its label, or a control that changed role (minor); a changed non-empty name is never reported; skipped with a reason when there is no baseline tree |
 | `spacing-target` | ordered border-box gaps outside declared spacing targets |
 
 Every rule, with why it matters, its severity, its source and how to configure or decide it, is listed in [rules.md](rules.md).
@@ -759,6 +821,7 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
     "numericAlign": { "enabled": true },
     "raggedRow": { "enabled": true },
     "textOcclusion": { "enabled": true },
+    "a11yTree": { "enabled": true, "ignore": [] },
     "controlGap": { "enabled": true, "min": 4 },
     "negativeSpacing": { "enabled": true, "scope": "interface", "include": [], "ignore": [], "displaySize": 20, "displayTracking": -0.03 },
     "inventedContent": { "enabled": true },
@@ -769,6 +832,8 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
   }
 }
 ```
+
+`checks.a11yTree.ignore` takes two kinds of entry: a CSS selector string, whose subtree capture leaves out of the accessibility tree (recapture to apply), and a `{ "role": "button", "name": "Close" }` pair, dropped from both trees when they are compared (`name` is optional and matches case-insensitively).
 
 `"enabled": false` reports the check skipped. Capture still records the in-page evidence (it is cheap and lets you re-enable a check without recapturing), except links, which make no requests when disabled. Links are checked once per run, after observation, through a cookie-less request context (HEAD, with a GET fallback), so a link to `/logout` cannot end the capture session. Same-origin links are checked by default and external ones only with `external: true`. `ignore` takes absolute-URL or path prefixes that are never requested. 401, 403, 407 and 429 answers and timeouts are recorded as unchecked, never broken. `concurrency` and `budgetMs` bound the work; once the budget is spent, the remaining links are unchecked and coverage says so. The focus sweep runs in the probe pass, after the screenshot, and also honors `checks.probe.skip`. Electron captures record fonts, line length, orphan words, images and layout shift, but not links or focus.
 
@@ -1152,10 +1217,11 @@ When a director states a measurable law, `idiom learn` (and `idiom ruling --word
 | Equal widths for fields | "fields in a field group are equal widths" | `layout-invariants` | a `share: "width"` invariant in `checks.invariants` |
 | A surface stays on one row | "the toolbar is always exactly one row" | `toolbar-layout` | a `law: "one-row"` entry in `checks.toolbarLayout.scopes[]` |
 | Controls vertically centred | "every toolbar control is vertically centred" | `toolbar-layout` | a `law: "centred"` entry (tolerance from "within Npx", default 1px) in `checks.toolbarLayout.scopes[]` |
+| What a component shows | "cards show an icon and name; previews only on hover" | `component-content` | an entry in `checks.componentContent.scopes[]`: `allow` from "show A and B", `hoverOnly` from "B only on hover", everything else but the banned kinds from "no previews in cards" or "cards never show images" |
 
 Unstated share tolerances default to 1px. Centring tolerances below 1.5px are measured at the 1.5px font-metric floor, and the diff says so. Learned scopes and invariants carry the director's sentence as their `name`, and findings cite it.
 
-The surface comes from a fixed vocabulary, so the same words always give the same configuration: toolbar → `[role="toolbar"]`, menu → `[role="menu"], [role="menubar"]`, field group or fieldset → `fieldset, [role="group"]`, form → `form`, dialog or modal → `dialog, [role="dialog"]`, tab list or tab bar → `[role="tablist"]`, navigation or nav → `nav, [role="navigation"]`. Another surface ("in the inspector") is resolved from `--selector`, then from the state's newest capture; without either it stays a ruling and the diff says why. `idiom ruling` uses the vocabulary only. Share laws on buttons or items must name a surface; menu items, tabs and fields imply menu, tab list and form. One-row and controls-centred laws compile only on a toolbar: the vocabulary's toolbar, or a surface outside it whose name ends in "toolbar" or "bar" ("the selection toolbar", "in the format bar"). Centring sentences about any other surface, or about labels and text, stay with text-centering or a ruling. A one-row sentence about another surface stays a ruling and says why. "Horizontally centred" is never a toolbar law. The surface can be the sentence's subject ("the toolbar is…"); a modified noun outside the vocabulary ("the selection toolbar") is kept whole and resolved like any other unknown surface.
+The surface comes from a fixed vocabulary, so the same words always give the same configuration: toolbar → `[role="toolbar"]`, menu → `[role="menu"], [role="menubar"]`, field group or fieldset → `fieldset, [role="group"]`, form → `form`, dialog or modal → `dialog, [role="dialog"]`, tab list or tab bar → `[role="tablist"]`, navigation or nav → `nav, [role="navigation"]`. Another surface ("in the inspector") is resolved from `--selector`, then from the state's newest capture; without either it stays a ruling and the diff says why. `idiom ruling` uses the vocabulary only. Share laws on buttons or items must name a surface; menu items, tabs and fields imply menu, tab list and form. One-row and controls-centred laws compile only on a toolbar: the vocabulary's toolbar, or a surface outside it whose name ends in "toolbar" or "bar" ("the selection toolbar", "in the format bar"). Centring sentences about any other surface, or about labels and text, stay with text-centering or a ruling. A one-row sentence about another surface stays a ruling and says why. "Horizontally centred" is never a toolbar law. A content law's component is the sentence's subject ("cards show…", "section cards never show…") or the noun after "no previews in"; it resolves like any other surface, so "cards" needs `--selector .card` or a capture, and `idiom ruling` compiles it only for a vocabulary surface. Kind words: name, title, label, text, heading, caption, description, copy and link are `text` (a link is measured by what it shows); icon and glyph are `icon`; image, picture, photo, thumbnail, preview, screenshot and illustration are `image`; media, video and embed are `media`; button and control are `control`. Only an exclusive statement compiles: "show only A and B", a verb followed by nothing but kinds ("cards show an icon and name"), a ban ("never show", "no previews in") or a hover-only phrase; an item negated after a comma ("buttons show text, not icons") is banned. A ban or hover-only phrase also needs a plain list of kinds, so a limit ("no more than two buttons in the toolbar") stays a ruling. Observations that mention content ("the nav contains too many links", "the modal includes a button that is too small") and words that name no kinds ("the cards feel cramped") stay a ruling, and kinds with no component ("previews only on hover") stay a ruling that says to name it. The surface can be the sentence's subject ("the toolbar is…"); a modified noun outside the vocabulary ("the selection toolbar") is kept whole and resolved like any other unknown surface.
 
 Words that state a law but cannot configure it (a 16px minimum gap, a 0px centring tolerance) and every other banned property stay a ruling, in the director's words, with a `Not compiled to a check:` line explaining why. `idiom learn --ruling` always records a ruling. A second law for a surface that already has one is refused; edit the entry in `.idiom/project.json`. Laws are listed under Craft checks in `idiom context`.
 

@@ -91,6 +91,7 @@ import {
   selectTargets,
   takeFixSnapshot,
 } from "../fix/check.js";
+import { planFromRun } from "../fix/from.js";
 import { repairPrompt } from "../fix/prompt.js";
 import type { GenerateFlow } from "../flows/generate.js";
 import type { DesignVerdict } from "../interface/contracts.js";
@@ -820,21 +821,52 @@ export function registerIdiomTools(
   );
   register(
     "idiom_fix_plan",
-    "Capture a full flow and hand the calling agent the exact idiom fix repair prompt and selected original finding records. Excludes rejected work; never launches a repair agent or records a decision. Edit source yourself, then call idiom_verify with the returned arguments.",
-    z.strictObject({
-      flow: identifier.describe("Configured flow ID"),
-      top: z
-        .number()
-        .int()
-        .positive()
-        .default(5)
-        .describe("Maximum finding assignments, in idiom fix order"),
-    }),
+    "Capture a full flow and hand the calling agent the exact idiom fix repair prompt and selected original finding records; or, with `from`, plan from a stored run (flow review, quick or live Playwright) with no capture. Excludes rejected work; never launches a repair agent or records a decision. Edit source yourself, then verify as the returned next says: idiom_verify with its arguments for a flow run.",
+    z
+      .strictObject({
+        flow: identifier.optional().describe("Configured flow ID"),
+        from: identifier
+          .optional()
+          .describe(
+            "A stored run ID (.idiom/reports or idiom-quick-reports) to plan from instead of capturing",
+          ),
+        top: z
+          .number()
+          .int()
+          .positive()
+          .default(5)
+          .describe("Maximum finding assignments, in idiom fix order"),
+      })
+      .refine(
+        (args) => (args.flow === undefined) !== (args.from === undefined),
+        "Provide flow or from, not both",
+      ),
     false,
-    async ({ flow, top }, execution) => {
+    async ({ flow, from, top }, execution) => {
+      if (from !== undefined) {
+        const plan = await planFromRun({ ...configured, runId: from, top });
+        return result(
+          plan.selected.length
+            ? `Repair plan from run ${plan.runId}: ${plan.selected.length} finding assignments. Edit application source, then verify as next says.`
+            : `Run ${plan.runId}: no eligible repair assignments.`,
+          {
+            prompt: plan.prompt,
+            records: plan.selected.map((entry) => findingDetail(entry)),
+            findings: plan.selected.map((entry) => entry.finding),
+            verificationReferences: plan.references,
+            sourceRun: plan.runId,
+            runDirectory: plan.runDirectory,
+            reports: plan.reports,
+            next: plan.next,
+            source: { kind: plan.kind },
+            ...(plan.coverage === undefined ? {} : { coverage: plan.coverage }),
+          } satisfies McpOutputData<"idiom_fix_plan">,
+        );
+      }
+      const configuredFlow = flow as string;
       const snapshot = await takeFixSnapshot({
         ...configured,
-        flow,
+        flow: configuredFlow,
         dependencies: review(execution),
       });
       execution.signal.throwIfAborted();
@@ -845,6 +877,7 @@ export function registerIdiomTools(
         id: entry.finding.id,
         runId: entry.runId,
       }));
+      const sourceRun = basename(snapshot.runDirectory);
       return result(
         selected.length
           ? `Repair plan: ${selected.length} finding assignments. Edit application source, then call idiom_verify.`
@@ -854,7 +887,7 @@ export function registerIdiomTools(
           records: selected.map((entry) => findingDetail(entry)),
           findings: selected.map((entry) => entry.finding),
           verificationReferences: references,
-          sourceRun: basename(snapshot.runDirectory),
+          sourceRun,
           runDirectory: snapshot.runDirectory,
           reports: {
             markdown: snapshot.summary.reportPath,
@@ -864,7 +897,8 @@ export function registerIdiomTools(
           next: references.length
             ? {
                 tool: "idiom_verify",
-                arguments: { flow, findings: references },
+                arguments: { flow: configuredFlow, findings: references },
+                sourceRun,
               }
             : null,
         } satisfies McpOutputData<"idiom_fix_plan">,

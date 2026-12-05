@@ -31,7 +31,9 @@ export function withBrowserInstallNotices<T>(
 }
 
 /** Default Chromium for commands outside the capture runtime. */
-export async function launchDefaultChromium(): Promise<Browser> {
+export async function launchDefaultChromium(
+  options: { headless?: boolean } = {},
+): Promise<Browser> {
   const deps = testOverride;
   const env = deps?.env ?? process.env;
   const interactive =
@@ -39,7 +41,8 @@ export async function launchDefaultChromium(): Promise<Browser> {
     Boolean(process.stdin.isTTY || process.stderr.isTTY);
   try {
     return await launchWithBrowserInstall(
-      deps?.launch ?? (() => chromium.launch({ headless: true })),
+      deps?.launch ??
+        (() => chromium.launch({ headless: options.headless ?? true })),
       {
         ...deps,
         env,

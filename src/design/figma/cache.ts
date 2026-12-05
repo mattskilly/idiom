@@ -34,7 +34,10 @@ export type FigmaFrame = {
 };
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-const safe = (value: string) => value.replace(/[^A-Za-z0-9._-]/g, "-");
+/** A cache path segment: anything outside `[A-Za-z0-9._-]` becomes `-`. */
+export const safeSegment = (value: string) =>
+  value.replace(/[^A-Za-z0-9._-]/g, "-");
+const safe = safeSegment;
 
 export function figmaCacheRoot(projectDirectory: string, fileKey: string) {
   return join(projectDirectory, ".idiom", "designs", "figma", safe(fileKey));

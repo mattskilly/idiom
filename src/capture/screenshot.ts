@@ -116,7 +116,15 @@ export async function fullPageSize(
 export async function captureScreenshot(
   page: Page,
   options: ScreenshotOptions,
-  policy: { maxFullPageHeight?: number | undefined } = {},
+  policy: {
+    maxFullPageHeight?: number | undefined;
+    /**
+     * Selector of an isolated component's root (a story's): the shot runs
+     * from the page origin to the root's bottom-right corner, so element
+     * rects stay in page coordinates.
+     */
+    componentRoot?: string | undefined;
+  } = {},
 ): Promise<CapturedScreenshot> {
   const allowance = options?.timeout ?? SCREENSHOT_ALLOWANCE_MS;
   const minShot = Math.min(SCREENSHOT_MIN_SHOT_MS, allowance);
@@ -169,6 +177,37 @@ export async function captureScreenshot(
     })),
     fullPageSize(page),
   ]);
+  if (policy.componentRoot !== undefined) {
+    const root = await page.evaluate((selector) => {
+      const element = document.querySelector(selector);
+      if (element === null) return undefined;
+      const box = element.getBoundingClientRect();
+      return {
+        right: box.right + window.scrollX,
+        bottom: box.bottom + window.scrollY,
+        empty: box.width <= 0 || box.height <= 0,
+      };
+    }, policy.componentRoot);
+    if (root !== undefined && !root.empty) {
+      const width = Math.max(1, Math.min(size.width, Math.ceil(root.right)));
+      const height = Math.max(
+        1,
+        Math.min(
+          size.height,
+          policy.maxFullPageHeight ?? 16000,
+          Math.ceil(root.bottom),
+        ),
+      );
+      deadline = performance.now() + allowance;
+      return {
+        buffer: await shot({
+          fullPage: true,
+          clip: { x: 0, y: 0, width, height },
+        }),
+        geometry: { strategy: "component", scale, width, height },
+      };
+    }
+  }
   deadline = performance.now() + allowance;
   if (options?.fullPage !== true)
     return {
@@ -298,7 +337,9 @@ export async function withScreenshotGeometry(
   selectors: string[],
 ): Promise<ScreenshotGeometry> {
   const drift =
-    observed === undefined || geometry.strategy === "viewport"
+    observed === undefined ||
+    geometry.strategy === "viewport" ||
+    geometry.strategy === "component"
       ? undefined
       : screenshotDrift(observed, {
           width: geometry.width,

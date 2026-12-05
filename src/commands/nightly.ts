@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
 import type { GitRead } from "../changed/git.js";
 import { type ProbeReach, probeReachLine } from "../coverage/probe.js";
+import type { FigmaDependencies } from "../design/figma/client.js";
 import { type DigestFlow, digestFlows } from "../digest/build.js";
 import { renderDigest } from "../digest/render.js";
 import { IdiomError, RunFailure, type RunFailureJson } from "../errors.js";
@@ -23,6 +24,11 @@ import {
 import { ledgerPath } from "../nightly/ledger.js";
 import type { ReviewDependencies } from "../review/run.js";
 import { findingSchema } from "../schemas/finding.js";
+import {
+  checkFigmaDrift,
+  type FigmaDriftCheck,
+  renderFigmaDrift,
+} from "../system/figma-drift.js";
 import { findAutobuildRoot } from "../tickets/target.js";
 import {
   appStartKey,
@@ -79,6 +85,8 @@ export type NightlyOptions = {
         /** Git reads and the base fetch for the checkout record. */
         git?: GitRead | undefined;
         fetch?: FetchBase | undefined;
+        /** The Figma API for the token drift check; tests record it. */
+        figma?: FigmaDependencies | undefined;
       })
     | undefined;
 };
@@ -137,6 +145,12 @@ export type NightlyResult = {
   conditionOutcomes: ConditionOutcome[];
   /** stderr notes from recording or filing conditions. */
   conditionMessages: string[];
+  /**
+   * Figma files whose variables changed since `system --learn`; advisory
+   * only, never a condition, filing or exit change. Present only when the
+   * project records a Figma source.
+   */
+  figmaDrift?: FigmaDriftCheck[] | undefined;
 };
 
 /**
@@ -396,7 +410,20 @@ export async function nightlyCommand(
       // The digest is a summary; a flow without one still filed.
     }
   }
+  let figmaDrift: FigmaDriftCheck[] | undefined;
+  if (validated.project.design.sources?.some((s) => s.kind === "figma"))
+    try {
+      figmaDrift = await checkFigmaDrift(projectDirectory, validated.project, {
+        figma: {
+          env: options.dependencies?.environment,
+          ...options.dependencies?.figma,
+        },
+      });
+    } catch {
+      // Advisory: a broken drift check never changes the night.
+    }
   return {
+    ...(figmaDrift === undefined ? {} : { figmaDrift }),
     flows: results,
     unchecked,
     sink: sink.sink?.kind ?? "autobuild",
@@ -667,6 +694,7 @@ export function renderNightly(result: NightlyResult): string {
     );
   const held = filing.status === "held";
   const skipped = filing.status === "skipped" || held;
+  const figma = renderFigmaDrift(result.figmaDrift);
   return [
     // A stale checkout leads, then the filing verdict, then unchecked flows,
     // so the run can never read as a clean night.
@@ -716,6 +744,7 @@ export function renderNightly(result: NightlyResult): string {
           ...(warning === undefined ? [] : [`! ${warning}`]),
           ...renderDigest(result.digest),
         ]),
+    ...(figma.length === 0 ? [] : ["", ...figma]),
   ].join("\n");
 }
 
@@ -729,6 +758,8 @@ function conditionOutcomeLine(outcome: ConditionOutcome): string {
       return `condition ${outcome.key}: unchanged ${outcome.ticket}`;
     case "cleared":
       return `condition ${outcome.key}: cleared; noted on ${outcome.ticket}`;
+    case "superseded":
+      return `condition ${outcome.key}: superseded ${outcome.ticket} (${outcome.message})`;
     case "skipped":
       return `condition ${outcome.key}: not filed${outcome.message === undefined ? "" : ` (${outcome.message})`}`;
     case "error":

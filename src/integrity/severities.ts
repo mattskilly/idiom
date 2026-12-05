@@ -106,4 +106,6 @@ export const categoryMaxSeverity: Record<string, FindingSeverity> = {
   "negative-spacing": "minor",
   "toolbar-layout": "major",
   "invented-content": "minor",
+  "component-content": "major",
+  "a11y-tree-change": "major",
 };

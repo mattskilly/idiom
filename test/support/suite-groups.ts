@@ -18,10 +18,15 @@ export function heavyForks(cores: number): number {
 // Admission is deliberate: every unknown file runs in the bounded heavy pool.
 // The dependency guard checks this reviewed list, including indirect launch seams.
 export const unitFiles = [
+  "test/a11y-tree-unit.test.ts",
   "test/heap-watchdog.test.ts",
+  "test/playwright-live-unit.test.ts",
+  "test/playwright-matcher-unit.test.ts",
   "test/state-budget.test.ts",
+  "test/record-session.test.ts",
   "test/stress-select.test.ts",
   "test/stress-checks.test.ts",
+  "test/storybook-unit.test.ts",
   "test/interaction-contract-unit.test.ts",
   "test/learn-feedback-split.test.ts",
   "test/learn-feedback-knowledge.test.ts",
@@ -163,6 +168,7 @@ export const unitFiles = [
   "test/target-size-exemptions.test.ts",
   "test/timeline.test.ts",
   "test/toolbar-layout-unit.test.ts",
+  "test/component-content-unit.test.ts",
   "test/touch-liveness-unit.test.ts",
   "test/version.test.ts",
   "test/visible-explanations-unit.test.ts",

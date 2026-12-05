@@ -1,5 +1,7 @@
 import type { Page } from "playwright";
 import type {
+  ComponentContentObservation,
+  ComponentContentPart,
   ControlGapObservation,
   ControlGapPartKind,
   CrampedPaddingObservation,
@@ -28,6 +30,7 @@ export type LegibilityToggles = {
   controlGap: boolean;
   negativeSpacing: boolean;
   toolbarLayout: boolean;
+  componentContent: boolean;
 };
 
 /** What observe passes for the legibility scans: the toggles and the negative-spacing scope. */
@@ -67,6 +70,10 @@ export type LegibilityInput = {
   toolbarScopes?:
     | ReadonlyArray<{ selector: string; elements: readonly Element[] }>
     | undefined;
+  /** component-content: content-law scope selectors and the items they matched. */
+  contentScopes?:
+    | ReadonlyArray<{ selector: string; elements: readonly Element[] }>
+    | undefined;
 };
 
 export type LegibilityResult = {
@@ -80,6 +87,7 @@ export type LegibilityResult = {
   controlGaps?: GeometryScan<ControlGapObservation>;
   negativeSpacings?: GeometryScan<NegativeSpacingObservation>;
   toolbarLayouts?: GeometryScan<ToolbarLayoutObservation>;
+  componentContents?: GeometryScan<ComponentContentObservation>;
 };
 
 export type LegibilityWindow = Window & {
@@ -132,6 +140,12 @@ export const legibilityLimits = {
   controlMaxWidth: 480,
   /** toolbar-layout: items and controls recorded per toolbar. */
   toolbarMaxParts: 40,
+  /** component-content: an svg, image role or background image this size or under is an icon. */
+  contentIconMax: 32,
+  /** component-content: anything image-like over this size is media. */
+  contentMediaMin: 48,
+  /** component-content: example parts recorded per item. */
+  contentParts: 12,
   /** Text blocks scanned per state before the scans report partial. */
   maxBlocks: 2000,
 } as const;
@@ -1954,6 +1968,181 @@ export function installLegibilityDom(limits: typeof legibilityLimits) {
       return scan(records, 30);
     };
 
+    // ── component-content ─────────────────────────────────────────
+    const contentControlSelector =
+      "button, input:not([type=hidden]), select, textarea, [contenteditable=true], [contenteditable=''], [role=button], [role=checkbox], [role=switch], [role=tab], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=slider], [role=combobox], [role=textbox]";
+    const contentLeafTags = new Set([
+      "img",
+      "canvas",
+      "video",
+      "iframe",
+      "svg",
+    ]);
+    const contentSkip =
+      "script, style, noscript, template, br, wbr, source, track, title, desc";
+    const iconFontFamily = /icon|symbol|awesome|glyph|material/i;
+    const privateUse =
+      /^[\s\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]+$/u;
+    const glyphContent = (value: string) => {
+      const match = value.match(/^["'](.*)["']$/su);
+      return match?.[1] !== undefined && privateUse.test(match[1]);
+    };
+    const opacityFrom = (element: Element) => {
+      let value = 1;
+      for (
+        let current: Element | null = element;
+        current !== null;
+        current = current.parentElement
+      )
+        value *= Number(style(current).opacity);
+      return value;
+    };
+    const scanComponentContent = () => {
+      const records: ComponentContentObservation[] = [];
+      const order = (kind: ComponentContentPart["kind"]) =>
+        ["text", "icon", "image", "control", "media"].indexOf(kind);
+      for (const { selector: scope, elements } of input.contentScopes ?? []) {
+        for (const item of elements) {
+          if (
+            inExempt(item) ||
+            item.closest(shut) !== null ||
+            !painted(item) ||
+            visuallyHidden(item) ||
+            opacityFrom(item) < limits.hiddenOpacity
+          )
+            continue;
+          const ir = item.getBoundingClientRect();
+          const found: Array<{
+            element: Element;
+            kind: ComponentContentPart["kind"];
+          }> = [];
+          const inside = (r: DOMRect) =>
+            r.width > 0 &&
+            r.height > 0 &&
+            r.right > ir.left &&
+            r.left < ir.right &&
+            r.bottom > ir.top &&
+            r.top < ir.bottom;
+          const visit = (
+            element: Element,
+            opacity: number,
+            inControl: boolean,
+          ) => {
+            if (element.matches(contentSkip) || inExempt(element)) return;
+            const s = style(element);
+            if (s.display === "none") return;
+            const own = opacity * Number(s.opacity);
+            if (own < limits.hiddenOpacity) return;
+            const children = () => {
+              for (const child of element.children)
+                visit(child, own, inControl);
+            };
+            const tag = element.localName;
+            if (s.display === "contents" || tag === "picture") {
+              children();
+              return;
+            }
+            if (visuallyHidden(element)) return;
+            const r = element.getBoundingClientRect();
+            const shown =
+              s.visibility !== "hidden" &&
+              s.visibility !== "collapse" &&
+              inside(r);
+            const size = Math.max(r.width, r.height);
+            const role = element.getAttribute("role");
+            const backgroundImage = s.backgroundImage.includes("url(");
+            const text = directText(element);
+            const leaf = contentLeafTags.has(tag) || role === "img";
+            if (leaf || (backgroundImage && text === "")) {
+              if (shown) {
+                const iconLike =
+                  tag === "svg" ||
+                  tag === "img" ||
+                  role === "img" ||
+                  (backgroundImage && !contentLeafTags.has(tag));
+                found.push({
+                  element,
+                  kind:
+                    iconLike && size <= limits.contentIconMax
+                      ? "icon"
+                      : size > limits.contentMediaMin
+                        ? "media"
+                        : "image",
+                });
+              }
+              if (!leaf) children();
+              return;
+            }
+            if (element.matches("a[href]")) {
+              // A link is what it shows: a linked name is text, a linked icon an icon.
+              children();
+              if (shown && text !== "" && inkRects(element).length > 0)
+                found.push({ element, kind: "text" });
+              return;
+            }
+            if (element.matches(contentControlSelector)) {
+              if (shown) found.push({ element, kind: "control" });
+              for (const child of element.children) visit(child, own, true);
+              return;
+            }
+            if (shown && size <= limits.contentIconMax) {
+              const before = getComputedStyle(element, "::before").content;
+              const after = getComputedStyle(element, "::after").content;
+              if (
+                (text !== "" && privateUse.test(text)) ||
+                (text === "" &&
+                  (glyphContent(before) || glyphContent(after))) ||
+                // The first family only: system stacks end in "Segoe UI Symbol".
+                (iconFontFamily.test(s.fontFamily.split(",")[0] ?? "") &&
+                  /^\S{1,32}$/u.test(text))
+              ) {
+                found.push({ element, kind: "icon" });
+                return;
+              }
+            }
+            if (
+              shown &&
+              !inControl &&
+              text !== "" &&
+              inkRects(element).length > 0
+            )
+              found.push({ element, kind: "text" });
+            children();
+          };
+          const base = opacityFrom(item);
+          for (const child of item.children) visit(child, base, false);
+          const kinds = [...new Set(found.map(({ kind }) => kind))].sort(
+            (a, b) => order(a) - order(b),
+          );
+          const firsts = kinds.map(
+            (kind) =>
+              found.find(
+                (part) => part.kind === kind,
+              ) as (typeof found)[number],
+          );
+          const rest = found.filter(
+            (part) => part.kind !== "text" && !firsts.includes(part),
+          );
+          records.push({
+            scope,
+            item: selectorFor(item),
+            rect: box(item),
+            atRest: !item.matches(":hover") && !item.matches(":focus-within"),
+            kinds,
+            parts: [...firsts, ...rest]
+              .slice(0, limits.contentParts)
+              .map(({ element, kind }) => ({
+                selector: selectorFor(element),
+                tag: element.localName,
+                kind,
+                rect: box(element),
+              })),
+          });
+        }
+      }
+      return scan(records, 100);
+    };
+
     const { enabled } = input;
     return {
       ...(enabled.hiddenAtRest ? { hiddenAtRest: scanHiddenAtRest() } : {}),
@@ -1972,6 +2161,9 @@ export function installLegibilityDom(limits: typeof legibilityLimits) {
         ? { negativeSpacings: scanNegativeSpacing() }
         : {}),
       ...(enabled.toolbarLayout ? { toolbarLayouts: scanToolbars() } : {}),
+      ...(enabled.componentContent
+        ? { componentContents: scanComponentContent() }
+        : {}),
     };
   };
 }

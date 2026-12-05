@@ -20,6 +20,8 @@ export declare function shrinkwrapFromBunLock(
     license?: string;
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>;
     bin?: unknown;
     engines?: unknown;
   },

@@ -41,6 +41,8 @@ export type AutobuildTracker = {
     id: string;
     body: string;
     labels: readonly string[];
+    /** Retitle the ticket too; omitted, the title is left as it is. */
+    title?: string | undefined;
   }): Promise<TrackerTicket>;
 };
 
@@ -151,7 +153,7 @@ export function autobuildTracker(options: {
         ),
       );
     },
-    update({ id, body, labels }) {
+    update({ id, body, labels, title }) {
       return withBody(body, async (path) =>
         parse(
           "update",
@@ -162,6 +164,7 @@ export function autobuildTracker(options: {
             path,
             "--labels",
             labels.join(","),
+            ...(title === undefined ? [] : ["--title", title]),
             "--json",
           ]),
         ),

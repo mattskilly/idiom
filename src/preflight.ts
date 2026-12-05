@@ -3,7 +3,7 @@ import { sourceStatus } from "./capture/resolve.js";
 import { IdiomError, RunFailure } from "./errors.js";
 import { assertSafeIds } from "./flows/state-ids.js";
 import { preflightFindingNameRegistry } from "./review/names.js";
-import { isWebFlow } from "./schemas/flow.js";
+import { isStorybookFlow, isWebFlow } from "./schemas/flow.js";
 import { productionConfigExample } from "./schemas/project.js";
 import { type ValidationResult, validateProject } from "./validation.js";
 import type { GitTopology } from "./verify/baseline.js";
@@ -94,6 +94,7 @@ export async function preflightRun(options: {
   const flow = options.validated.flows[0]?.flow;
   if (
     options.capture !== undefined &&
+    !(flow !== undefined && isStorybookFlow(flow)) &&
     (options.capture.prod === true ||
       (flow !== undefined &&
         isWebFlow(flow) &&

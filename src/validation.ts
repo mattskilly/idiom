@@ -7,7 +7,7 @@ import { mergeCopyPolicy } from "./copy-policy.js";
 import { IdiomError } from "./errors.js";
 import { findProjectDirectory, resolveProjectArgument } from "./project.js";
 import { readRules } from "./rules/index.js";
-import { isWebFlow } from "./schemas/flow.js";
+import { isStorybookFlow, isWebFlow } from "./schemas/flow.js";
 import {
   type Flow,
   flowSchema,
@@ -19,6 +19,7 @@ import {
   copyPolicySchema,
   productionConfigExample,
 } from "./schemas/project.js";
+import { expandStorybookFlow } from "./storybook/index.js";
 
 export type ProjectContext = {
   stateProjectDirectory?: string | undefined;
@@ -38,7 +39,7 @@ export type ProjectConfiguration = {
   project: Project;
 };
 
-function fieldPath(path: PropertyKey[]): string {
+export function fieldPath(path: PropertyKey[]): string {
   let rendered = "";
   for (const segment of path) {
     if (typeof segment === "number") rendered += `[${segment}]`;
@@ -47,7 +48,7 @@ function fieldPath(path: PropertyKey[]): string {
   return rendered || "<root>";
 }
 
-function actionableIssues(issues: ZodIssue[]): Array<{
+export function actionableIssues(issues: ZodIssue[]): Array<{
   path: PropertyKey[];
   message: string;
 }> {
@@ -163,92 +164,114 @@ export async function loadProjectContext(options: {
   return { projectDirectory, project, rules };
 }
 
-export async function loadFlows(
+/**
+ * The project-level checks `idiom validate` runs on one parsed flow: the
+ * production server, viewports, design viewports, surface and color schemes.
+ * Throws the same errors for an in-memory proposal as for a file on disk.
+ */
+export function checkFlowAgainstProject(
   context: ProjectContext,
-  flow: string | undefined,
-): Promise<FlowRecord[]> {
-  const files = await flowFiles(context.projectDirectory, flow);
-  const flows: FlowRecord[] = [];
+  file: string,
+  parsed: Flow,
+): void {
   const availableViewports = new Set(
     context.project.viewports.map((viewport) => viewport.name),
   );
   const availableSurfaces = new Set(
     context.project.surfaces.map((surface) => surface.id),
   );
+  if (
+    isWebFlow(parsed) &&
+    parsed.server === "production" &&
+    context.project.server.production === undefined
+  ) {
+    throw new IdiomError(
+      `${relative(context.projectDirectory, file)}: server: production requires server.production; ${productionConfigExample}`,
+    );
+  }
+  // Published flows may name viewports by width; those sizes travel on
+  // the flow rather than in the project.
+  const knownViewports = new Set([
+    ...availableViewports,
+    ...Object.keys((isWebFlow(parsed) && parsed.viewportSizes) || {}),
+  ]);
+  for (const [index, viewport] of (parsed.viewports ?? []).entries()) {
+    if (!knownViewports.has(viewport)) {
+      throw new IdiomError(
+        `${relative(context.projectDirectory, file)}: viewports[${index}]: unknown project viewport ${JSON.stringify(viewport)}`,
+      );
+    }
+  }
+  const flowViewports = new Set(parsed.viewports ?? availableViewports);
+  for (const [stateIndex, state] of parsed.states.entries()) {
+    const design = state.design;
+    for (const [index, entry] of (Array.isArray(design)
+      ? design
+      : design === undefined
+        ? []
+        : [design]
+    ).entries())
+      if (
+        typeof entry !== "string" &&
+        entry.viewport !== undefined &&
+        !knownViewports.has(entry.viewport)
+      )
+        throw new IdiomError(
+          `${relative(context.projectDirectory, file)}: states[${stateIndex}].design${Array.isArray(design) ? `[${index}]` : ""}.viewport: unknown project viewport ${JSON.stringify(entry.viewport)}`,
+        );
+    for (const [index, viewport] of (state.viewports ?? []).entries()) {
+      if (!flowViewports.has(viewport)) {
+        throw new IdiomError(
+          `${relative(context.projectDirectory, file)}: states[${stateIndex}].viewports[${index}]: viewport ${JSON.stringify(viewport)} is not captured by this flow`,
+        );
+      }
+    }
+  }
+  if (parsed.surface !== undefined && !availableSurfaces.has(parsed.surface)) {
+    throw new IdiomError(
+      `${relative(context.projectDirectory, file)}: surface: unknown project surface ${JSON.stringify(parsed.surface)}`,
+    );
+  }
+  if (context.project.surfaces.length > 0 && parsed.surface === undefined) {
+    throw new IdiomError(
+      `${relative(context.projectDirectory, file)}: surface: required when project surfaces are declared`,
+    );
+  }
+  try {
+    selectColorSchemes(context.project, parsed);
+  } catch (error) {
+    throw new IdiomError(
+      `${relative(context.projectDirectory, file)}: colorSchemes: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
 
+export async function loadFlows(
+  context: ProjectContext,
+  flow: string | undefined,
+): Promise<FlowRecord[]> {
+  const files = await flowFiles(context.projectDirectory, flow);
+  const flows: FlowRecord[] = [];
   for (const file of files) {
-    const parsed = await parseJsonFile(
+    let parsed = await parseJsonFile(
       file,
       context.projectDirectory,
       flowSchema,
     );
-    if (
-      isWebFlow(parsed) &&
-      parsed.server === "production" &&
-      context.project.server.production === undefined
-    ) {
-      throw new IdiomError(
-        `${relative(context.projectDirectory, file)}: server: production requires server.production; ${productionConfigExample}`,
-      );
-    }
-    // Published flows may name viewports by width; those sizes travel on
-    // the flow rather than in the project.
-    const knownViewports = new Set([
-      ...availableViewports,
-      ...Object.keys((isWebFlow(parsed) && parsed.viewportSizes) || {}),
-    ]);
-    for (const [index, viewport] of (parsed.viewports ?? []).entries()) {
-      if (!knownViewports.has(viewport)) {
-        throw new IdiomError(
-          `${relative(context.projectDirectory, file)}: viewports[${index}]: unknown project viewport ${JSON.stringify(viewport)}`,
-        );
+    if (isStorybookFlow(parsed)) {
+      try {
+        parsed = await expandStorybookFlow(parsed, context.projectDirectory);
+      } catch (error) {
+        if (!(error instanceof IdiomError)) throw error;
+        const message = `${relative(context.projectDirectory, file)}: ${error.message}`;
+        // Storybook is optional: a project-wide load (check --changed, the
+        // gate, verify) keeps going with this flow empty; naming the flow,
+        // or capturing it, still fails with the reason.
+        if (flow !== undefined) throw new IdiomError(message);
+        parsed = { ...parsed, states: [], storybookUnavailable: message };
       }
     }
-    const flowViewports = new Set(parsed.viewports ?? availableViewports);
-    for (const [stateIndex, state] of parsed.states.entries()) {
-      const design = state.design;
-      for (const [index, entry] of (Array.isArray(design)
-        ? design
-        : design === undefined
-          ? []
-          : [design]
-      ).entries())
-        if (
-          typeof entry !== "string" &&
-          entry.viewport !== undefined &&
-          !knownViewports.has(entry.viewport)
-        )
-          throw new IdiomError(
-            `${relative(context.projectDirectory, file)}: states[${stateIndex}].design${Array.isArray(design) ? `[${index}]` : ""}.viewport: unknown project viewport ${JSON.stringify(entry.viewport)}`,
-          );
-      for (const [index, viewport] of (state.viewports ?? []).entries()) {
-        if (!flowViewports.has(viewport)) {
-          throw new IdiomError(
-            `${relative(context.projectDirectory, file)}: states[${stateIndex}].viewports[${index}]: viewport ${JSON.stringify(viewport)} is not captured by this flow`,
-          );
-        }
-      }
-    }
-    if (
-      parsed.surface !== undefined &&
-      !availableSurfaces.has(parsed.surface)
-    ) {
-      throw new IdiomError(
-        `${relative(context.projectDirectory, file)}: surface: unknown project surface ${JSON.stringify(parsed.surface)}`,
-      );
-    }
-    if (context.project.surfaces.length > 0 && parsed.surface === undefined) {
-      throw new IdiomError(
-        `${relative(context.projectDirectory, file)}: surface: required when project surfaces are declared`,
-      );
-    }
-    try {
-      selectColorSchemes(context.project, parsed);
-    } catch (error) {
-      throw new IdiomError(
-        `${relative(context.projectDirectory, file)}: colorSchemes: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    checkFlowAgainstProject(context, file, parsed);
     flows.push({ file, flow: parsed });
   }
   return flows;

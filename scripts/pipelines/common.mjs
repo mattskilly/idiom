@@ -3,7 +3,7 @@
 // post-check. Kills only ever go through process-step.mjs, by own PID.
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync } from "node:fs";
 import {
   mkdir,
   readFile,
@@ -11,7 +11,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { applyLine, plantedInCheckJson } from "../check-pipelines-lib.mjs";
 import { cleanEnvironment } from "../first-run-lib.mjs";
 import { runStep, stepNote } from "../process-step.mjs";
@@ -206,4 +206,43 @@ export async function commitLine(repo, home, regression, from, to, message) {
   await writeFile(path, applyLine(await readFile(path, "utf8"), from, to));
   git(repo, ["commit", "--quiet", "-am", message], home.env);
   return git(repo, ["rev-parse", "HEAD"], home.env);
+}
+
+/**
+ * The sample origin every setup clones: main is the clean fixture app, the
+ * `regression.branch` branch carries the one planted line, and a bare
+ * `origin.git` under `root` has HEAD on main. `exclude` names basenames left
+ * out of the copy (the GitHub-synced rehearsal leaves `.idiom` behind).
+ */
+export async function buildSampleOrigin({
+  root,
+  fixtureApp,
+  regression,
+  env,
+  exclude = [],
+}) {
+  const sample = join(root, "sample");
+  cpSync(fixtureApp, sample, {
+    recursive: true,
+    filter: (source) => !exclude.includes(basename(source)),
+  });
+  git(sample, ["init", "--quiet", "-b", "main"], env);
+  git(sample, ["add", "-A"], env);
+  git(sample, ["commit", "--quiet", "-m", "Corner Table sample app"], env);
+  git(sample, ["checkout", "--quiet", "-b", regression.branch], env);
+  const file = join(sample, regression.file);
+  await writeFile(
+    file,
+    applyLine(
+      await readFile(file, "utf8"),
+      regression.line,
+      regression.regression,
+    ),
+  );
+  git(sample, ["commit", "--quiet", "-am", regression.commitMessage], env);
+  git(sample, ["checkout", "--quiet", "main"], env);
+  const origin = join(root, "origin.git");
+  git(root, ["clone", "--quiet", "--bare", sample, origin], env);
+  git(origin, ["symbolic-ref", "HEAD", "refs/heads/main"], env);
+  return origin;
 }

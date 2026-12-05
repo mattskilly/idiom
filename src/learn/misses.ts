@@ -118,6 +118,10 @@ const LAW_RULES: Record<string, LearnedRule> = {
     matches: (rule: string) => rule === "idiom:label-off-centre",
   },
   "layout-invariants": LEARNED_RULES.invariant,
+  "component-content": {
+    check: "component-content",
+    matches: (rule: string) => rule === "idiom:component-content",
+  },
   "toolbar-layout": {
     check: "toolbar-layout",
     matches: (rule: string) =>

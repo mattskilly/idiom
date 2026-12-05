@@ -1,13 +1,38 @@
+import { createHash } from "node:crypto";
 import { relative, sep } from "node:path";
-import { fetchFigmaVariables } from "../../design/figma/cache.js";
+import { fetchFigmaVariables, safeSegment } from "../../design/figma/cache.js";
 import type { FigmaDependencies } from "../../design/figma/client.js";
 import {
   type FigmaColor,
   type FigmaVariables,
   isVariableAlias,
 } from "../../design/figma/types.js";
-import type { FigmaRef } from "../../design/figma/url.js";
-import type { ExtractedToken, Extraction, TokenKind } from "./types.js";
+import { type FigmaRef, figmaFileLink } from "../../design/figma/url.js";
+import type {
+  DesignSourceRecord,
+  ExtractedToken,
+  Extraction,
+  TokenKind,
+} from "./types.js";
+
+export type FigmaSourceRecord = Extract<DesignSourceRecord, { kind: "figma" }>;
+
+/** Project-relative prefix of every cached variables file for one Figma file. */
+export function figmaVariablesPrefix(fileKey: string): string {
+  return `.idiom/designs/figma/${safeSegment(fileKey)}/variables/`;
+}
+
+/** Order- and version-independent sha256 of what a Figma file's variables resolve to. */
+export function figmaTokenDigest(
+  tokens: Pick<ExtractedToken, "source" | "theme" | "kind" | "value">[],
+): string {
+  const rows = tokens
+    .map((t) =>
+      JSON.stringify([t.source.key, t.theme ?? null, t.kind, t.value]),
+    )
+    .sort();
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
 
 const hex = (n: number) =>
   Math.max(0, Math.min(255, Math.round(n * 255)))
@@ -120,7 +145,9 @@ export async function extractFigmaVariables(
     refresh?: boolean | undefined;
     deps?: FigmaDependencies | undefined;
   } = {},
-): Promise<Extraction & { summary: string }> {
+): Promise<
+  Extraction & { summary: string; version: string; record: FigmaSourceRecord }
+> {
   const fetched = await fetchFigmaVariables(ref, {
     projectDirectory,
     refresh: options.refresh,
@@ -133,5 +160,13 @@ export async function extractFigmaVariables(
     tokens,
     diagnostics,
     summary: `Figma variables from ${fetched.name ? `"${fetched.name}" ` : ""}(${ref.fileKey}) version ${fetched.version}`,
+    version: fetched.version,
+    record: {
+      kind: "figma",
+      source: figmaFileLink(ref.fileKey),
+      fileKey: ref.fileKey,
+      version: fetched.version,
+      digest: figmaTokenDigest(tokens),
+    },
   };
 }

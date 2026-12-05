@@ -25,7 +25,12 @@ import {
   coverageObservations,
   renderCoverageMarkdown,
 } from "../report/coverage.js";
-import { type Flow, isPublishedFlow, isWebFlow } from "../schemas/flow.js";
+import {
+  type Flow,
+  isPublishedFlow,
+  isStorybookFlow,
+  isWebFlow,
+} from "../schemas/flow.js";
 import {
   effectiveInvariants,
   invariantSelectors,
@@ -35,6 +40,8 @@ import {
   productionConfigExample,
   type StressProfile,
 } from "../schemas/project.js";
+import { storybookBase } from "../storybook/index.js";
+import { serveStaticDirectory, storybookProject } from "../storybook/serve.js";
 import { stressCaptureTuples, stressNavigationUrl } from "../stress/select.js";
 import { IDIOM_VERSION } from "../version.js";
 import {
@@ -132,6 +139,7 @@ import {
 } from "./server-registry.js";
 import { isSpilled, payloadBytes, type Spilled, TupleSpill } from "./spill.js";
 import { StateBudgets, type StateExpiry } from "./state-budget.js";
+import { resolveStorageStates } from "./storage-state.js";
 import { mergeTimelines, withTimelineIds } from "./timeline.js";
 import { type ControlTiming, skipped, slowestControls } from "./timings.js";
 import type {
@@ -982,9 +990,11 @@ async function captureOwned(
     probe: skipped(),
     checks: skipped(),
   };
+  // A Storybook flow serves its own pages, so production never applies.
   const productionRequested =
-    options.prod === true ||
-    (isWebFlow(options.flow) && options.flow.server === "production");
+    !isStorybookFlow(options.flow) &&
+    (options.prod === true ||
+      (isWebFlow(options.flow) && options.flow.server === "production"));
   if (productionRequested && !isWebFlow(options.flow))
     throw new IdiomError("production capture is only available for web flows");
   if (productionRequested && options.project.server.production === undefined)
@@ -1003,6 +1013,30 @@ async function captureOwned(
           `capture failed: ${error instanceof Error ? error.message : String(error)}`,
         );
   const now = options.dependencies?.now ?? (() => new Date());
+  // A missing Playwright storage state is a configuration error, refused
+  // before any server starts; only its existence and age are read.
+  const storage = isWebFlow(options.flow)
+    ? await resolveStorageStates({
+        projectDirectory: options.projectDirectory,
+        flow: options.flow,
+        stateIds: [...new Set(selectedTuples.map(({ state }) => state.id))],
+        now: now(),
+      })
+    : undefined;
+  for (const warning of storage?.warnings ?? [])
+    (
+      options.dependencies?.onNotice ??
+      ((line: string) => process.stderr.write(`${line}\n`))
+    )(warning);
+  const loginUrl =
+    options.flow.target.kind === "web"
+      ? options.flow.target.loginUrl
+      : undefined;
+  /** Recorded only as a flag: never the storage state's path or contents. */
+  const storageRecord =
+    storage !== undefined && storage.byState.size > 0
+      ? { storageState: true as const }
+      : {};
   const resolvedOut =
     options.out === undefined
       ? undefined
@@ -1042,6 +1076,7 @@ async function captureOwned(
         selected: selectedTuples.map(coordinate),
         viewports: recordViewports,
         ...stressRecord,
+        ...storageRecord,
         probe: probePolicy,
         captureSettingsIdentity: capturePredicateIdentity(
           options.project,
@@ -1418,7 +1453,38 @@ async function captureOwned(
         environment: inherited,
         project: options.project,
       });
-      if (productionRequested) {
+      if (isStorybookFlow(options.flow)) {
+        // The Storybook, not the app: a built one is served here, a running
+        // one is reused; the app server is never built or started.
+        owner.stage("storybook");
+        const target = options.flow.target;
+        let readyUrl: string;
+        if (target.staticDir !== undefined) {
+          const served = await owner.acquire(
+            serveStaticDirectory(
+              resolve(options.projectDirectory, target.staticDir),
+            ),
+            (value) => value.close(),
+          );
+          readyUrl = `${served.origin}/`;
+        } else {
+          readyUrl = storybookBase(target.url as string).href;
+          if (
+            !(await serverAnswers(readyUrl, {
+              fetch: processDependencies.fetch,
+              signal: owner.signal,
+            }))
+          )
+            throw new IdiomError(
+              `Storybook is not answering at ${target.url}; start it (for example npm run storybook) or build it and set staticDir`,
+            );
+        }
+        reusedServer = true;
+        project = storybookProject(options.project, readyUrl);
+        timings.build = { status: "reused", ms: 0 };
+        timings.start = { status: "reused", ms: 0 };
+        assertNotInterrupted();
+      } else if (productionRequested) {
         owner.stage("production preparation");
         production ??= await owner.acquire(prepareRuntime(), (runtime) =>
           runtime.close(),
@@ -1464,7 +1530,9 @@ async function captureOwned(
         }
         project = bindProjectToPort(options.project, port);
       }
-      const configuredOrigin = new URL(options.project.server.readyUrl).origin;
+      const configuredOrigin = isStorybookFlow(options.flow)
+        ? new URL(project.server.readyUrl).origin
+        : new URL(options.project.server.readyUrl).origin;
       const boundOrigin = new URL(project.server.readyUrl).origin;
       const resolutions = resolveStates({
         project,
@@ -1619,6 +1687,8 @@ async function captureOwned(
               viewport: selected.viewport,
               colorScheme: selected.colorScheme,
               navigationUrl: resolution.value.navigationUrl,
+              storageState: storage?.byState.get(selected.state.id),
+              loginUrl,
               hideWebdriver,
               explicitDismiss: options.flow.explicitDismiss,
               health: tupleHealth(selected.state),
@@ -1847,6 +1917,8 @@ async function captureOwned(
               selected.viewport.stress,
               resolution.value.navigationUrl,
             ),
+            storageState: storage?.byState.get(selected.state.id),
+            loginUrl,
             ...(selected.viewport.stress === undefined
               ? {}
               : {
@@ -3333,6 +3405,7 @@ async function captureOwned(
       selected: selectedTuples.map(coordinate),
       viewports: recordViewports,
       ...stressRecord,
+      ...storageRecord,
       probe:
         probePolicy.policy === "unsupported"
           ? probePolicy

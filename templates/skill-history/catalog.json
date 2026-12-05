@@ -380,6 +380,54 @@
         "idiom-verify/SKILL.md": "6d42ff760cddfc934316fd51d5ace2be024166ceb3fa9554dc33844a31363a9c",
         "idiom-fix/SKILL.md": "d970167f8347c769a5c9f949fd51c544f3d9e109f94862674b1f769e7f0a6d2b"
       }
+    },
+    {
+      "version": "0.26.2",
+      "tag": "v0.26.2",
+      "tagObject": "96a3a981e84ed5b5ce50120e62d81665ad039047",
+      "commit": "d00d8a2f4f1a71801fface25da35b5392738f84a",
+      "files": {
+        "idiom/SKILL.md": "20c29fbd9b51e6eb53b79b56578949e3540f86b5ae6e79cb7a193c79f13e52ac",
+        "idiom/init.md": "ff00bbfab7add23b79d05fefbe9bde5d36157db73300a64b4fac0c63b3f8eafb",
+        "idiom/floor.md": "370ddd781f13487131148a9074bdc7abc0ae876d2945930a9173ce2c371fde19",
+        "idiom/references/common.md": "40c4d0ae5da24bc9ab7c2948b9b1e77dc173877bfdb3039e7fc0491767eb3800",
+        "idiom/references/brief.md": "5397e4d877057d54404c391a2d4b61269889db3abf30b0d3e1f6feb2fa8827ab",
+        "idiom/references/start.md": "0b4b2424185156093057bad0f90c8fadd17a76581058d5a122c7dbc2ede033cc",
+        "idiom/references/build.md": "d386427d63acc06c09ed83ae6c84e88e6a76cff3ad667de3feeda3655d578f46",
+        "idiom/references/check.md": "a623fec5ba2b3c6999019793afe02c2ae1e25323e1a5e823a2f366ff4bc28bae",
+        "idiom/references/fix.md": "c513a737404b04d57dc3f7ae20552503c0c5b1d85aa2ffb84fab694f6a863ff8",
+        "idiom/references/verify.md": "6356db03dab2737593cf992b3d8d4af73b488d3c097d11e989f6a4b2d027652b",
+        "idiom/references/steer.md": "dfd3c5bd2da3db0b19678464a38f2e859d5624004bab285caf0837c59a06b798",
+        "idiom/references/explore.md": "1f7ddc635ff1b0925fb1fdcbdbfb28b88af02afca20b496d8f9b7093bd39632d",
+        "idiom/references/autobuild.md": "2a6e03310d510c0449423423e5f4ca614567b7d560b8ce6f141bdab84d373626",
+        "idiom/references/decisions.md": "ec55361d9985365baf59e2801e099276b5b95c2cd8e579e0b78b5221f76049a6",
+        "idiom-verify/SKILL.md": "6d42ff760cddfc934316fd51d5ace2be024166ceb3fa9554dc33844a31363a9c",
+        "idiom-fix/SKILL.md": "d970167f8347c769a5c9f949fd51c544f3d9e109f94862674b1f769e7f0a6d2b"
+      }
+    },
+    {
+      "version": "0.27.0",
+      "tag": "v0.27.0",
+      "tagObject": "d54203ee2b54257a803641446e11e835af8b9333",
+      "commit": "9979ed946eae502260a49d8e04f3d3089eb446bd",
+      "files": {
+        "idiom/SKILL.md": "20c29fbd9b51e6eb53b79b56578949e3540f86b5ae6e79cb7a193c79f13e52ac",
+        "idiom/init.md": "ff00bbfab7add23b79d05fefbe9bde5d36157db73300a64b4fac0c63b3f8eafb",
+        "idiom/floor.md": "a20eea69637e878ace5eedbdf8cddf7afdf9b3561b7a8e93f7d8e64d1f3cca1c",
+        "idiom/references/common.md": "40c4d0ae5da24bc9ab7c2948b9b1e77dc173877bfdb3039e7fc0491767eb3800",
+        "idiom/references/brief.md": "5397e4d877057d54404c391a2d4b61269889db3abf30b0d3e1f6feb2fa8827ab",
+        "idiom/references/start.md": "0b4b2424185156093057bad0f90c8fadd17a76581058d5a122c7dbc2ede033cc",
+        "idiom/references/build.md": "d386427d63acc06c09ed83ae6c84e88e6a76cff3ad667de3feeda3655d578f46",
+        "idiom/references/check.md": "a623fec5ba2b3c6999019793afe02c2ae1e25323e1a5e823a2f366ff4bc28bae",
+        "idiom/references/fix.md": "c513a737404b04d57dc3f7ae20552503c0c5b1d85aa2ffb84fab694f6a863ff8",
+        "idiom/references/verify.md": "6356db03dab2737593cf992b3d8d4af73b488d3c097d11e989f6a4b2d027652b",
+        "idiom/references/steer.md": "dfd3c5bd2da3db0b19678464a38f2e859d5624004bab285caf0837c59a06b798",
+        "idiom/references/explore.md": "1f7ddc635ff1b0925fb1fdcbdbfb28b88af02afca20b496d8f9b7093bd39632d",
+        "idiom/references/autobuild.md": "2a6e03310d510c0449423423e5f4ca614567b7d560b8ce6f141bdab84d373626",
+        "idiom/references/decisions.md": "ec55361d9985365baf59e2801e099276b5b95c2cd8e579e0b78b5221f76049a6",
+        "idiom-verify/SKILL.md": "6d42ff760cddfc934316fd51d5ace2be024166ceb3fa9554dc33844a31363a9c",
+        "idiom-fix/SKILL.md": "d970167f8347c769a5c9f949fd51c544f3d9e109f94862674b1f769e7f0a6d2b"
+      }
     }
   ]
 }

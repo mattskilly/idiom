@@ -25,7 +25,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -40,7 +40,6 @@ import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
 import {
   appendRun,
-  applyLine,
   cursorChecklist,
   evaluateSetup,
   formatTable,
@@ -58,7 +57,7 @@ import {
   PACKAGE_NAME,
   parseGettingStarted,
 } from "./first-run-lib.mjs";
-import { GIT_IDENTITY } from "./pipelines/common.mjs";
+import { buildSampleOrigin, GIT_IDENTITY } from "./pipelines/common.mjs";
 import { runStep, stepNote } from "./process-step.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
@@ -149,31 +148,6 @@ function gitSync(cwd, gitArgs, env) {
   return result.stdout.trim();
 }
 
-/** main = the clean fixture; `regression` = one planted line; a bare origin. */
-async function buildSampleRepo(env) {
-  const sample = join(root, "sample");
-  cpSync(join(fixtureRoot, "app"), sample, { recursive: true });
-  gitSync(sample, ["init", "--quiet", "-b", "main"], env);
-  gitSync(sample, ["add", "-A"], env);
-  gitSync(sample, ["commit", "--quiet", "-m", "Corner Table sample app"], env);
-  gitSync(sample, ["checkout", "--quiet", "-b", regression.branch], env);
-  const file = join(sample, regression.file);
-  await writeFile(
-    file,
-    applyLine(
-      await readFile(file, "utf8"),
-      regression.line,
-      regression.regression,
-    ),
-  );
-  gitSync(sample, ["commit", "--quiet", "-am", regression.commitMessage], env);
-  gitSync(sample, ["checkout", "--quiet", "main"], env);
-  const origin = join(root, "origin.git");
-  gitSync(root, ["clone", "--quiet", "--bare", sample, origin], env);
-  gitSync(origin, ["symbolic-ref", "HEAD", "refs/heads/main"], env);
-  return origin;
-}
-
 const shared = cleanEnvironment({
   root: join(root, "shared"),
   nodeBin,
@@ -250,7 +224,12 @@ try {
     }
   }
 
-  const originPath = await buildSampleRepo(shared);
+  const originPath = await buildSampleOrigin({
+    root,
+    fixtureApp: join(fixtureRoot, "app"),
+    regression,
+    env: shared,
+  });
   const context = {
     root,
     evidenceRoot,
