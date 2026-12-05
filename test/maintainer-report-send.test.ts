@@ -1,0 +1,221 @@
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test, vi } from "vitest";
+import { type ProgramDependencies, run } from "../src/cli.js";
+import { initProject } from "../src/commands/init.js";
+import { setConsent } from "../src/maintainer-report/consent.js";
+import {
+  enqueue,
+  queuedFiles,
+  readQueueState,
+} from "../src/maintainer-report/queue.js";
+import type { ReportRun } from "../src/schemas/maintainer-report.js";
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
+  );
+});
+async function temporary(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  roots.push(root);
+  return root;
+}
+async function fixture(consent?: boolean) {
+  const root = await temporary("idiom-report-send-");
+  await initProject({ project: root, yes: true, write: () => {} });
+  if (consent !== undefined) await setConsent(root, consent);
+  const queue = join(await temporary("idiom-report-queue-"), "reports");
+  return { root, queue };
+}
+const exists = (path: string) =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
+async function command(
+  argv: string[],
+  root: string,
+  maintainerReport: NonNullable<ProgramDependencies["maintainerReport"]>,
+  extra: Partial<ProgramDependencies> = {},
+) {
+  let stdout = "";
+  let stderr = "";
+  const started = Date.now();
+  const code = await run(["node", "idiom", ...argv, "--project", root], {
+    stdout: (message) => {
+      stdout += message;
+    },
+    stderr: (message) => {
+      stderr += message;
+    },
+    maintainerReport,
+    ...extra,
+  });
+  return { code, stdout, stderr, ms: Date.now() - started };
+}
+
+const sampleRun = (at = "2026-11-28T10:00:00.000Z"): ReportRun => ({
+  at,
+  command: "check",
+  mode: "check",
+  exitCode: 0,
+  verdict: "passed",
+  wallMs: 1200,
+  hostLoad: 0.5,
+  findings: [
+    { rule: "idiom:contrast", severity: "major", count: 2, newVsBaseline: 1 },
+  ],
+});
+
+test("no stored answer: nothing is queued and no network call happens", async () => {
+  const { root, queue } = await fixture();
+  const fetch = vi.fn();
+  const result = await command(["scorecard"], root, {
+    env: {},
+    fetch,
+    queueDirectory: queue,
+  });
+  expect(result.code).toBe(0);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await exists(queue)).toBe(false);
+});
+
+test("consent on but IDIOM_NO_REPORT=1: nothing is queued or sent", async () => {
+  const { root, queue } = await fixture(true);
+  const fetch = vi.fn();
+  await command(["scorecard"], root, {
+    env: { IDIOM_NO_REPORT: "1" },
+    fetch,
+    queueDirectory: queue,
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await exists(queue)).toBe(false);
+});
+
+test("an unreachable endpoint never changes output or exit code, and gives up within 2s", async () => {
+  const off = await fixture(false);
+  const baseline = await command(["scorecard"], off.root, {
+    env: {},
+    fetch: vi.fn(),
+    queueDirectory: off.queue,
+  });
+  const on = await fixture(true);
+  // Never answers: only the send's own deadline ends it.
+  const hanging = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        );
+      }),
+  );
+  const result = await command(["scorecard"], on.root, {
+    env: {},
+    fetch: hanging as unknown as typeof fetch,
+    queueDirectory: on.queue,
+  });
+  expect(hanging).toHaveBeenCalled();
+  expect(result.code).toBe(baseline.code);
+  expect(result.stdout).toBe(baseline.stdout);
+  expect(result.stderr).toBe(baseline.stderr);
+  expect(result.ms - baseline.ms).toBeLessThan(2600);
+  expect(await queuedFiles(on.queue)).toHaveLength(1);
+  expect((await readQueueState(on.queue)).lastAttemptAt).toBeDefined();
+
+  // A rejecting fetch is just as silent.
+  const refused = await fixture(true);
+  const rejected = await command(["scorecard"], refused.root, {
+    env: {},
+    fetch: vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    }),
+    queueDirectory: refused.queue,
+  });
+  expect(rejected.code).toBe(baseline.code);
+  expect(rejected.stdout).toBe(baseline.stdout);
+  expect(rejected.stderr).toBe(baseline.stderr);
+});
+
+test("a 202 deletes the sent entries; a second command within 24h sends nothing", async () => {
+  const { root, queue } = await fixture(true);
+  await enqueue(queue, { kind: "run", run: sampleRun() });
+  const bodies: unknown[] = [];
+  const fetch = vi.fn(
+    async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response('{"ok":true}', { status: 202 });
+    },
+  );
+  const endpoint = "https://reports.test/api/report";
+  await command(["scorecard"], root, {
+    env: {},
+    fetch: fetch as unknown as typeof fetch,
+    queueDirectory: queue,
+    endpoint,
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]?.[0]).toBe(endpoint);
+  expect(bodies[0]).toMatchObject({
+    version: 2,
+    runs: [{ command: "check", exitCode: 0 }],
+  });
+  // The sent entry is gone; this command's own run waits for tomorrow.
+  expect(await queuedFiles(queue)).toHaveLength(1);
+  expect((await readQueueState(queue)).lastSentAt).toBeDefined();
+  await command(["scorecard"], root, {
+    env: {},
+    fetch: fetch as unknown as typeof fetch,
+    queueDirectory: queue,
+    endpoint,
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await queuedFiles(queue)).toHaveLength(2);
+});
+
+test("a crash is queued and sent at once, and the error still propagates", async () => {
+  const { root, queue } = await fixture(true);
+  const sent: Array<{ crash?: { errorClass: string; stack: string[] } }> = [];
+  const fetch = vi.fn(
+    async (_url: string | URL | Request, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response("{}", { status: 202 });
+    },
+  );
+  const maintainerReport = {
+    env: {},
+    fetch: fetch as unknown as typeof fetch,
+    queueDirectory: queue,
+  };
+  // Inside the daily window: a normal run would not send.
+  await command(["scorecard"], root, maintainerReport);
+  const before = fetch.mock.calls.length;
+  class ExplodingWrite extends Error {}
+  await expect(
+    command(["scorecard"], root, maintainerReport, {
+      stdout: () => {
+        throw new ExplodingWrite("/Users/someone/secret/path exploded");
+      },
+    }),
+  ).rejects.toBeInstanceOf(ExplodingWrite);
+  expect(fetch.mock.calls.length).toBeGreaterThan(before);
+  const crash = sent.find((body) => body.crash !== undefined)?.crash;
+  expect(crash?.errorClass).toBe("ExplodingWrite");
+  expect(JSON.stringify(crash)).not.toContain("secret");
+  expect(JSON.stringify(crash)).not.toContain("/Users/");
+});
+
+test("the queue holds at most 100 entries, dropping the oldest, behind a gitignore", async () => {
+  const queue = join(await temporary("idiom-report-cap-"), "reports");
+  for (let index = 0; index < 105; index++)
+    await enqueue(queue, { kind: "run", run: sampleRun() }, 1_000 + index);
+  const files = await queuedFiles(queue);
+  expect(files).toHaveLength(100);
+  const stamps = files.map((file) => Number(file.slice(6, 21)));
+  expect(Math.min(...stamps)).toBeGreaterThanOrEqual(1_005 * 100);
+  expect(await readFile(join(queue, ".gitignore"), "utf8")).toBe("*\n");
+  expect((await readdir(queue)).includes(".gitignore")).toBe(true);
+});

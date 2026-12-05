@@ -1,0 +1,228 @@
+{
+  "version": 1,
+  "runs": [
+    {
+      "measuredAt": "2026-12-02T13:22:37.104Z",
+      "idiomVersion": "0.26.0",
+      "source": {
+        "kind": "tarball",
+        "path": "mattskilly-idiom-0.26.0.tgz",
+        "sha512": "anB+uy0FSq9ekMNJtXC3YdCZlGoqZfw9yedX9ZM2Phz/g1OUCoAW8c+obEQBy09xc3OSBaebCVBGutWXPpXiQw=="
+      },
+      "docsCommit": "85358d09700549c2069d33ba8dc4b361124d4980",
+      "kit": "docs/tester-kit.md",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0",
+        "npm": "11.4.2"
+      },
+      "steps": [
+        {
+          "id": "quick",
+          "result": "passed",
+          "line": 14,
+          "docLine": "npx @mattskilly/idiom quick http://localhost:3000",
+          "ms": 153177,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom quick http://127.0.0.1:63188/",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "verify",
+          "result": "passed",
+          "line": 58,
+          "docLine": "> Fix only the Idiom findings I approve: [paste finding IDs]. Preserve the app's behavior. Rerun Idiom on the same pages and states after the repairs; for a quick review, rerun the same quick URLs. Show before/after screenshot evidence, coverage gaps and any remaining findings.",
+          "ms": 24626,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom quick http://127.0.0.1:63188/",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "rate",
+          "result": "passed",
+          "line": 67,
+          "docLine": "npx @mattskilly/idiom rate idiom-quick-reports/2026-12-01T10-00-00-000Z",
+          "ms": 1932,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom rate /private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-partner-kit-VRcrBm/work/app/idiom-quick-reports/2026-12-02T13-19-46-308Z",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)",
+            "the printed run directory for the example directory"
+          ]
+        },
+        {
+          "id": "init",
+          "result": "passed",
+          "line": 87,
+          "docLine": "npx @mattskilly/idiom init --yes",
+          "ms": 1628,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom init --yes",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-on",
+          "result": "passed",
+          "line": 93,
+          "docLine": "npx @mattskilly/idiom report --on",
+          "ms": 1297,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom report --on",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-show",
+          "result": "passed",
+          "line": 94,
+          "docLine": "npx @mattskilly/idiom report --show",
+          "ms": 1434,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom report --show",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-off",
+          "result": "passed",
+          "line": 95,
+          "docLine": "npx @mattskilly/idiom report --off",
+          "ms": 1320,
+          "command": "npx -y --package=mattskilly-idiom-0.26.0.tgz idiom report --off",
+          "substitutions": [
+            "package pinned to a local tarball",
+            "-y (npx's non-interactive default)"
+          ]
+        }
+      ],
+      "passed": true,
+      "failure": null
+    },
+    {
+      "measuredAt": "2026-12-03T02:41:11.661Z",
+      "idiomVersion": "0.26.1",
+      "source": {
+        "kind": "npm",
+        "spec": "@mattskilly/idiom@0.26.1"
+      },
+      "docsCommit": "b7ec2ca4e5f6bf8df7d3424e481a20f5f72a7c5a",
+      "kit": "docs/tester-kit.md",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0",
+        "npm": "11.4.2"
+      },
+      "steps": [
+        {
+          "id": "quick",
+          "result": "passed",
+          "line": 14,
+          "docLine": "npx @mattskilly/idiom quick http://localhost:3000",
+          "ms": 48476,
+          "command": "npx -y @mattskilly/idiom@0.26.1 quick http://127.0.0.1:63803/",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "verify",
+          "result": "passed",
+          "line": 58,
+          "docLine": "> Fix only the Idiom findings I approve: [paste finding IDs]. Preserve the app's behavior. Rerun Idiom on the same pages and states after the repairs; for a quick review, rerun the same quick URLs. Show before/after screenshot evidence, coverage gaps and any remaining findings.",
+          "ms": 23814,
+          "command": "npx -y @mattskilly/idiom@0.26.1 quick http://127.0.0.1:63803/",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder"
+          ]
+        },
+        {
+          "id": "rate",
+          "result": "passed",
+          "line": 67,
+          "docLine": "npx @mattskilly/idiom rate idiom-quick-reports/2026-12-01T10-00-00-000Z",
+          "ms": 776,
+          "command": "npx -y @mattskilly/idiom@0.26.1 rate /private/var/folders/k7/l_8c53bs3d908774bcmtbkxh0000gn/T/idiom-partner-kit-TPHXJN/work/app/idiom-quick-reports/2026-12-03T02-39-59-955Z",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)",
+            "the printed run directory for the example directory"
+          ]
+        },
+        {
+          "id": "init",
+          "result": "passed",
+          "line": 87,
+          "docLine": "npx @mattskilly/idiom init --yes",
+          "ms": 945,
+          "command": "npx -y @mattskilly/idiom@0.26.1 init --yes",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-on",
+          "result": "passed",
+          "line": 93,
+          "docLine": "npx @mattskilly/idiom report --on",
+          "ms": 727,
+          "command": "npx -y @mattskilly/idiom@0.26.1 report --on",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-show",
+          "result": "passed",
+          "line": 94,
+          "docLine": "npx @mattskilly/idiom report --show",
+          "ms": 741,
+          "command": "npx -y @mattskilly/idiom@0.26.1 report --show",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)"
+          ]
+        },
+        {
+          "id": "report-off",
+          "result": "passed",
+          "line": 95,
+          "docLine": "npx @mattskilly/idiom report --off",
+          "ms": 748,
+          "command": "npx -y @mattskilly/idiom@0.26.1 report --off",
+          "substitutions": [
+            "package pinned to 0.26.1",
+            "-y (npx's non-interactive default)"
+          ]
+        }
+      ],
+      "passed": true,
+      "failure": null
+    }
+  ]
+}

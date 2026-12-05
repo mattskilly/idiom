@@ -1,0 +1,51 @@
+baseBranch = "main"
+
+[commands]
+typecheck = "bun run typecheck"
+test = "bun run test"
+lint = "bun run lint"
+idiom-check = "idiom check --gate --fail-on major --deferred warn"
+idiom-baseline = "idiom baseline advance --fetch"
+idiom-verify = "idiom verify checkout --spec ${AB_CONTEXT_DIR:-.ab}/spec.md --out .ab/idiom"
+
+[verify]
+steps = ["typecheck", ["test", "lint"], "idiom-check", "idiom"]
+
+[verify.typecheck]
+kind = "check"
+command = "typecheck"
+always = true
+
+[verify.test]
+kind = "check"
+command = "test"
+always = true
+failFast = true
+
+[verify.lint]
+kind = "check"
+command = "lint"
+always = true
+
+[verify.idiom-check]
+kind = "agent"
+skill = "idiom-verify"
+
+[finalize]
+steps = ["idiom-baseline"]
+
+[finalize.idiom-baseline]
+kind = "check"
+command = "idiom-baseline"
+
+[verify.idiom]
+kind = "agent"
+skill = "idiom-verify"
+paths = ["src/ui/**","src/pages/**",".idiom/**","PRODUCT.md","DESIGN.md"]
+
+# idiom:wiring:autobuild-landing:begin
+[[merge]]
+label = "design-review"
+mode = "consent"
+paths = ["src/ui/**", "src/pages/**"]
+# idiom:wiring:autobuild-landing:end

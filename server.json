@@ -1,0 +1,148 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mattskilly/idiom",
+  "title": "Idiom",
+  "description": "Design acceptance for UI: capture flows, inspect findings, plan repairs and verify fixes.",
+  "version": "0.26.2",
+  "websiteUrl": "https://idiom.build",
+  "repository": {
+    "url": "https://github.com/mattskilly/idiom",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@mattskilly/idiom",
+      "version": "0.26.2",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "tools": [
+        {
+          "name": "idiom_next",
+          "description": "Read project state and recommend the next two or three commands, running none of them."
+        },
+        {
+          "name": "idiom_quick",
+          "description": "Review a public URL with deterministic checks and bounded safe interaction probes."
+        },
+        {
+          "name": "idiom_check",
+          "description": "Capture configured flows, check UI and intended designs, and return ranked evidence."
+        },
+        {
+          "name": "idiom_verdict",
+          "description": "Prove UI another skill produced: pass, fail, unjudged or not-covered, with rule ids and evidence."
+        },
+        {
+          "name": "idiom_issue",
+          "description": "Read original finding or group evidence, including available screenshot crops."
+        },
+        {
+          "name": "idiom_fix_plan",
+          "description": "Capture a full flow and return a repair prompt and exact verification arguments."
+        },
+        {
+          "name": "idiom_steer",
+          "description": "Plan a bolder, quieter, denser, airier or polished flow using only system values."
+        },
+        {
+          "name": "idiom_verify",
+          "description": "Recapture twice to verify original findings and report introduced findings."
+        },
+        {
+          "name": "idiom_context",
+          "description": "Read the project design brief, rules, tokens and accepted work."
+        },
+        {
+          "name": "idiom_flows",
+          "description": "List validated flows, states, viewports and color schemes."
+        },
+        {
+          "name": "idiom_decide",
+          "description": "Record an explicit human finding judgment or design-system ruling with a reason."
+        },
+        {
+          "name": "idiom_init",
+          "description": "Scaffold project configuration and design documents without overwriting changed files."
+        },
+        {
+          "name": "idiom_design_add",
+          "description": "Attach an intended design reference to an authored flow state."
+        },
+        {
+          "name": "idiom_choose",
+          "description": "Record the human choice and reason between disagreeing design references."
+        },
+        {
+          "name": "idiom_learn",
+          "description": "Record a UI or UX problem a person pointed out as a learned rule candidate."
+        },
+        {
+          "name": "idiom_tickets",
+          "description": "Emit human-accepted findings as clustered triage proposals."
+        },
+        {
+          "name": "idiom_sweep",
+          "description": "Capture and check flows with optional model critique and bounded triage proposals."
+        },
+        {
+          "name": "idiom_coverage",
+          "description": "Read route and captured-state coverage and its limits."
+        },
+        {
+          "name": "idiom_baseline",
+          "description": "Show or record a deterministic flow baseline without changing Git."
+        },
+        {
+          "name": "idiom_doctor",
+          "description": "Boot the app server once and diagnose why a run could not start."
+        },
+        {
+          "name": "idiom_setup_prompt",
+          "description": "The repository-aware setup prompt init hands to a coding agent."
+        },
+        {
+          "name": "idiom_ready",
+          "description": "Same readiness verdict as idiom init --validate."
+        },
+        {
+          "name": "idiom_brief_triage",
+          "description": "Before a UI ticket or change, decide whether the request holds a design decision."
+        },
+        {
+          "name": "idiom_brief_plan",
+          "description": "Return research instructions for a design decision's open questions."
+        },
+        {
+          "name": "idiom_brief_record",
+          "description": "Store a cited decision brief and return the question to ask the requester."
+        },
+        {
+          "name": "idiom_brief_decide",
+          "description": "Record the requester's choice and regenerate the ticket-ready brief."
+        },
+        {
+          "name": "idiom_brief_export",
+          "description": "Export a decided brief with checkable criteria and captured reference screenshots."
+        },
+        {
+          "name": "idiom_brief_attach",
+          "description": "Attach a decided brief as an Autobuild ticket design asset without moving its state."
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "name": "@mattskilly/idiom",
+  "version": "0.26.2",
+  "description": "Design acceptance for AI-built software.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://idiom.build",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mattskilly/idiom.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mattskilly/idiom/issues"
+  },
+  "keywords": [
+    "design",
+    "design-review",
+    "ui",
+    "accessibility",
+    "playwright",
+    "ai-agents",
+    "claude-code",
+    "codex"
+  ],
+  "bin": {
+    "idiom": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist/",
+    "templates/",
+    ".claude-plugin/marketplace.json",
+    "plugins/claude/",
+    "server.json",
+    "skills/",
+    "plugin.json",
+    ".agents/plugins/marketplace.json",
+    "npm-shrinkwrap.json"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun run build && vitest run",
+    "contract:update": "IDIOM_UPDATE_CONTRACT=1 vitest run test/interface-contract.test.ts",
+    "lint": "biome check .",
+    "build": "node scripts/check-plugins.mjs && tsup --config tsup.config.ts",
+    "build:release": "node scripts/check-plugins.mjs && node scripts/shrinkwrap.mjs --check && tsup --config tsup.config.ts --out-dir dist",
+    "build:site": "node scripts/build-site.mjs",
+    "build:hosted-runner": "node scripts/hosted/build-runner.mjs",
+    "measure:hosted-review": "node scripts/hosted/measure.mjs",
+    "measure:first-run": "node scripts/first-run.mjs",
+    "check:pipelines": "node scripts/check-pipelines.mjs",
+    "check:partner-kit": "node scripts/partner-kit.mjs",
+    "generate:skill": "node scripts/generate-skill.mjs",
+    "bench": "node bench/run.mjs",
+    "check:plugins": "node scripts/check-plugins.mjs",
+    "shrinkwrap": "node scripts/shrinkwrap.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.117.1",
+    "@axe-core/playwright": "4.13.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "commander": "15.0.0",
+    "ipaddr.js": "2.5.0",
+    "pixelmatch": "7.2.0",
+    "playwright": "1.62.1",
+    "pngjs": "7.0.0",
+    "postcss": "8.5.26",
+    "smol-toml": "1.8.0",
+    "tailwindcss-v3": "npm:tailwindcss@3.4.17",
+    "typescript": "5.9.3",
+    "zod": "4.4.3",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "@defrex/autobuild": "1.11.1",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "^26.2.0",
+    "@types/pngjs": "^6.0.5",
+    "@vercel/blob": "2.8.2",
+    "@vercel/functions": "3.10.4",
+    "@vercel/sandbox": "3.9.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "botid": "1.5.11",
+    "electron": "42.5.0",
+    "marked": "^18.1.2",
+    "smol-toml-next": "npm:smol-toml@1.9.1",
+    "tsup": "^8.0.0",
+    "vitest": "^3.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "mcpName": "io.github.mattskilly/idiom"
+}

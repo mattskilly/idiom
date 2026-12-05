@@ -1,0 +1,17 @@
+{
+  "name": "idiom",
+  "description": "Design acceptance tools, UI check reminders and the conversational Idiom skill.",
+  "mcpServers": {
+    "idiom": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "--package=https://github.com/mattskilly/idiom/releases/download/v0.26.2/mattskilly-idiom-0.26.2.tgz",
+        "idiom",
+        "mcp"
+      ]
+    }
+  },
+  "version": "0.26.2"
+}

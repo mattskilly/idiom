@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Team</title>
+<style>
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; color: #111; background: #fff; }
+  nav ul { display: flex; gap: 16px; list-style: none; margin: 0; padding: 16px 24px; }
+  nav a { color: #0645ad; }
+  main { padding: 24px; }
+  .card { width: 240px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; }
+  .name { display: block; overflow: hidden; white-space: nowrap; font-weight: 600; }
+  .meta { color: #333; font-size: 14px; }
+</style>
+</head>
+<body>
+<nav><ul><li><a href="/">Home</a></li><li><a href="/team">Team</a></li></ul></nav>
+<main>
+  <h1>Team</h1>
+  <div class="card">
+    <span class="name">{{NAME}}</span>
+    <span class="meta">Joined Nov 30, 2026</span>
+  </div>
+</main>
+</body>
+</html>
