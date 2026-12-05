@@ -1,8 +1,0 @@
-{
-  "name": "field-notes",
-  "description": "a place for small teams to publish their field notes",
-  "dependencies": {
-    "next": "15.0.0",
-    "tailwindcss": "3.4.17"
-  }
-}
