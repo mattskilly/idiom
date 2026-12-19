@@ -429,10 +429,11 @@ test("observation exceptions still dismiss native pickers and clean up instrumen
   const spy = vi
     .spyOn(page, "waitForTimeout")
     .mockImplementation(async (ms) => {
-      // Fail inside the active observation window, whose quiescence polling
-      // replaces the old single fixed 37ms wait.
+      // Fail inside the active observation window: its quiescence polls wait
+      // at most 25ms (settle waits are 30ms or more). The 400ms window leaves
+      // room for a poll even when the page's evaluates are slow under load.
       if (
-        ms <= 37 &&
+        ms <= 25 &&
         (await page.evaluate(
           () =>
             (window as unknown as { pickerClicked?: boolean }).pickerClicked,
@@ -447,7 +448,7 @@ test("observation exceptions still dismiss native pickers and clean up instrumen
       page,
       skip: [],
       maxControls: 80,
-      waitMs: 37,
+      waitMs: 400,
       respectControlIntent: true,
       restore: async () => {},
     });
@@ -646,6 +647,10 @@ test("intent lookup on a control missing after restore does not stop the probe",
       maxControls: 80,
       waitMs: 20,
       respectControlIntent: true,
+      // The missing control spends ~1.5s in the intent lookup's attach wait
+      // even on an idle host; give it headroom so a busy host's control
+      // deadline doesn't read as the probe stopping.
+      controlTimeoutMs: 10_000,
       restore: async () => {},
     });
     expect(probe.status).toBe("ran");
@@ -661,6 +666,36 @@ test("intent lookup on a control missing after restore does not stop the probe",
     await page.close();
   }
 }, 30_000);
+
+test.each([true, false])(
+  "a control missing after the lookup is not clickable at once (intent %s)",
+  async (respectControlIntent) => {
+    const page = await browser.newPage();
+    await page.setContent(`<main>
+    <button id="hide" onclick="document.getElementById('gone').remove()">Hide B</button>
+    <button id="gone">Bravo</button>
+    <button id="after">Charlie</button>
+  </main>`);
+    try {
+      const probe = await probeControls({
+        page,
+        skip: [],
+        maxControls: 80,
+        waitMs: 20,
+        respectControlIntent,
+        restore: async () => {},
+      });
+      const missing = probe.results[2];
+      expect(missing?.skipped).toBe("not clickable: control not found");
+      // Well under the 5 s control timeout, and no click was tried.
+      expect(missing?.elapsedMs ?? Number.POSITIVE_INFINITY).toBeLessThan(2500);
+      expect(missing?.timings?.clickMs ?? 0).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
 
 test("probe clicks never send mutating requests; declared restore steps still may", async () => {
   const { createServer } = await import("node:http");
@@ -739,7 +774,10 @@ test("background requests never excuse a dead control; requests the click starts
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as { port: number };
   const origin = `http://127.0.0.1:${port}`;
-  const page = await browser.newPage();
+  // As capture arms a probe context, so the page's own timers are wrapped.
+  const context = await browser.newContext();
+  await context.addInitScript(recordClickRequests);
+  const page = await context.newPage();
   try {
     await page.goto(`${origin}/`);
     const artifact = await probeControls({
@@ -790,10 +828,309 @@ test("background requests never excuse a dead control; requests the click starts
       methods.filter((entry) => entry.startsWith("POST /api/save")),
     ).toEqual([]);
   } finally {
-    await page.close();
+    await context.close();
     await new Promise((resolve) => server.close(resolve));
   }
 }, 60_000);
+
+test("a request sent from an overdue page timer is never attributed to the click", async () => {
+  const context = await browser.newContext();
+  await context.addInitScript(recordClickRequests);
+  const page = await context.newPage();
+  try {
+    await page.route("http://app.test/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body:
+          new URL(route.request().url()).pathname === "/"
+            ? `<button id="save">Save</button>
+               <script>
+                 document.getElementById("save").addEventListener("click", async () => {
+                   fetch("/api/save", { method: "POST" }).catch(() => {});
+                   await Promise.resolve();
+                   fetch("/api/save-later", { method: "POST" }).catch(() => {});
+                 });
+               </script>`
+            : "ok",
+      }),
+    );
+    await page.goto("http://app.test/");
+    const seen = await page.evaluate(async () => {
+      const recorder = (
+        window as unknown as {
+          __idiomRequests: { armed: boolean; initiated: { url: string }[] };
+        }
+      ).__idiomRequests;
+      recorder.armed = true;
+      const post = () =>
+        fetch("/api/autosave", { method: "POST" }).catch(() => {});
+      const click = () =>
+        document
+          .getElementById("save")
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+      const take = () =>
+        recorder.initiated.splice(0).map(({ url }) => new URL(url).pathname);
+      // Spin until every pending timer is overdue, as on a busy host.
+      const busy = () => {
+        const until = performance.now() + 30;
+        while (performance.now() < until);
+      };
+
+      // An overdue timeout, the click dispatched in the same task.
+      const args: unknown[] = [];
+      let cancelledRan = false;
+      setTimeout(
+        (...given: unknown[]) => {
+          args.push(...given);
+          post();
+        },
+        0,
+        "a",
+        2,
+      );
+      clearTimeout(
+        setTimeout(() => {
+          cancelledRan = true;
+        }, 0),
+      );
+      busy();
+      click();
+      await settle();
+      const afterTimeout = take();
+
+      // An overdue interval tick alone. The click comes from a message task
+      // posted after the spin, so the tick, already queued when that task
+      // runs, fires between the click and the window's reset.
+      let ticks = 0;
+      const interval = setInterval(() => {
+        ticks += 1;
+        clearInterval(interval);
+        post();
+      }, 1);
+      const channel = new MessageChannel();
+      channel.port1.onmessage = click;
+      busy();
+      channel.port2.postMessage(null);
+      await settle();
+      const afterInterval = take();
+      recorder.armed = false;
+      return { afterTimeout, afterInterval, args, cancelledRan, ticks };
+    });
+    expect(seen).toEqual({
+      afterTimeout: ["/api/save", "/api/save-later"],
+      afterInterval: ["/api/save", "/api/save-later"],
+      args: ["a", 2],
+      cancelledRan: false,
+      ticks: 1,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+/** The save page of the overdue-timer test, with extra markup and script. */
+const savePage = (
+  extra = "",
+  stop = false,
+) => `<button id="save">Save</button>${extra}
+  <script>
+    document.getElementById("save").addEventListener("click", async (event) => {
+      ${stop ? "event.stopPropagation();" : ""}
+      fetch("/api/save", { method: "POST" }).catch(() => {});
+      await Promise.resolve();
+      fetch("/api/save-later", { method: "POST" }).catch(() => {});
+    });
+  </script>`;
+
+test("a request sent from a resolved fetch, an animation frame or a message is never attributed to the click", async () => {
+  const context = await browser.newContext();
+  await context.addInitScript(recordClickRequests);
+  const page = await context.newPage();
+  try {
+    await page.route("http://app.test/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/slow")
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      await route.fulfill({
+        contentType: "text/html",
+        body:
+          path === "/"
+            ? savePage(`<button id="ping">Ping</button>
+                <button id="schedule">Schedule</button>
+                <script>
+                  document.getElementById("ping").addEventListener("click", () => {
+                    // Posted to a port nothing listens on: never received.
+                    new MessageChannel().port2.postMessage(null);
+                    fetch("/api/ping", { method: "POST" }).catch(() => {});
+                  });
+                  const scheduler = new MessageChannel();
+                  scheduler.port1.onmessage = () =>
+                    fetch("/api/effect", { method: "POST" }).catch(() => {});
+                  document.getElementById("schedule").addEventListener("click", () =>
+                    scheduler.port2.postMessage(null));
+                  window.addEventListener("message", (event) => {
+                    if (event.data === "background")
+                      fetch("/api/message", { method: "POST" }).catch(() => {});
+                  });
+                </script>`)
+            : "ok",
+      });
+    });
+    await page.goto("http://app.test/");
+    const seen = await page.evaluate(async () => {
+      const recorder = (
+        window as unknown as {
+          __idiomRequests: { armed: boolean; initiated: { url: string }[] };
+        }
+      ).__idiomRequests;
+      recorder.armed = true;
+      const post = (path: string) =>
+        fetch(path, { method: "POST" }).catch(() => {});
+      const click = (id = "save") =>
+        document
+          .getElementById(id)
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
+      const take = () =>
+        recorder.initiated.splice(0).map(({ url }) => new URL(url).pathname);
+      const busy = (ms: number) => {
+        const until = performance.now() + ms;
+        while (performance.now() < until);
+      };
+      // The click comes from a message task posted after the spin, so a
+      // task already queued may run between the click and the window's reset.
+      const clickAfterSpin = (ms: number) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => click();
+        busy(ms);
+        channel.port2.postMessage(null);
+      };
+
+      void fetch("/api/slow").then(() => post("/api/after-fetch"));
+      clickAfterSpin(150);
+      await settle();
+      await settle();
+      const afterFetch = take();
+
+      requestAnimationFrame(() => post("/api/frame"));
+      clickAfterSpin(40);
+      await settle();
+      const afterFrame = take();
+
+      window.postMessage("background", "*");
+      click();
+      await settle();
+      const afterMessage = take();
+
+      // A post nothing receives leaves no credit for the next click.
+      click("ping");
+      await settle();
+      const afterPing = take();
+      window.postMessage("background", "*");
+      click();
+      await settle();
+      const afterStale = take();
+
+      click("schedule");
+      await settle();
+      const afterSchedule = take();
+      recorder.armed = false;
+      return {
+        afterFetch,
+        afterFrame,
+        afterMessage,
+        afterPing,
+        afterStale,
+        afterSchedule,
+      };
+    });
+    const own = ["/api/save", "/api/save-later"];
+    expect(seen).toEqual({
+      afterFetch: own,
+      afterFrame: own,
+      afterMessage: own,
+      afterPing: ["/api/ping"],
+      afterStale: own,
+      afterSchedule: ["/api/effect"],
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("a document loaded before the init script never credits an overdue native timer", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await page.route("http://app.test/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body:
+          new URL(route.request().url()).pathname === "/"
+            ? savePage(
+                `<script>setInterval(() => fetch("/api/autosave", { method: "POST" }).catch(() => {}), 1);</script>`,
+                true,
+              )
+            : "ok",
+      }),
+    );
+    await page.goto("http://app.test/");
+    await page.evaluate(recordClickRequests, true);
+    const take = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __idiomRequests: { initiated: { url: string }[] };
+          }
+        ).__idiomRequests.initiated
+          .splice(0)
+          .map(({ url }) => new URL(url).pathname),
+      );
+    await page.evaluate(() => {
+      (
+        window as unknown as { __idiomRequests: { armed: boolean } }
+      ).__idiomRequests.armed = true;
+    });
+    // Real input while the interval is overdue; the handler stops
+    // propagation, so the click never bubbles to window.
+    const spin = page.evaluate(() => {
+      const until = performance.now() + 150;
+      while (performance.now() < until);
+    });
+    await page.click("#save");
+    await spin;
+    await page.waitForTimeout(80);
+    const real = await take();
+    const synthetic = await page.evaluate(async () => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () =>
+        document
+          .getElementById("save")
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      const until = performance.now() + 30;
+      while (performance.now() < until);
+      channel.port2.postMessage(null);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const recorder = (
+        window as unknown as {
+          __idiomRequests: { armed: boolean; initiated: { url: string }[] };
+        }
+      ).__idiomRequests;
+      recorder.armed = false;
+      return recorder.initiated
+        .splice(0)
+        .map(({ url }) => new URL(url).pathname);
+    });
+    expect({ real, synthetic }).toEqual({
+      real: ["/api/save", "/api/save-later"],
+      // Its continuation runs after a message task's dispatch, outside it.
+      synthetic: ["/api/save"],
+    });
+  } finally {
+    await context.close();
+  }
+});
 
 test("a click is attributed through a fetch reference the app captured at load", async () => {
   const { createServer } = await import("node:http");
@@ -852,5 +1189,125 @@ test("a click is attributed through a fetch reference the app captured at load",
   } finally {
     await context.close();
     await new Promise((resolve) => server.close(resolve));
+  }
+}, 60_000);
+
+test("a background POST heartbeat inside the click's window never excuses a dead control; a click's does count", async () => {
+  const context = await browser.newContext();
+  await context.addInitScript(recordClickRequests);
+  const page = await context.newPage();
+  await page.route("http://poll.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body:
+        new URL(route.request().url()).pathname === "/"
+          ? `<button id="dead">Show details</button>
+             <button id="save">Save</button>
+             <script>
+               const post = (url) => fetch(url, { method: 'POST' });
+               // One scheduler channel, as a framework keeps. A busy
+               // background tick posts a heartbeat job to it; the dead
+               // control's click posts a job that changes nothing. The
+               // input runs ahead of the queued heartbeat job, which then
+               // runs inside the window the click's own post keeps open.
+               const scheduler = new MessageChannel();
+               scheduler.port1.onmessage = (event) => {
+                 if (event.data === 'heartbeat') post('/api/heartbeat');
+               };
+               setInterval(() => {
+                 scheduler.port2.postMessage('heartbeat');
+                 const until = performance.now() + 20;
+                 while (performance.now() < until);
+               }, 5);
+               document.getElementById('dead').addEventListener('click', () =>
+                 scheduler.port2.postMessage('noop'));
+               const xhr = (done) => {
+                 const request = new XMLHttpRequest();
+                 request.open('GET', '/api/state');
+                 request.onload = done;
+                 request.send();
+               };
+               document.getElementById('save').addEventListener('click', () =>
+                 xhr(() => post('/api/save')));
+             </script>`
+          : "ok",
+    }),
+  );
+  try {
+    await page.goto("http://poll.test/");
+    const artifact = await probeControls({
+      page,
+      skip: [],
+      maxControls: 10,
+      waitMs: 150,
+      respectControlIntent: true,
+      restore: async (target) => {
+        await target.goto("http://poll.test/");
+      },
+    });
+    const result = (id: string) =>
+      artifact.results.find((entry) => entry.selector === `#${id}`);
+    expect(result("dead")?.effects).toEqual([]);
+    expect(result("dead")?.backgroundRequests).toContain("POST /api/heartbeat");
+    expect(result("save")?.effects).toContain("network");
+    expect(artifact.attribution?.byInitiator).toBeGreaterThan(0);
+  } finally {
+    await context.close();
+  }
+}, 60_000);
+
+test("a control whose request follows a promise its click resolves is not dead", async () => {
+  const context = await browser.newContext();
+  await context.addInitScript(recordClickRequests);
+  const page = await context.newPage();
+  await page.route("http://wait.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body:
+        new URL(route.request().url()).pathname === "/"
+          ? `<button id="wait">Save draft</button>
+             <button id="ok">Confirm</button>
+             <button id="frame">Embed</button>
+             <script>
+               const post = (url) => fetch(url, { method: 'POST' });
+               // Promises set up at load that the click resolves.
+               let clicked;
+               const waited = new Promise((resolve) => { clicked = resolve; });
+               (async () => { await waited; post('/api/save'); })();
+               document.getElementById('wait').addEventListener('click', () => clicked());
+               let confirmed;
+               new Promise((resolve) => { confirmed = resolve; })
+                 .then(() => post('/api/confirm'));
+               document.getElementById('ok').onclick = () => confirmed();
+               // An inserted frame whose load reports.
+               document.getElementById('frame').addEventListener('click', () => {
+                 const frame = document.createElement('iframe');
+                 frame.onload = () => post('/api/embedded');
+                 frame.src = '/blank';
+                 document.body.append(frame);
+               });
+             </script>`
+          : "ok",
+    }),
+  );
+  try {
+    await page.goto("http://wait.test/");
+    const artifact = await probeControls({
+      page,
+      skip: [],
+      maxControls: 10,
+      waitMs: 150,
+      respectControlIntent: true,
+      restore: async (target) => {
+        await target.goto("http://wait.test/");
+      },
+    });
+    const result = (id: string) =>
+      artifact.results.find((entry) => entry.selector === `#${id}`);
+    expect(result("wait")?.effects).toContain("network");
+    expect(result("ok")?.effects).toContain("network");
+    expect(result("frame")?.effects).not.toEqual([]);
+  } finally {
+    await context.close();
   }
 }, 60_000);

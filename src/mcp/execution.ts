@@ -4,6 +4,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import { withBrowserInstallNotices } from "../capture/launch.js";
 import type { CaptureDependencies } from "../capture/run.js";
+import { SCREENSHOT_ALLOWANCE_DESCRIPTION } from "../capture/screenshot.js";
 import { RunFailure } from "../errors.js";
 import { QuickCaptureFailed } from "../quick/failures.js";
 
@@ -26,7 +27,7 @@ export function toolError(error: unknown): CallToolResult {
       : /\bTimeout \d+ms exceeded\b|screenshot out of time|\btimed?[- ]out\b/i.test(
             diagnostic,
           )
-        ? "The page took longer than its time allowance. Retry when the network and host are less busy, or review fewer viewports; configured flows can raise screenshotTimeoutMs per state."
+        ? `The page took longer than its time allowance. ${SCREENSHOT_ALLOWANCE_DESCRIPTION} Retry when the network and host are less busy, or review fewer viewports; configured flows can set a fixed shared allowance with screenshotTimeoutMs per state.`
         : // Word boundaries: "Report: /Users/…" must not read as a port in use.
           /\bEADDRINUSE\b|\bport\b[^\n]*\b(?:in use|busy|pinned)\b|address already in use/i.test(
               diagnostic,

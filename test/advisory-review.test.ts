@@ -373,7 +373,13 @@ test("check --advisory prints the advisory block but never changes the exit code
   expect(advised.stdout).toContain("[advisory · spacing] carousel-cards — s");
   expect(advised.stdout).toContain("[advisory · coherence] logo-marquee — s");
   expect(advised.stdout).toMatch(/Evidence: .*crops\/advisory-/);
-  const lines = advised.stdout.trimEnd().split("\n");
+  // The advisory block sits before the trailing Full report and review lines.
+  const lines = advised.stdout
+    .trimEnd()
+    .split("\n")
+    .filter(
+      (line) => !line.startsWith("Review findings next to the evidence: "),
+    );
   if (plain.stdout.includes("Full report: "))
     expect(lines.at(-1)).toMatch(/^Full report: /);
 

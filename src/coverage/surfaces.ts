@@ -1,8 +1,13 @@
+import {
+  moduleClassMatches,
+  type SurfaceMatchToken,
+} from "../capture/rendered-surface.js";
 import type {
   CheckTuple,
   InteractiveSurfaceKind,
   InteractiveSurfaceObservation,
 } from "../checks/types.js";
+import { distinctive, formatToken } from "../gate/surface.js";
 import {
   contentPatternStateId,
   type Flow,
@@ -199,11 +204,20 @@ function pathStatesOf(flow: Flow): Map<string, string> {
   return paths;
 }
 
-export function computeSurfaceCoverage(
+type RankedSurface = UnrevealedSurface & {
+  entry: InteractiveSurfaceObservation;
+};
+
+type RankedSurfaces =
+  | { status: "unavailable"; reason: string }
+  | { status: "ran"; total: number; covered: number; items: RankedSurface[] };
+
+/** Every unrevealed surface, ranked, uncapped, with the raw entry. */
+function rankUnrevealed(
   tuples: readonly SurfaceTuple[],
   flow: Flow,
-  stateLabels: Readonly<Record<string, string>> = {},
-): SurfaceCoverage {
+  stateLabels: Readonly<Record<string, string>>,
+): RankedSurfaces {
   if (!isWebFlow(flow))
     return { status: "unavailable", reason: "web flows only" };
   const observed = tuples.flatMap((tuple) =>
@@ -330,50 +344,241 @@ export function computeSurfaceCoverage(
     return undefined;
   };
 
-  const unrevealed = ranked.map(
-    ({ group, base, weight }): UnrevealedSurface => {
-      const { entry } = group;
-      let steps = stepsFor(entry);
-      let note: string | undefined;
-      if (entry.kind === "toolbar") {
-        const revealer = revealerIn(base.id);
-        steps = [
-          ...(revealer === undefined ? [] : stepsFor(revealer)),
-          { action: "waitFor", selector: entry.selector, state: "visible" },
-        ];
-        if (revealer === undefined)
-          note = "add the step that reveals this toolbar before the waitFor";
-      }
-      const label = stateLabels[base.id];
-      const suggestion: DraftState = {
-        id: uniqueId(
-          `${base.id}-${slug(entry.name, entry.kind)}-${verbs[entry.kind]}`,
-        ),
-        description: describe(label ?? base.id, entry.kind, entry.name),
-        ...(base.from === undefined ? { url: base.url } : { from: base.from }),
-        steps,
-        expect: {},
-      };
-      return {
-        state: base.id,
-        ...(label === undefined || label === base.id ? {} : { label }),
-        kind: entry.kind,
-        name: entry.name,
-        selector: entry.selector,
-        reveals: group.reveals,
-        weight,
-        suggestion,
-        ...(note === undefined ? {} : { note }),
-      };
-    },
-  );
+  const items = ranked.map(({ group, base, weight }): RankedSurface => {
+    const { entry } = group;
+    let steps = stepsFor(entry);
+    let note: string | undefined;
+    if (entry.kind === "toolbar") {
+      const revealer = revealerIn(base.id);
+      steps = [
+        ...(revealer === undefined ? [] : stepsFor(revealer)),
+        { action: "waitFor", selector: entry.selector, state: "visible" },
+      ];
+      if (revealer === undefined)
+        note = "add the step that reveals this toolbar before the waitFor";
+    }
+    const label = stateLabels[base.id];
+    const suggestion: DraftState = {
+      id: uniqueId(
+        `${base.id}-${slug(entry.name, entry.kind)}-${verbs[entry.kind]}`,
+      ),
+      description: describe(label ?? base.id, entry.kind, entry.name),
+      ...(base.from === undefined ? { url: base.url } : { from: base.from }),
+      steps,
+      expect: {},
+    };
+    return {
+      state: base.id,
+      ...(label === undefined || label === base.id ? {} : { label }),
+      kind: entry.kind,
+      name: entry.name,
+      selector: entry.selector,
+      reveals: group.reveals,
+      weight,
+      suggestion,
+      ...(note === undefined ? {} : { note }),
+      entry,
+    };
+  });
+  return { status: "ran", total: groups.size, covered, items };
+}
+
+function publicSurface({
+  entry: _entry,
+  ...surface
+}: RankedSurface): UnrevealedSurface {
+  return surface;
+}
+
+export function computeSurfaceCoverage(
+  tuples: readonly SurfaceTuple[],
+  flow: Flow,
+  stateLabels: Readonly<Record<string, string>> = {},
+): SurfaceCoverage {
+  const ranked = rankUnrevealed(tuples, flow, stateLabels);
+  if (ranked.status === "unavailable") return ranked;
   return {
     status: "ran",
-    total: groups.size,
-    covered,
-    unrevealed: unrevealed.slice(0, SURFACES_SHOWN),
-    omitted: Math.max(0, unrevealed.length - SURFACES_SHOWN),
+    total: ranked.total,
+    covered: ranked.covered,
+    unrevealed: ranked.items.slice(0, SURFACES_SHOWN).map(publicSurface),
+    omitted: Math.max(0, ranked.items.length - SURFACES_SHOWN),
   };
+}
+
+/** What a trigger's recorded selector, target and name say about it. */
+export type TriggerFacets = {
+  ids: string[];
+  testIds: string[];
+  classes: string[];
+  labels: string[];
+};
+
+const TEST_ID_ATTRIBUTES = new Set(["data-testid", "data-test", "data-id"]);
+const LABEL_ATTRIBUTES = new Set(["aria-label", "name"]);
+
+/** Decodes CSS escapes: `\\.` → `.`, `\\31 ` → `1`. */
+function unescapeCss(value: string): string {
+  return value.replace(
+    /\\(?:([0-9a-fA-F]{1,6}) ?|([\s\S]))/g,
+    (_match, hex: string | undefined, char: string | undefined) =>
+      hex === undefined
+        ? (char ?? "")
+        : String.fromCodePoint(parseInt(hex, 16)),
+  );
+}
+
+function attributeValue(raw: string): string {
+  if (raw.startsWith('"')) {
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  if (raw.startsWith("'")) return raw.slice(1, -1);
+  return raw;
+}
+
+const IDENT = String.raw`((?:[A-Za-z0-9_\u00a0-\uffff-]|\\[0-9a-fA-F]{1,6} ?|\\[^0-9a-fA-F])+)`;
+
+/**
+ * Parses the probe's selector shapes (`#id`, `tag[data-testid="v"]`,
+ * `tag.a.b`, structural paths) in a trigger's selector and target.
+ */
+export function triggerFacets(
+  entry: Pick<InteractiveSurfaceObservation, "selector" | "target" | "name">,
+): TriggerFacets {
+  const facets: TriggerFacets = {
+    ids: [],
+    testIds: [],
+    classes: [],
+    labels: [],
+  };
+  for (const source of [entry.selector, entry.target ?? ""]) {
+    // Attribute selectors first, removed so a `.` or `#` inside a quoted
+    // value is never read as a class or id.
+    const rest = source.replace(
+      /\[\s*([A-Za-z_:-][\w:.-]*)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*'|[^\]\s]*)\s*\]/g,
+      (_match, name: string, raw: string) => {
+        const value = attributeValue(raw);
+        if (TEST_ID_ATTRIBUTES.has(name)) facets.testIds.push(value);
+        else if (LABEL_ATTRIBUTES.has(name)) facets.labels.push(value);
+        return " ";
+      },
+    );
+    for (const match of rest.matchAll(new RegExp(`#${IDENT}`, "g")))
+      facets.ids.push(unescapeCss(match[1] ?? ""));
+    for (const match of rest.matchAll(new RegExp(String.raw`\.${IDENT}`, "g")))
+      facets.classes.push(unescapeCss(match[1] ?? ""));
+  }
+  if (entry.name) facets.labels.push(entry.name);
+  return facets;
+}
+
+const ROLE_WORDS = new Set([
+  "drawer",
+  "panel",
+  "menu",
+  "popover",
+  "dialog",
+  "modal",
+  "sheet",
+  "disclosure",
+  "dropdown",
+  "trigger",
+  "button",
+  "toggle",
+]);
+
+/** `SettingsDrawer` → `settings-drawer`; `Open settings` → `open-settings`. */
+function kebab(value: string): string {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** Whether `run` is a whole hyphen-segment run inside `value`'s slug. */
+function hasSegmentRun(value: string, run: string): boolean {
+  if (run === "") return false;
+  return `-${kebab(value)}-`.includes(`-${run}-`);
+}
+
+/**
+ * The changed-surface tokens a trigger matches through its recorded
+ * selector, target and name, formatted as the gate formats them.
+ */
+export function triggerMatches(
+  entry: Pick<InteractiveSurfaceObservation, "selector" | "target" | "name">,
+  tokens: readonly SurfaceMatchToken[],
+): string[] {
+  const facets = triggerFacets(entry);
+  const matched: string[] = [];
+  for (const token of tokens) {
+    const hit = (() => {
+      switch (token.kind) {
+        case "class":
+          return (
+            distinctive({ ...token, file: "" }) &&
+            facets.classes.includes(token.value)
+          );
+        case "module":
+          return facets.classes.some((name) =>
+            moduleClassMatches(name, token.value),
+          );
+        case "id":
+          return facets.ids.includes(token.value);
+        case "testId":
+          return facets.testIds.includes(token.value);
+        case "component": {
+          if (facets.testIds.includes(token.value)) return true;
+          const slug = kebab(token.value);
+          if (
+            [...facets.ids, ...facets.testIds, ...facets.classes].some(
+              (value) => hasSegmentRun(value, slug),
+            )
+          )
+            return true;
+          const segments = slug.split("-");
+          while (
+            segments.length > 0 &&
+            ROLE_WORDS.has(segments[segments.length - 1] ?? "")
+          )
+            segments.pop();
+          const core = segments.join("-");
+          return (
+            core !== "" && facets.labels.some((label) => kebab(label) === core)
+          );
+        }
+        case "sheet":
+          return false;
+      }
+    })();
+    if (hit) matched.push(formatToken(token));
+  }
+  return [...new Set(matched)];
+}
+
+/**
+ * Unrevealed surfaces whose trigger matches the changed surface's tokens,
+ * in `coverage --states` order (uncapped), each as `coverage --states`
+ * reports it.
+ */
+export function matchUnrevealedSurfaces(
+  tuples: readonly SurfaceTuple[],
+  flow: Flow,
+  stateLabels: Readonly<Record<string, string>>,
+  tokens: readonly SurfaceMatchToken[],
+): Array<UnrevealedSurface & { matched: string[] }> {
+  const ranked = rankUnrevealed(tuples, flow, stateLabels);
+  if (ranked.status === "unavailable") return [];
+  return ranked.items.flatMap((item) => {
+    const matched = triggerMatches(item.entry, tokens);
+    return matched.length === 0 ? [] : [{ ...publicSurface(item), matched }];
+  });
 }
 
 /** Text lines for `idiom coverage --states`. */

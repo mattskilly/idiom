@@ -33,6 +33,12 @@ import {
 } from "../baseline/summary.js";
 import { devServerWarning } from "../capture/dev-server.js";
 import type { CaptureExecutionContext } from "../capture/execution-context.js";
+import {
+  HOST_PRESSURE_THRESHOLD,
+  type IdleWait,
+  PROBE_IDLE_WAIT_MS,
+  waitForIdleHost,
+} from "../capture/idle-wait.js";
 import { withRefWorktree } from "../capture/ref-worktree.js";
 import type { RunRecord } from "../capture/run-record.js";
 import type { CaptureScope } from "../capture/scope.js";
@@ -42,7 +48,14 @@ import type { PaintedCoverageReport } from "../checks/painted.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import { isUnjudgedFailure } from "../checks/types.js";
 import { briefCoverageLines } from "../coverage/briefs.js";
-import { probeCoverageLines } from "../coverage/probe.js";
+import {
+  PROBE_DEPENDENT_RULES,
+  type ProbeRetry,
+  probeCoverageLines,
+  probeNotJudgedFix,
+  probeNotJudgedLine,
+  probeReachZero,
+} from "../coverage/probe.js";
 import {
   type FlowStateCoverage,
   stateCoverageLine,
@@ -66,7 +79,9 @@ import {
   humanFoundLine,
   summarizeMisses,
 } from "../learn/misses.js";
-import { loadRunTuples, resolveStoredRun } from "../review/artifacts.js";
+import { reviewHint } from "../report/review-hint.js";
+import { resolveRun } from "../report/stored-run.js";
+import { loadRunTuples } from "../review/artifacts.js";
 import type { CatalogFinding } from "../review/catalog.js";
 import { describeSpread, isRepeated } from "../review/groups.js";
 import {
@@ -160,6 +175,13 @@ export type CheckSummary = PaintedCoverageReport & {
   coverage?: import("../report/coverage.js").ReportCoverage | undefined;
   /** In-scope probe reach; absent when nothing was probed. */
   probeCoverage?: import("../coverage/probe.js").ProbeReach | undefined;
+  /**
+   * The probe reached none of its candidates (after any idle-host retry):
+   * the rules that depend on it were not judged, and the verdict is deferred.
+   */
+  probeNotJudged?: ProbeNotJudged | undefined;
+  /** The first capture's probe reached nothing under host load; this run is the retry. */
+  probeRetry?: ProbeRetry | undefined;
   /** Elements marked data-assumed: content that still needs real data. */
   assumedContent?:
     | import("../coverage/assumed-content.js").AssumedContent[]
@@ -213,6 +235,70 @@ export type CheckSummary = PaintedCoverageReport & {
   /** `--stress` or `checks.stress.gate`: what each profile captured and caused. */
   stress?: CheckStressSummary | undefined;
 };
+
+export type ProbeNotJudged = {
+  candidates: number;
+  /** Rules whose evidence comes only from the probe. */
+  rules: string[];
+  /** Whether the probe waited for an idle host and captured once more. */
+  retried: boolean;
+  /** `checks.probe.idleWaitMs` is 0: no wait, no retry. */
+  waitDisabled?: true | undefined;
+};
+
+/**
+ * Captures once more when the first capture's probe reached none of its
+ * candidates while the host was under pressure: waits for an idle host
+ * (bounded by idleWaitMs), then reruns once, whatever the second result.
+ */
+export async function withProbeIdleRetry<
+  R extends {
+    reportCoverage?: import("../report/coverage.js").ReportCoverage | undefined;
+    scope?: RunRecord | undefined;
+    runDirectory: string;
+  },
+>(options: {
+  first: R;
+  /** A fresh capture: never `--from` or `--latest`. */
+  fresh: boolean;
+  idleWaitMs: number;
+  threshold: number;
+  wait: (options: {
+    threshold: number;
+    maxWaitMs: number;
+  }) => Promise<IdleWait>;
+  rerun: (retry: ProbeRetry) => Promise<R>;
+  onProgress?: ((line: string) => void) | undefined;
+}): Promise<{ result: R; retry?: ProbeRetry | undefined }> {
+  const { first } = options;
+  const reach = first.reportCoverage?.probeCoverage?.reach;
+  const host = first.scope?.host;
+  if (
+    !options.fresh ||
+    options.idleWaitMs <= 0 ||
+    !probeReachZero(reach) ||
+    host === undefined ||
+    host.pressureReasons.length === 0
+  )
+    return { result: first };
+  options.onProgress?.(
+    `Probe reached 0 of ${reach.candidates} controls under host load; waiting up to ${Number((options.idleWaitMs / 1000).toFixed(1))}s for an idle host, then retrying.`,
+  );
+  const waited = await options.wait({
+    threshold: options.threshold,
+    maxWaitMs: options.idleWaitMs,
+  });
+  const loads = [host.loadStart?.[0], host.loadEnd?.[0]].filter(
+    (load): load is number => load !== undefined,
+  );
+  const retry: ProbeRetry = {
+    ...waited,
+    firstReach: reach,
+    firstLoad: loads.length === 0 ? null : Math.max(...loads),
+    firstRunDirectory: first.runDirectory,
+  };
+  return { result: await options.rerun(retry), retry };
+}
 
 export type CheckStressSummary = {
   profiles: Array<{
@@ -550,11 +636,13 @@ export async function checkWithReview(
           await loadRunTuples(
             storedValidated,
             record.flow,
-            resolveStoredRun(
-              storedValidated.stateProjectDirectory ??
-                storedValidated.projectDirectory,
-              baseline,
-            ),
+            (
+              await resolveRun(
+                storedValidated.stateProjectDirectory ??
+                  storedValidated.projectDirectory,
+                baseline,
+              )
+            ).runDirectory,
             { lazyEvidence: true },
           )
         ).tuples,
@@ -582,7 +670,7 @@ export async function checkWithReview(
                     baselineNotApplied ??
                     "check --all compares with no baseline",
                 };
-  const result = await runReview({
+  const reviewArgs = {
     ...reviewOptions,
     a11yTreeBase,
     ...(stressProfiles === undefined ? {} : { stressProfiles }),
@@ -608,6 +696,32 @@ export async function checkWithReview(
       : {}),
     includeDeterministicOccurrences: true,
     recordAttribution: true,
+  };
+  const captureDependencies = options.dependencies?.capture;
+  const idleWaitMs =
+    validated.project.checks.probe.idleWaitMs ?? PROBE_IDLE_WAIT_MS;
+  const fresh = options.from === undefined && options.latest !== true;
+  // A probe that reached nothing under host load waits for an idle host and
+  // captures once more; everything below sees only the run that counts.
+  const { result, retry: probeRetry } = await withProbeIdleRetry({
+    first: await runReview(reviewArgs),
+    fresh,
+    idleWaitMs,
+    threshold:
+      validated.project.capture.hostPressureThreshold ??
+      HOST_PRESSURE_THRESHOLD,
+    wait: (wait) =>
+      waitForIdleHost({
+        ...wait,
+        readHost: captureDependencies?.readHost,
+        monotonicNow:
+          captureDependencies?.monotonicNow ??
+          options.dependencies?.monotonicNow,
+        sleep: captureDependencies?.sleep,
+        signal: captureDependencies?.signal,
+      }),
+    rerun: (retry) => runReview({ ...reviewArgs, probeRetry: retry }),
+    onProgress: captureDependencies?.onLifecycleDiagnostic,
   });
   options.dependencies?.capture?.signal?.throwIfAborted();
   // Stored runs outlive the check: read their evidence on demand.
@@ -901,6 +1015,19 @@ export async function checkWithReview(
   summary.coverage = result.reportCoverage;
   const reach = result.reportCoverage?.probeCoverage?.reach;
   if (reach !== undefined) summary.probeCoverage = reach;
+  if (probeRetry !== undefined) summary.probeRetry = probeRetry;
+  // A probe that reached nothing judged nothing: the flow is unjudged, never clean.
+  if (probeReachZero(reach)) {
+    summary.verdict = "deferred";
+    summary.probeNotJudged = {
+      candidates: reach.candidates,
+      rules: [...PROBE_DEPENDENT_RULES],
+      retried: probeRetry !== undefined,
+      ...(probeRetry === undefined && idleWaitMs === 0
+        ? { waitDisabled: true as const }
+        : {}),
+    };
+  }
   const assumed = result.reportCoverage?.assumedContent;
   if (assumed !== undefined && assumed.length > 0)
     summary.assumedContent = assumed;
@@ -1153,7 +1280,17 @@ function renderCheckSummaryBody(
     ),
     summary,
   );
-  if (summary.verdict === "deferred")
+  const probeGap = probeNotJudgedSummaryLine(summary);
+  if (
+    summary.probeNotJudged !== undefined &&
+    !summary.timedOutTuples?.length &&
+    !summary.budgetTuples?.length
+  )
+    output = output.replace(
+      /clean — no (?:open|new) deterministic findings/,
+      `unjudged — the interaction probe reached none of ${summary.probeNotJudged.candidates} controls`,
+    );
+  else if (summary.verdict === "deferred")
     output = output.replace(
       /clean — no (?:open|new) deterministic findings/,
       "deferred — review incomplete",
@@ -1210,9 +1347,10 @@ function renderCheckSummaryBody(
           ),
         ]
       : []),
-    ...(gaps.length
+    ...(gaps.length || probeGap !== undefined
       ? [
           "Coverage gaps:",
+          ...(probeGap === undefined ? [] : [`  ${probeGap}`]),
           ...gaps.map(
             (tuple) =>
               `  ${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.stage}: ${tuple.message}`,
@@ -1275,6 +1413,15 @@ function renderCheckSummaryBody(
       ? ""
       : `Warning: ${summary.attributionWarning}\n`)
   );
+}
+
+/** `<flow>: not judged: the interaction probe reached none of N controls (rules). Fix: …` */
+export function probeNotJudgedSummaryLine(
+  summary: Pick<CheckSummary, "flow" | "probeNotJudged" | "probeRetry">,
+): string | undefined {
+  const gap = summary.probeNotJudged;
+  if (gap === undefined) return undefined;
+  return `${summary.flow}: ${probeNotJudgedLine(gap.candidates)} (${gap.rules.join(", ")}). Fix: ${probeNotJudgedFix(summary.probeRetry, { waitDisabled: gap.waitDisabled })}`;
 }
 
 /**
@@ -1670,6 +1817,15 @@ function renderCheckIssues(
 export function renderCheckSummary(
   ...args: Parameters<typeof renderCheckSummaryBody>
 ): string {
+  const [summary] = args;
   const text = renderCheckSummaryBody(...args);
-  return `${text}${interactionContractLines(args[0].interactionContract).join("\n")}${args[0].interactionContract ? "\n" : ""}`;
+  const decidable =
+    [...summary.findings, ...(summary.preExistingFindings ?? [])].some(
+      (finding) =>
+        !finding.deferred && !finding.occurrenceOnly && !finding.acknowledged,
+    ) ||
+    (summary.groups ?? []).some((group) =>
+      group.members.some((member) => !member.deferred),
+    );
+  return `${text}${interactionContractLines(summary.interactionContract).join("\n")}${summary.interactionContract ? "\n" : ""}${decidable ? `${reviewHint(basename(summary.runDirectory))}\n` : ""}`;
 }

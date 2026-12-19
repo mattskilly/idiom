@@ -8,6 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { approvedTargetsFor, readApprovedLooks } from "../approved/store.js";
 import { briefSelectorsFor } from "../brief/assertions.js";
 import { loadBriefChecks } from "../brief/store.js";
 import { loadDesignComponents } from "../checks/design-components.js";
@@ -155,6 +156,7 @@ import type {
   ProbeProgress,
   ProductionBuild,
   RetainedResult,
+  SelectedColorScheme,
   SelectedViewport,
   TupleFailure,
   TupleResult,
@@ -176,8 +178,10 @@ export type CaptureDependencies = CaptureLifetime & {
   measureReadyUrl?: typeof measureReadyUrl | undefined;
   attemptTimeouts?: Partial<import("./types.js").AttemptTimeouts> | undefined;
   onProbeProgress?: ((event: ProbeProgress) => void) | undefined;
-  /** Interrupted-run notices; the CLI writes them to stderr. */
+  /** Run lifecycle notices (interruptions, the probe's idle-host retry); the CLI writes them to stderr. */
   onLifecycleDiagnostic?: ((message: string) => void) | undefined;
+  /** Injectable sleep for the probe's idle-host wait. */
+  sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
   /** One line per server an earlier, killed run left behind and this run stopped. */
   onLeftoverServer?: ((message: string) => void) | undefined;
   electronLauncher?: ElectronLauncher;
@@ -205,7 +209,15 @@ function derivedTextTransform(
 ): DerivedTransform {
   if (metadataUrl.kind !== "setup-stdout") return (value) => value;
   const path = templatePath(metadataUrl.template);
-  const replacements = new Map<string, { value: string; segment: boolean }>();
+  const replacements = new Map<
+    string,
+    {
+      value: string;
+      segment: boolean;
+      distinctive: boolean;
+      selectorOnly?: boolean;
+    }
+  >();
   const json = (value: string) => JSON.stringify(value).slice(1, -1);
   const amp = (value: string) => value.replaceAll("&", "&amp;");
   const htmlText = (value: string) =>
@@ -225,11 +237,30 @@ function derivedTextTransform(
     ]),
   ];
   const add = (candidate: string, replacement: string, segment = false) => {
+    const distinctive = segment && distinctiveSegment(candidate);
     for (const form of forms) {
       const key = form(candidate);
       if (key && !replacements.has(key))
-        replacements.set(key, { value: form(replacement), segment });
+        replacements.set(key, {
+          value: form(replacement),
+          segment,
+          distinctive,
+        });
     }
+    if (!segment) return;
+    // Capture builds id and class selectors with CSS.escape, so a segment
+    // with a leading digit or punctuation (9f8e7d-booking, v1.2) is stored
+    // escaped (#\39 f8e7d-booking-panel). Both escaped spellings, at the
+    // start of an identifier and inside one, map to the placeholder that
+    // markup writes, so the selector and dom.html agree.
+    for (const key of [cssEscape(candidate), cssEscape(candidate, false)])
+      if (key !== candidate && !replacements.has(key))
+        replacements.set(key, {
+          value: replacement,
+          segment,
+          distinctive,
+          selectorOnly: true,
+        });
   };
   // Keep stable output intact when later probe rounds sanitize it again,
   // even if a route segment is also part of the state/template name.
@@ -254,15 +285,29 @@ function derivedTextTransform(
     new RegExp(
       [...replacements.entries()]
         .filter(([, entry]) => mode !== "url" || !entry.segment)
+        .filter(([, entry]) => mode === "selector" || !entry.selectorOnly)
         .sort(([a], [b]) => b.length - a.length)
         .map(([candidate, entry]) => {
           const literal = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
           if (!entry.segment) return literal;
+          // In a selector, a token at the start of a compound (after a
+          // combinator, comma, paren or path slash) is a tag name such as b
+          // in body[0]/b[0]. Markup never rewrites tag names, so selectors
+          // leave them too and the two spellings agree.
+          const selectorTag = mode === "selector" ? "(?<=[^\\s>+~,(/])" : "";
+          // A slug-like segment is redacted even when glued to neighbouring
+          // text (joined text such as private-slugBold), and in selectors
+          // inside class names, ids and unquoted attribute values
+          // (.private-slug-card). A segment glued after a hyphen inside a
+          // custom tag name (my-private-slug) is redacted in the selector but
+          // not in markup: a harmless disagreement on the private side.
+          // Short or letters-only segments (janedoe, book) still match only
+          // as whole tokens, so book never rewrites .booking-card.
+          if (entry.distinctive && mode === "text") return literal;
+          if (entry.distinctive && mode === "selector")
+            return `${selectorTag}${literal}`;
           // A bare parameter is a complete token, not part of an ordinary
           // word, CSS identifier or percent escape (e.g. b in block/available).
-          // In a selector, a token at the start of a compound (after a
-          // combinator or path slash) is a tag name such as b in body[0]/b[0].
-          const selectorTag = mode === "selector" ? "(?<=[^\\s>+~,(/])" : "";
           return `(?<![\\p{L}\\p{N}_%\\-])${selectorTag}${literal}(?![\\p{L}\\p{N}_%\\-])`;
         })
         .join("|"),
@@ -275,18 +320,69 @@ function derivedTextTransform(
   };
   // One pass over the original text prevents overlaps and replacement text
   // from being consumed by a later segment replacement.
-  const transform = (
-    value: string,
-    mode: Exclude<DerivedMode, "markup"> = "text",
-  ) =>
+  const replace = (value: string, mode: Exclude<DerivedMode, "markup">) =>
     value.replace(
       matchers[mode],
       (match) => replacements.get(match)?.value ?? match,
     );
+  // A quoted string in a selector is an attribute value (or a text argument),
+  // the same text markup mode redacts in dom.html. It takes text rules, so
+  // aria-label="Open private-slug" agrees across both spellings; spaces,
+  // commas and parens inside it never mark a tag name.
+  const quoted = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g;
+  const transform = (
+    value: string,
+    mode: Exclude<DerivedMode, "markup"> = "text",
+  ) => {
+    if (mode !== "selector") return replace(value, mode);
+    let out = "";
+    let last = 0;
+    for (const match of value.matchAll(quoted)) {
+      out += replace(value.slice(last, match.index), "selector");
+      out += replace(match[0], "text");
+      last = match.index + match[0].length;
+    }
+    return out + replace(value.slice(last), "selector");
+  };
   return (value, mode = "text") =>
     mode === "markup"
       ? mapMarkup(value, (text) => transform(text))
       : transform(value, mode);
+}
+
+/**
+ * CSS.escape (CSSOM serialize-an-identifier), which Node lacks. With start
+ * false it spells the value as it appears inside an identifier, where a
+ * leading digit or hyphen needs no escape.
+ */
+function cssEscape(value: string, start = true): string {
+  const chars = [...value];
+  return chars
+    .map((char, index) => {
+      const code = char.codePointAt(0) ?? 0;
+      const hex = () => `\\${code.toString(16)} `;
+      if (code === 0) return "\uFFFD";
+      if ((code >= 0x1 && code <= 0x1f) || code === 0x7f) return hex();
+      if (start && /\d/.test(char)) {
+        if (index === 0) return hex();
+        if (index === 1 && chars[0] === "-") return hex();
+      }
+      if (start && index === 0 && char === "-" && chars.length === 1)
+        return "\\-";
+      if (code >= 0x80 || /[-_0-9A-Za-z]/.test(char)) return char;
+      return `\\${char}`;
+    })
+    .join("");
+}
+
+/**
+ * A route segment distinctive enough to redact anywhere in stored text, even
+ * glued to other words: at least 6 code points (so b or a%2Fb stay tokens) and
+ * at least one non-letter (so ordinary route words like book never rewrite
+ * booking). Slugs and ids such as private-slug or offer-k2j3h4 qualify.
+ */
+function distinctiveSegment(candidate: string): boolean {
+  return [...candidate].length >= 6 && /[^\p{L}]/u.test(candidate);
 }
 
 /**
@@ -846,6 +942,10 @@ type CaptureOptions = {
   inputIdentity?: string | undefined;
   /** Capture only what an interrupted run left; see `idiom baseline record --resume`. */
   resume?: ResumeCapture | undefined;
+  /** Extra approved-control targets to measure (`idiom approve`). */
+  approveTargets?: Array<{ state: string; target: string }> | undefined;
+  /** States whose every approvable control is discovered (`idiom approve --all`). */
+  approveAll?: string[] | undefined;
   /** Worst-case profiles captured as extra tuples (`idiom check --stress`). */
   stress?: readonly StressProfile[] | undefined;
   /**
@@ -950,6 +1050,24 @@ async function captureOwned(
       : allTuples.filter((selected) =>
           resume.tupleKeys.has(captureTupleKey(coordinate(selected))),
         );
+  // A Playwright-sourced state's tuples come from one run of its test: the
+  // first lane to reach the state asks for every sibling (stress tuples fail
+  // without a run and are left out).
+  const sourceBatchByState = new Map<
+    string,
+    Array<{ viewport: SelectedViewport; colorScheme: SelectedColorScheme }>
+  >();
+  for (const selected of selectedTuples) {
+    const { state } = selected;
+    if (!("source" in state) || state.source === undefined) continue;
+    if (selected.viewport.stress !== undefined) continue;
+    const members = sourceBatchByState.get(state.id) ?? [];
+    members.push({
+      viewport: selected.viewport,
+      colorScheme: selected.colorScheme,
+    });
+    sourceBatchByState.set(state.id, members);
+  }
   const recordViewports = [
     ...selectViewports(options.project, options.flow),
     ...intermediate.viewports,
@@ -1220,6 +1338,34 @@ async function captureOwned(
       owner.check();
     }
     const briefChecks = await loadBriefChecks(stateProjectDirectory);
+    const approvedLooks = await readApprovedLooks(stateProjectDirectory);
+    // Groups are per viewport and scheme, so the copies measured are too.
+    const approvedLookTargets = (
+      state: string,
+      tuple: { viewport: string; colorScheme: string },
+    ) => {
+      const stored = approvedTargetsFor(
+        approvedLooks,
+        options.flow.id,
+        state,
+        tuple,
+      );
+      const known = new Set(stored.map((entry) => entry.target));
+      return [
+        ...stored,
+        ...[
+          ...new Set(
+            (options.approveTargets ?? [])
+              .filter((entry) => entry.state === state)
+              .map((entry) => entry.target),
+          ),
+        ]
+          .filter((target) => !known.has(target))
+          .map((target) => ({ target })),
+      ];
+    };
+    const approveAll = (state: string) =>
+      options.approveAll?.includes(state) === true;
     owner.stage("tokens");
     const tokens = await loadTokenDeclarations(
       options.projectDirectory,
@@ -1600,6 +1746,7 @@ async function captureOwned(
           signal: owner.signal,
           onActivity: owner.stage,
           onNotice: options.dependencies?.onNotice,
+          projectDirectory: options.projectDirectory,
         }).catch((error: unknown) => {
           throw browserLaunchFailure(error, owner.signal);
         }),
@@ -1902,6 +2049,14 @@ async function captureOwned(
               options.flow.id,
               resolution.value.state.id,
             ),
+            approvedLookTargets: approvedLookTargets(
+              resolution.value.state.id,
+              {
+                viewport: selected.viewport.name,
+                colorScheme: selected.colorScheme,
+              },
+            ),
+            approveAll: approveAll(resolution.value.state.id),
             project,
             filmstripRequests: options.filmstripRequests?.filter(
               (r) =>
@@ -1918,6 +2073,11 @@ async function captureOwned(
               resolution.value.navigationUrl,
             ),
             storageState: storage?.byState.get(selected.state.id),
+            ...(phase === "capture" &&
+            !retry &&
+            sourceBatchByState.has(selected.state.id)
+              ? { sourceBatch: sourceBatchByState.get(selected.state.id) }
+              : {}),
             loginUrl,
             ...(selected.viewport.stress === undefined
               ? {}
@@ -2018,9 +2178,9 @@ async function captureOwned(
               captured.probeMs =
                 previous.artifact.result.probeMs + (captured.probeMs ?? 0);
             probedOnce.add(index);
-            const focusVisible =
+            const swept =
               captured.observations?.version === 2
-                ? captured.observations.focusVisible
+                ? captured.observations
                 : undefined;
             // This round re-navigated: only its probe clicks are new.
             const roundTimelines = captured.timelines && {
@@ -2076,8 +2236,19 @@ async function captureOwned(
               ...previous.artifact.result.observations,
               probe,
               focusVisible:
-                focusVisible ??
+                swept?.focusVisible ??
                 previous.artifact.result.observations.focusVisible,
+              keyboardTrap:
+                swept?.keyboardTrap ??
+                previous.artifact.result.observations.keyboardTrap,
+              focusObscured:
+                swept?.focusObscured ??
+                previous.artifact.result.observations.focusObscured,
+              // A round that swept is authoritative, even with none listed.
+              focusFramesNotJudged:
+                swept?.focusVisible !== undefined
+                  ? swept.focusFramesNotJudged
+                  : previous.artifact.result.observations.focusFramesNotJudged,
               motion: mergeMotion(
                 previous.artifact.result.observations.motion,
                 probe.motion,
@@ -2972,6 +3143,11 @@ async function captureOwned(
                 options.flow.id,
                 selected.state.id,
               ),
+              approvedLookTargets: approvedLookTargets(selected.state.id, {
+                viewport: selected.viewport.name,
+                colorScheme: selected.colorScheme,
+              }),
+              approveAll: approveAll(selected.state.id),
               project: options.project,
               state:
                 selected.state as import("../schemas/flow.js").ElectronFlowState,

@@ -9,7 +9,11 @@ import {
   renderBaselineComparison,
 } from "./baseline/render.js";
 import { renderAsk } from "./brief/ask.js";
-import { gateJson, renderGate } from "./brief/gate.js";
+import {
+  gateJson,
+  renderGate,
+  uncoveredApprovedControls,
+} from "./brief/gate.js";
 import {
   briefInstructionLines,
   offerBriefInstruction,
@@ -18,12 +22,21 @@ import { lintJson, renderLint } from "./brief/lint.js";
 import { devServerWarning } from "./capture/dev-server.js";
 import { parsePort } from "./capture/port.js";
 import type { CaptureDependencies } from "./capture/run.js";
+import { renderTimings } from "./capture/timings.js";
+import { CI_PROVIDERS, type CiProvider } from "./ci/recipes.js";
 import {
-  combineCheckTimings,
-  renderGateTimingLine,
-  renderTimingLine,
-  renderTimings,
-} from "./capture/timings.js";
+  approveAllCommand,
+  approveCommand,
+  approveRequest,
+  listApprovalsCommand,
+  removeAllApprovalsCommand,
+  removeApprovalCommand,
+  renderApprovalList,
+  renderApprove,
+  renderApproveAll,
+  renderRemove,
+  renderRemoveAll,
+} from "./commands/approve.js";
 import {
   advanceFailed,
   advanceFailureLines,
@@ -64,21 +77,18 @@ import {
   renderComparableResearch,
 } from "./commands/brief.js";
 import { captureCommand } from "./commands/capture.js";
-import { checkCommand, renderCheckSummary } from "./commands/check.js";
 import {
-  type ChangedCheckResult,
-  checkChanged,
-  renderChangedSelection,
-} from "./commands/check-changed.js";
-import { checkGate, integrityConditions } from "./commands/check-gate.js";
-import {
-  aggregateProbeCoverage,
-  changedCheckJson,
-  checkJson,
-  gatePlanOnlyJson,
-  gateRunJson,
-  gateSkipJson,
-} from "./commands/check-json.js";
+  type CheckCliOptions,
+  type CheckContext,
+  type CheckKeptRunsDependencies,
+  handleDeferral,
+  PartialCheckFailure,
+  runCheck,
+  withFailureJson,
+} from "./commands/check-cli.js";
+import { checkChangedCli } from "./commands/check-cli-changed.js";
+import { checkFlowCli } from "./commands/check-cli-flow.js";
+import { checkGateCli } from "./commands/check-cli-gate.js";
 import { compareCommand } from "./commands/compare.js";
 import {
   type ContextDependencies,
@@ -114,18 +124,14 @@ import {
 import { exploreResolveCommand } from "./commands/explore-resolve.js";
 import { fixCommand } from "./commands/fix.js";
 import {
-  gatedEntries,
-  gateExit,
-  handleErrored,
-  handleVerdict,
-} from "./commands/gate-exit.js";
-import {
   type Confirmation,
   defaultConfirmation,
   initProject,
   initSummaryLines,
 } from "./commands/init.js";
 import { offerAgentSetup } from "./commands/init-agent.js";
+import { initCi } from "./commands/init-ci.js";
+import { initFromPlaywright } from "./commands/init-playwright.js";
 import {
   initValidate,
   initValidateProblem,
@@ -169,7 +175,14 @@ import {
   listReferencesCommand,
   removeReferenceCommand,
 } from "./commands/reference.js";
-import { reportCommand } from "./commands/report.js";
+import {
+  listReportsCommand,
+  recoverLiveRunsForReport,
+  renderReportList,
+  reportCommand,
+  reviewReportCommand,
+  setReviewShortcutsCommand,
+} from "./commands/report.js";
 import { pageReviewCommand, reviewCommand } from "./commands/review.js";
 import { type RulingDependencies, rulingCommand } from "./commands/ruling.js";
 import { scorecardCommand } from "./commands/scorecard.js";
@@ -189,7 +202,6 @@ import {
 } from "./commands/upgrade.js";
 import { validateCommand } from "./commands/validate.js";
 import { verifyCommand } from "./commands/verify.js";
-import { probeReachLine } from "./coverage/probe.js";
 import { renderStateCoverage } from "./coverage/states.js";
 import type { CritiqueProcessRunner } from "./critique/process.js";
 import { digestFlows } from "./digest/build.js";
@@ -205,27 +217,35 @@ import {
 } from "./errors.js";
 import { severityGateEligible } from "./findings/gate.js";
 import { planFromRun } from "./fix/from.js";
-import { writeHandoffRound } from "./fix/handoff/write.js";
 import { renderFixSummary } from "./fix/report.js";
 import type { FixDependencies } from "./fix/run.js";
 import type { GenerateFlow } from "./flows/generate.js";
-import { gateVerdict, renderGatePlan } from "./gate/render.js";
 import { applyHelp } from "./help.js";
 import { EXIT_CODES, jsonPayload } from "./interface/version.js";
 import { correctionSettings } from "./learn/corrections/origin.js";
 import { claimBatch, renderCorrections } from "./learn/corrections/present.js";
 import { humanFoundLine, summarizeMisses } from "./learn/misses.js";
 import { commandFacts } from "./maintainer-report/collect.js";
-import { setReportConsent, showReport } from "./maintainer-report/command.js";
+import {
+  reportStatus,
+  setReportConsent,
+  showReport,
+} from "./maintainer-report/command.js";
 import {
   consentLine,
   offerReportConsent,
 } from "./maintainer-report/consent.js";
+import { reportQueueDirectory } from "./maintainer-report/queue.js";
 import {
   createReportSession,
   type MaintainerReportDependencies,
   type ReportSession,
 } from "./maintainer-report/session.js";
+import {
+  readReportStatus,
+  renderReportStatus,
+  reportStallLine,
+} from "./maintainer-report/status.js";
 import { bareInvocation, nextSteps } from "./next/index.js";
 import { renderNext } from "./next/render.js";
 import type { NextDependencies } from "./next/signals.js";
@@ -244,7 +264,6 @@ import { interactionTail } from "./quick/interaction.js";
 import type { QuickDependencies } from "./quick/run.js";
 import { createRateHint, type RateHint } from "./rate/hint.js";
 import { type RateDependencies, rateRun } from "./rate/run.js";
-import { recordGateReceipt } from "./receipt/build.js";
 import { withRecordNotes } from "./records/unknown.js";
 import type { ReferenceDependencies } from "./references/run.js";
 import type { OpenReportDependencies } from "./report/open.js";
@@ -253,11 +272,7 @@ import type { PageReviewDependencies } from "./review/page.js";
 import type { ReviewOutcome } from "./review/report.js";
 import type { ReviewDependencies } from "./review/run.js";
 import { type PageFocusArea, pageFocusAreas } from "./schemas/finding.js";
-import {
-  type CritiqueProvider,
-  type StressProfile,
-  stressProfiles,
-} from "./schemas/project.js";
+import { type CritiqueProvider, stressProfiles } from "./schemas/project.js";
 import {
   SETUP_AGENTS,
   type SetupAgent,
@@ -268,7 +283,6 @@ import { setupPrompt } from "./setup/prompt.js";
 import type { UpgradeDependencies } from "./skills/upgrade.js";
 import type { SteerDependencies } from "./steer/run.js";
 import { isSteerVerb, steerVerbs } from "./steer/types.js";
-import { isStressProfile } from "./stress/select.js";
 import type { SystemRunDependencies } from "./system/run.js";
 import { renderClusterTicketsResult } from "./tickets/emit.js";
 import {
@@ -277,7 +291,6 @@ import {
   type Condition,
   ConditionsRaised,
   conditionLine,
-  integrityCleared,
 } from "./unattended/condition.js";
 import { reportConditions } from "./unattended/file.js";
 import {
@@ -309,6 +322,8 @@ export type ProgramDependencies = {
   stderr?: (message: string) => void;
   confirm?: Confirmation;
   generateFlows?: GenerateFlow;
+  /** `init --from-playwright`'s test run; tests inject a fixed discovery. */
+  discoverPlaywright?: Parameters<typeof initFromPlaywright>[0]["discover"];
   capture?: CaptureDependencies;
   reference?: ReferenceDependencies;
   review?: ReviewDependencies;
@@ -349,6 +364,8 @@ export type ProgramDependencies = {
   corrections?: import("./commands/learn-corrections.js").CorrectionsDependencies;
   verify?: VerifyDependencies;
   report?: OpenReportDependencies;
+  /** Test seam for keeping a linked worktree's check runs in the primary checkout. */
+  keptRuns?: CheckKeptRunsDependencies | undefined;
   context?: ContextDependencies;
   /** Test seam for turn-end: the check, quick, fetch and environment. */
   turnEnd?: import("./agent/turn-end.js").TurnEndDependencies;
@@ -429,32 +446,6 @@ function lineWriter(
   write: (message: string) => void,
 ): (message: string) => void {
   return (message) => write(message.endsWith("\n") ? message : `${message}\n`);
-}
-
-/**
- * With --json, a run that could not happen still prints machine-readable
- * output on stdout; the failure is then rethrown for stderr and the exit code.
- */
-class PartialCheckFailure extends Error {}
-
-async function withFailureJson<T>(
-  json: boolean | undefined,
-  flow: string | undefined,
-  writeOut: (message: string) => void,
-  work: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    if (json === true && error instanceof RunFailure)
-      writeOut(
-        jsonPayload({
-          ...(flow === undefined ? {} : { flow }),
-          failure: error.failureJson(),
-        }),
-      );
-    throw error;
-  }
 }
 
 /** --focus values, space- or comma-separated, checked against the known areas. */
@@ -610,6 +601,15 @@ export function createProgram(
     .addOption(new Option("--project <dir>", "target project directory"))
     .configureOutput({ writeOut, writeErr });
   const { withUpdate } = notices;
+  const checkContext: CheckContext = {
+    cwd: dependencies.cwd,
+    writeOut,
+    writeErr,
+    withUpdate,
+    review: reviewDependencies,
+    integrity: dependencies.integrity,
+    keptRuns: dependencies.keptRuns,
+  };
   /** init and upgrade ask once; a failure here never fails either command. */
   const askReportConsent = async (
     projectDirectory: string,
@@ -692,6 +692,10 @@ export function createProgram(
     )
     .option("--surface <id>", "project surface for the generated site flow")
     .option(
+      "--from-playwright",
+      "propose flows from this project's Playwright tests; writes only with confirmation or --yes",
+    )
+    .option(
       "--validate",
       "check that setup is done without changing anything; exits 0 when ready, 2 when not",
     )
@@ -737,8 +741,15 @@ export function createProgram(
       "--design-review",
       "opt in to an Autobuild consent merge rule for tickets labelled design-review",
     )
+    .addOption(
+      new Option(
+        "--ci <provider>",
+        "write a CI job that runs the build gate for gitlab, circleci or bitbucket, or generic (a shell script); combines only with --yes and --dry-run",
+      ).choices([...CI_PROVIDERS]),
+    )
     .action(async (_options, command: Command) => {
       const local = command.opts<{
+        ci?: CiProvider;
         wire?: boolean;
         dryRun?: boolean;
         skipWiring?: string[];
@@ -754,10 +765,73 @@ export function createProgram(
         json?: boolean;
         agent?: SetupAgent | false;
         printSetupPrompt?: boolean;
+        fromPlaywright?: boolean;
       }>();
       const shared = command.optsWithGlobals<
         SharedOptions & { yes?: boolean }
       >();
+      if (local.fromPlaywright === true) {
+        if (
+          local.ci !== undefined ||
+          local.flows === true ||
+          local.validate === true ||
+          local.wire === true ||
+          local.dryRun === true ||
+          local.printSetupPrompt === true ||
+          local.agent !== undefined ||
+          local.flow !== undefined ||
+          local.json === true
+        )
+          throw new IdiomError(
+            "--from-playwright cannot be combined with --flows, --validate, --wire, --dry-run, --print-setup-prompt, --agent, --no-agent, --flow, --json or --ci",
+          );
+        await initFromPlaywright({
+          project: shared.project,
+          cwd: dependencies.cwd,
+          yes: local.yes,
+          surface: local.surface,
+          confirm:
+            dependencies.confirm ??
+            (process.stdin.isTTY === true ? defaultConfirmation : undefined),
+          write: writeOut,
+          discover: dependencies.discoverPlaywright,
+        });
+        return;
+      }
+      if (local.ci !== undefined) {
+        if (
+          local.wire === true ||
+          local.skipWiring !== undefined ||
+          local.gitHook === true ||
+          local.nightly === true ||
+          local.advanceBaseline === true ||
+          local.designReview === true ||
+          local.flows === true ||
+          local.surface !== undefined ||
+          local.validate === true ||
+          local.flow !== undefined ||
+          local.json === true ||
+          local.agent !== undefined ||
+          local.printSetupPrompt === true
+        )
+          throw new IdiomError(
+            "--ci only writes the CI recipe; it can be combined with --yes and --dry-run only",
+          );
+        await initCi({
+          project: shared.project,
+          cwd: dependencies.cwd,
+          provider: local.ci,
+          yes: local.yes,
+          dryRun: local.dryRun,
+          interactive:
+            dependencies.confirm !== undefined ||
+            (process.stdin.isTTY === true && process.stdout.isTTY === true),
+          confirm: dependencies.confirm ?? defaultConfirmation,
+          write: writeOut,
+          dependencies: dependencies.wiring,
+        });
+        return;
+      }
       const wiringFlags =
         local.wire === true ||
         local.dryRun === true ||
@@ -1307,6 +1381,104 @@ export function createProgram(
         writeOut(
           `${result.changed ? "Set" : "Kept"} design for ${state}: ${result.source}`,
         );
+      },
+    );
+
+  program
+    .command("approve [flow] [state] [target]")
+    .description(
+      "Approve a control's current look; later runs report changes until it is re-approved",
+    )
+    .option("--list", "list approved controls (optionally for one flow)")
+    .option("--remove", "remove an approval and its crops")
+    .option(
+      "--all",
+      "approve (or with --remove, remove) every control in the state, one per repeated group",
+    )
+    .option(
+      "--reason <text>",
+      "the person's words approving this look (at least 12 characters); recorded with the approval",
+    )
+    .option("--json", "print the result as JSON")
+    .action(
+      async (
+        flow: string | undefined,
+        state: string | undefined,
+        target: string | undefined,
+        options: {
+          list?: boolean;
+          remove?: boolean;
+          all?: boolean;
+          reason?: string;
+          json?: boolean;
+        },
+        command: Command,
+      ) => {
+        const shared = command.optsWithGlobals<SharedOptions>();
+        const request = approveRequest({
+          flow,
+          state,
+          target,
+          list: options.list,
+          remove: options.remove,
+          all: options.all,
+          reason: options.reason,
+        });
+        const where = { project: shared.project, cwd: dependencies.cwd };
+        const print = (result: object, lines: () => string[]) => {
+          if (options.json) writeOut(jsonPayload(result));
+          else for (const line of lines()) writeOut(line);
+        };
+        switch (request.kind) {
+          case "remove-all": {
+            const result = await removeAllApprovalsCommand({
+              ...request,
+              ...where,
+            });
+            print(result, () =>
+              renderRemoveAll(request.flow, request.state, result),
+            );
+            return;
+          }
+          case "approve-all": {
+            const result = await approveAllCommand({
+              ...request,
+              reason: options.reason,
+              ...where,
+              dependencies: captureDependencies(),
+            });
+            print(result, () => renderApproveAll(result));
+            return;
+          }
+          case "list": {
+            const approvals = await listApprovalsCommand({
+              flow: request.flow,
+              ...where,
+            });
+            print({ approvals }, () => renderApprovalList(approvals));
+            return;
+          }
+          case "remove": {
+            const result = await removeApprovalCommand({
+              ...request,
+              ...where,
+            });
+            print(result, () =>
+              renderRemove(request.flow, request.state, request.target, result),
+            );
+            return;
+          }
+          case "approve": {
+            const result = await approveCommand({
+              ...request,
+              reason: options.reason,
+              ...where,
+              dependencies: captureDependencies(),
+            });
+            print(result, () => renderApprove(result));
+            return;
+          }
+        }
       },
     );
 
@@ -1954,537 +2126,28 @@ export function createProgram(
       "run target for the interaction probe in milliseconds; 0 = no target (overrides checks.probe.flowBudgetMs for this run)",
       parseNonNegativeInt,
     )
+    .option(
+      "--summary-md <file>",
+      "write a short Markdown summary (verdict, new findings with evidence links, coverage) for CI logs and merge request widgets",
+    )
+    .option(
+      "--artifact-url <url>",
+      "with --summary-md: the URL where this directory's files are published; evidence links use it",
+    )
     .action(
       async (
         flow: string | undefined,
-        options: {
-          changed?: true | string;
-          stress?: true | string;
-          ref?: string;
-          gate?: boolean;
-          planOnly?: boolean;
-          budget?: number;
-          handoff?: string;
-          reuseServer?: boolean;
-          refreshDesign?: boolean;
-          probeBudget?: number;
-          isolatedRegistry?: boolean;
-          from?: string;
-          latest?: boolean;
-          prod?: boolean;
-          port?: number;
-          baseline?: string;
-          baselineFile?: string;
-          sinceBaseline?: boolean;
-          emitTickets?: string;
-          advisory?: boolean;
-          json?: boolean;
-          ungrouped?: boolean;
-          top?: number;
-          all?: boolean;
-          states?: string;
-          viewports?: string;
-          schemes?: string;
-          failOnJudged: boolean;
-          deferred: "fail" | "warn";
-          failOn: "blocker" | "major" | "minor" | "never";
-        },
+        options: CheckCliOptions,
         command: Command,
       ) => {
-        const shared = command.optsWithGlobals<SharedOptions>();
-        const changed = options.changed;
-        const stress = checkStressOption(options);
-        if (
-          options.ref !== undefined &&
-          (options.from !== undefined ||
-            options.latest ||
-            changed !== undefined ||
-            options.gate ||
-            options.reuseServer)
-        )
-          throw new IdiomError(
-            "--ref cannot be combined with --from, --latest, --changed, --gate or --reuse-server; it requires a fresh named-flow capture",
-          );
-        if (
-          options.budget !== undefined &&
-          options.gate !== true &&
-          changed === undefined
-        )
-          throw new IdiomError("--budget requires --gate or --changed");
-        // A bare number parses as milliseconds; a sub-second run budget is
-        // never what a fresh --changed capture means (`--budget 30` → 30m?).
-        if (
-          options.gate !== true &&
-          changed !== undefined &&
-          options.budget !== undefined &&
-          options.budget < 1000
-        )
-          throw new IdiomError(
-            `--budget ${options.budget} is ${options.budget}ms; give a unit, e.g. --budget ${options.budget}m`,
-          );
-        if (options.planOnly === true && options.gate !== true)
-          throw new IdiomError("--plan-only requires --gate");
-        if (options.handoff !== undefined) {
-          if (options.gate !== true)
-            throw new IdiomError("--handoff requires --gate");
-          if (options.planOnly === true)
-            throw new IdiomError(
-              "--handoff cannot be combined with --plan-only; it records gate runs",
-            );
-          if (options.failOn === "never")
-            throw new IdiomError(
-              "--handoff needs a severity gate; drop --fail-on never",
-            );
-        }
-        if (options.gate === true) {
-          const gateStarted = performance.now();
-          const handoffCwd = dependencies.cwd ?? process.cwd();
-          const result = await withFailureJson(
-            options.json,
-            flow,
-            writeOut,
-            () =>
-              checkGate({
-                ...options,
-                stress: undefined,
-                salvageInterrupted: true,
-                flow,
-                changed,
-                project: shared.project,
-                cwd: dependencies.cwd,
-                probeBudgetMs: options.probeBudget,
-                budgetMs: options.budget,
-                reuseServer: options.reuseServer,
-                scope: {
-                  states: options.states,
-                  viewports: options.viewports,
-                  schemes: options.schemes,
-                },
-                // Plan-only prints the plan to stdout instead.
-                onPlan: options.planOnly
-                  ? undefined
-                  : (lines) => {
-                      for (const line of lines) writeErr(line);
-                    },
-                dependencies: reviewDependencies,
-                integrityDependencies: dependencies.integrity,
-              }),
-          );
-          if (result.skipped) {
-            const handoff =
-              options.handoff === undefined
-                ? undefined
-                : await writeHandoffRound({
-                    dir: options.handoff,
-                    cwd: handoffCwd,
-                    projectDirectory: handoffCwd,
-                    base: result.base,
-                    failOn: options.failOn,
-                    skipLine: result.line,
-                    totalMs: performance.now() - gateStarted,
-                  });
-            writeOut(
-              options.json
-                ? jsonPayload(
-                    await withUpdate({
-                      ...gateSkipJson(result, { failOn: options.failOn }),
-                      ...(handoff === undefined
-                        ? {}
-                        : { handoff: handoff.json }),
-                    }),
-                  )
-                : result.line,
-            );
-            // No UI changed, but a check setting may have been loosened.
-            const integrity = result.integrity;
-            // Reported even when clean: the run clears what it no longer sees.
-            if (integrity !== undefined) {
-              const reported = await reportConditions({
-                mode: "gate",
-                projectDirectory:
-                  result.stateProjectDirectory ?? result.projectDirectory,
-                observed: integrityConditions(integrity),
-                cleared: integrityCleared(),
-                environment: reviewDependencies.environment,
-                now: reviewDependencies.now?.(),
-              });
-              for (const message of reported.messages) writeErr(message);
-              // The verdict line states a loosening; vendored edits are advisory.
-              for (const condition of reported.conditions)
-                if (condition.cause === "vendored") writeErr(condition.line);
-              if (integrity.loosened.length > 0)
-                handleVerdict(
-                  gateVerdict({
-                    unjudged: [],
-                    loosened: integrity.loosened,
-                    presumeAgent: integrity.presumeAgent,
-                  }),
-                  options.deferred,
-                  writeErr,
-                );
-            }
-            return;
-          }
-          if ("planOnly" in result) {
-            writeOut(
-              options.json
-                ? jsonPayload(await withUpdate(gatePlanOnlyJson(result)))
-                : renderGatePlan(result.plan).join("\n"),
-            );
-            return;
-          }
-          const output = result.changed;
-          const checked = output.checks.filter(
-            (entry) => entry.status === "checked",
-          );
-          const gateJson = gateRunJson(result, {
-            failOn: options.failOn,
-            failOnJudged: options.failOnJudged,
-            base: dependencies.cwd ?? process.cwd(),
-          });
-          // Flows the verdict leaves unjudged never gate: not their findings,
-          // not their questions (still listed in the JSON), not the handoff.
-          const { gated, gatedDecisions, decisionIds } = gatedEntries(
-            checked,
-            result.verdict,
-          );
-          const handoff =
-            options.handoff === undefined
-              ? undefined
-              : await writeHandoffRound({
-                  dir: options.handoff,
-                  cwd: handoffCwd,
-                  projectDirectory: result.projectDirectory,
-                  base: output.selection.git.resolvedBase,
-                  head: output.selection.git.head,
-                  failOn: options.failOn,
-                  failOnJudged: options.failOnJudged,
-                  decisionIds,
-                  checked: gated,
-                  totalMs: performance.now() - gateStarted,
-                });
-          writeOut(
-            options.json
-              ? jsonPayload(
-                  await withUpdate({
-                    ...gateJson,
-                    ...(handoff === undefined ? {} : { handoff: handoff.json }),
-                  }),
-                )
-              : [
-                  `idiom check --gate: checked ${output.checkedStates} state(s).`,
-                  ...checked.map((entry) =>
-                    [
-                      entry.summary.baselineNotApplied,
-                      renderCheckSummary(entry.summary, {
-                        ...options,
-                        humanFound: false,
-                        probeCoverageLine: false,
-                      }).trimEnd(),
-                    ]
-                      .filter(Boolean)
-                      .join("\n"),
-                  ),
-                  ...probeCoverageAggregateLine(checked),
-                  ...(() => {
-                    const summary = checked.find(
-                      (entry) => entry.summary.humanFound,
-                    )?.summary.humanFound;
-                    return summary
-                      ? [
-                          humanFoundLine(
-                            summary,
-                            reviewDependencies.now?.() ?? new Date(),
-                          ),
-                        ]
-                      : [];
-                  })(),
-                ].join("\n"),
-          );
-          for (const entry of checked)
-            writeErr(renderTimings(entry.summary.timings));
-          if (output.findingNameWarning !== undefined)
-            writeErr(output.findingNameWarning);
-          for (const entry of checked)
-            if (entry.summary.timing && checked.length > 1)
-              writeErr(renderTimingLine(entry.summary.timing, entry.flow));
-          writeErr(renderGateTimingLine(result.timing));
-          // A setup break outranks findings: the gate exits 2 with its line.
-          const conditions = await reportConditions({
-            mode: "gate",
-            projectDirectory: result.projectDirectory,
-            config: result.unattended,
-            observed: result.conditions,
-            cleared: result.cleared,
-            environment: reviewDependencies.environment,
-            now: reviewDependencies.now?.(),
-          });
-          for (const message of conditions.messages) writeErr(message);
-          for (const condition of conditions.conditions)
-            if (condition.cause === "vendored") writeErr(condition.line);
-          // A verdict's condition is recorded and ticketed, but exits 3 below.
-          const breaking = breakingConditions(conditions.conditions);
-          if (breaking.length > 0) throw new UnattendedFailure(breaking);
-          if (checked.some((entry) => entry.summary.baselineNotRecorded)) {
-            for (const entry of checked)
-              if (entry.summary.baselineNotRecorded)
-                writeErr(entry.summary.baselineNotRecorded.message);
-            throw new PartialCheckFailure();
-          }
-          try {
-            const learnWarning = await recordGateReceipt({
-              checked,
-              gated,
-              gatedDecisions,
-              decisionIds,
-              verdict: result.verdict,
-              deferredPolicy: options.deferred,
-              failOn: options.failOn,
-              failOnJudged: options.failOnJudged,
-              base: output.selection.git.resolvedBase,
-              skippedWork: result.plan.skippedWork.length,
-              projectDirectory: result.projectDirectory,
-            });
-            if (learnWarning !== undefined) writeErr(learnWarning);
-          } catch (error) {
-            writeErr(
-              `Warning: receipt could not be recorded: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-          handleDeferral(
-            checked.some((entry) => entry.summary.verdict === "deferred"),
-            options.deferred,
-            writeErr,
-          );
-          gateExit({
-            verdict: result.verdict,
-            gated,
-            gatedDecisions,
-            decisionIds,
-            checked,
-            failOn: options.failOn,
-            failOnJudged: options.failOnJudged,
-            deferred: options.deferred,
-            writeErr,
-          });
-          return;
-        }
-        if (changed !== undefined) {
-          const output = await withFailureJson(
-            options.json,
-            flow,
-            writeOut,
-            () =>
-              checkChanged({
-                ...options,
-                stress: undefined,
-                salvageInterrupted: true,
-                flow,
-                changed,
-                project: shared.project,
-                cwd: dependencies.cwd,
-                probeBudgetMs: options.probeBudget,
-                // Enforced by default: the gate's budget unless --budget says.
-                budget: { ms: options.budget },
-                ...(options.reuseServer ? { reuseServer: true } : {}),
-                scope: {
-                  states: options.states,
-                  viewports: options.viewports,
-                  schemes: options.schemes,
-                },
-                dependencies: reviewDependencies,
-              }),
-          );
-          const checked = output.checks.filter(
-            (entry) => entry.status === "checked",
-          );
-          writeOut(
-            options.json
-              ? jsonPayload(
-                  await withUpdate(
-                    changedCheckJson(output, {
-                      failOn: options.failOn,
-                      failOnJudged: options.failOnJudged,
-                      base: dependencies.cwd ?? process.cwd(),
-                    }),
-                  ),
-                )
-              : [
-                  renderChangedSelection(output),
-                  ...checked.map((entry) =>
-                    [
-                      entry.summary.baselineNotApplied,
-                      renderCheckSummary(entry.summary, {
-                        ...options,
-                        humanFound: false,
-                        probeCoverageLine: false,
-                      }).trimEnd(),
-                    ]
-                      .filter(Boolean)
-                      .join("\n"),
-                  ),
-                  ...probeCoverageAggregateLine(checked),
-                  ...(() => {
-                    const summary = checked.find(
-                      (entry) => entry.summary.humanFound,
-                    )?.summary.humanFound;
-                    return summary
-                      ? [
-                          humanFoundLine(
-                            summary,
-                            reviewDependencies.now?.() ?? new Date(),
-                          ),
-                        ]
-                      : [];
-                  })(),
-                ].join("\n"),
-          );
-          for (const entry of checked)
-            writeErr(renderTimings(entry.summary.timings));
-          if (output.findingNameWarning !== undefined)
-            writeErr(output.findingNameWarning);
-          const timings = checked.flatMap((entry) =>
-            entry.summary.timing ? [entry.summary.timing] : [],
-          );
-          if (timings.length > 1)
-            for (const entry of checked)
-              if (entry.summary.timing)
-                writeErr(renderTimingLine(entry.summary.timing, entry.flow));
-          if (timings.length)
-            writeErr(
-              renderTimingLine(
-                timings.length === 1
-                  ? (timings[0] as (typeof timings)[number])
-                  : combineCheckTimings(
-                      timings,
-                      timings.reduce((sum, timing) => sum + timing.totalMs, 0),
-                    ),
-              ),
-            );
-          if (output.budget?.reached) writeErr(budgetReachedLine(output));
-          if (checked.some((entry) => entry.summary.baselineNotRecorded)) {
-            for (const entry of checked)
-              if (entry.summary.baselineNotRecorded)
-                writeErr(entry.summary.baselineNotRecorded.message);
-            throw new PartialCheckFailure();
-          }
-          const hostDeferred = checked.some(
-            (entry) => (entry.summary.timedOutTuples?.length ?? 0) > 0,
-          );
-          const budgetDeferred = output.budget?.reached === true;
-          handleDeferral(
-            hostDeferred ||
-              budgetDeferred ||
-              checked.some((entry) => entry.summary.verdict === "deferred"),
-            options.deferred,
-            writeErr,
-            budgetDeferred && !hostDeferred ? "budget" : "host",
-          );
-          const failing = checked
-            .flatMap((entry) => entry.summary.findings)
-            .filter((finding) =>
-              severityGateEligible(
-                finding,
-                options.failOn,
-                options.failOnJudged,
-              ),
-            );
-          if (failing.length)
-            throw new IdiomError(
-              `check failed: ${failing.length} new/open finding(s) at or above ${options.failOn}`,
-            );
-          handleErrored(checked, writeErr);
-          return;
-        }
-        if (!flow)
-          throw new IdiomError(
-            "check requires a flow unless --changed or --gate is supplied",
-          );
-        const summary = await withFailureJson(
-          options.json,
-          flow,
-          writeOut,
-          () =>
-            checkCommand({
-              flow,
-              ref: options.ref,
-              salvageInterrupted: true,
-              ...(stress === undefined ? {} : { stress }),
-              project: shared.project,
-              cwd: dependencies.cwd,
-              from: options.from,
-              latest: options.latest,
-              baseline: options.baseline,
-              baselineFile: options.baselineFile,
-              all: options.all,
-              sinceBaseline: options.sinceBaseline,
-              prod: options.prod,
-              port: options.port,
-              refreshDesign: options.refreshDesign,
-              probeBudgetMs: options.probeBudget,
-              ...(options.reuseServer ? { reuseServer: true } : {}),
-              emitTickets: options.emitTickets,
-              advisory: options.advisory,
-              isolatedRegistry: options.isolatedRegistry,
-              scope: {
-                states: options.states,
-                viewports: options.viewports,
-                schemes: options.schemes,
-              },
-              dependencies: reviewDependencies,
-            }),
+        const { project } = command.optsWithGlobals<SharedOptions>();
+        await runCheck(checkContext, { flow, options, project }, (run) =>
+          options.gate === true
+            ? checkGateCli(run)
+            : options.changed !== undefined
+              ? checkChangedCli(run)
+              : checkFlowCli(run),
         );
-        writeOut(
-          options.json === true
-            ? jsonPayload(
-                await withUpdate(
-                  checkJson(summary, {
-                    failOn: options.failOn,
-                    failOnJudged: options.failOnJudged,
-                    base: dependencies.cwd ?? process.cwd(),
-                  }),
-                ),
-              )
-            : renderCheckSummary(summary, {
-                now: reviewDependencies.now?.(),
-                ungrouped: options.ungrouped,
-                top: options.top,
-                all: options.all,
-              }).trimEnd(),
-        );
-        writeErr(renderTimings(summary.timings));
-        if (summary.findingNameWarning !== undefined)
-          writeErr(summary.findingNameWarning);
-        if (options.json !== true && summary.baseline !== undefined) {
-          const warning = baselineStaleWarning(summary.baseline);
-          if (warning !== undefined) writeErr(warning);
-        }
-        if (summary.timing !== undefined)
-          writeErr(renderTimingLine(summary.timing));
-        if (summary.baselineNotRecorded) {
-          writeErr(summary.baselineNotRecorded.message);
-          throw new PartialCheckFailure();
-        }
-        handleDeferral(
-          summary.verdict === "deferred",
-          options.deferred,
-          writeErr,
-        );
-        const failing =
-          options.failOn === "never"
-            ? []
-            : summary.findings.filter((finding) =>
-                severityGateEligible(
-                  finding,
-                  options.failOn,
-                  options.failOnJudged,
-                ),
-              );
-        if (failing.length > 0)
-          throw new IdiomError(
-            `check failed: ${failing.length} ${summary.baseline !== undefined || summary.preExisting !== undefined ? "new" : "open"} finding(s) at or above ${options.failOn}`,
-          );
-        handleErrored([{ flow, summary }], writeErr);
       },
     );
 
@@ -3185,6 +2848,8 @@ export function createProgram(
             tracker: options.tracker,
             out: options.out,
             log: (event) => writeOut(renderWatchEvent(event, options.json)),
+            onReviewHint: options.json ? undefined : writeOut,
+            onNotice: writeErr,
             dependencies: {
               ...seam,
               environment,
@@ -3521,9 +3186,19 @@ export function createProgram(
 
   program
     .command("report")
-    .description("open a review or verify HTML report in the default browser")
+    .description(
+      "open a review or verify HTML report in the default browser, or serve it for review",
+    )
     .argument("[runId]", "report run id; defaults to the newest HTML report")
     .option("--json", "print { runId, reportPath, trend } as JSON")
+    .option(
+      "--review",
+      "serve the report on a local address with accept, reject and acknowledge controls",
+    )
+    .option(
+      "--list",
+      "list stored reports, including runs kept from build worktrees",
+    )
     .option(
       "--show",
       "print the next report to the Idiom maintainers, exactly as it would be sent",
@@ -3533,25 +3208,93 @@ export function createProgram(
       "--off",
       "turn reports to the Idiom maintainers off for this project and clear its queue",
     )
+    .option(
+      "--status",
+      "say whether reports to the Idiom maintainers are going out, and why not; no network",
+    )
+    .option(
+      "--shortcuts <state>",
+      "turn the review page's single-key shortcuts on or off for you (saved per user, every session)",
+    )
     .action(
       async (
         runId: string | undefined,
         options: {
           json?: boolean;
+          review?: boolean;
+          list?: boolean;
           show?: boolean;
           on?: boolean;
           off?: boolean;
+          status?: boolean;
+          shortcuts?: string;
         },
         command: Command,
       ) => {
         const shared = command.optsWithGlobals<SharedOptions>();
-        const consentFlags = (["show", "on", "off"] as const).filter(
+        if (options.shortcuts !== undefined) {
+          if (options.shortcuts !== "on" && options.shortcuts !== "off")
+            throw new IdiomError("--shortcuts takes on or off");
+          const refused = (
+            ["list", "json", "show", "on", "off", "status"] as const
+          ).find((flag) => options[flag] === true);
+          if (refused !== undefined)
+            throw new IdiomError(
+              `--shortcuts cannot be combined with --${refused}`,
+            );
+          if (runId !== undefined && options.review !== true)
+            throw new IdiomError(
+              "--shortcuts takes a run id only with --review",
+            );
+          const saved = await setReviewShortcutsCommand({
+            on: options.shortcuts === "on",
+            file: dependencies.report?.review?.preferencesFile,
+          });
+          writeOut(saved);
+          if (options.review !== true) return;
+        }
+        if (options.list === true) {
+          const refused =
+            runId !== undefined
+              ? "a run id"
+              : (["review", "show", "on", "off", "status"] as const).find(
+                  (flag) => options[flag] === true,
+                );
+          if (refused !== undefined)
+            throw new IdiomError(
+              `--list cannot be combined with ${refused.startsWith("a ") ? refused : `--${refused}`}`,
+            );
+          const listed = await listReportsCommand({
+            project: shared.project,
+            cwd: dependencies.cwd,
+          });
+          writeOut(
+            options.json === true
+              ? jsonPayload({ runs: listed.runs })
+              : renderReportList(listed.runs),
+          );
+          return;
+        }
+        const consentFlags = (["show", "on", "off", "status"] as const).filter(
           (flag) => options[flag] === true,
         );
+        if (options.review === true && options.json === true)
+          throw new IdiomError(
+            "--review serves a page and has no JSON output; drop --json or drop --review",
+          );
+        if (options.review === true && consentFlags.length > 0)
+          throw new IdiomError(
+            `--${consentFlags[0]} cannot be combined with --review`,
+          );
         if (consentFlags.length > 1)
-          throw new IdiomError("--show, --on and --off are mutually exclusive");
+          throw new IdiomError(
+            "--show, --on, --off and --status are mutually exclusive",
+          );
+        if (consentFlags[0] === "status" && runId !== undefined)
+          throw new IdiomError("--status cannot be combined with a run id");
         if (
           consentFlags.length === 1 &&
+          consentFlags[0] !== "status" &&
           (runId !== undefined || options.json === true)
         )
           throw new IdiomError(
@@ -3564,6 +3307,15 @@ export function createProgram(
           now: dependencies.maintainerReport?.now,
           queueDirectory: dependencies.maintainerReport?.queueDirectory,
         };
+        if (options.status === true) {
+          const status = await reportStatus(consentOptions);
+          writeOut(
+            options.json === true
+              ? jsonPayload(status)
+              : renderReportStatus(status).join("\n"),
+          );
+          return;
+        }
         if (options.show === true) {
           const shown = await showReport(consentOptions);
           writeOut(shown.stdout);
@@ -3577,6 +3329,26 @@ export function createProgram(
               on: options.on === true,
             }),
           );
+          return;
+        }
+        const recovery = await recoverLiveRunsForReport({
+          project: shared.project,
+          cwd: dependencies.cwd,
+        });
+        for (const line of recovery.err) writeErr(line);
+        // With --json, stdout stays the payload.
+        for (const line of recovery.out)
+          (options.json === true ? writeErr : writeOut)(line);
+        if (options.review === true) {
+          await reviewReportCommand({
+            project: shared.project,
+            cwd: dependencies.cwd,
+            runId,
+            dependencies: dependencies.report,
+            decide: dependencies.decide,
+            write: writeOut,
+            writeError: writeErr,
+          });
           return;
         }
         const result = await reportCommand({
@@ -4017,7 +3789,10 @@ export function createProgram(
       "warn when a ticket holds a design decision without a decided brief (exit 0 unless --strict)",
     )
     .argument("<tickets...>", "ticket Markdown files to check")
-    .option("--strict", "exit 1 when any ticket needs a decided brief")
+    .option(
+      "--strict",
+      "exit 1 when any ticket needs a decided brief or touches an approved control without keeping its design",
+    )
     .option("--json", "print { strict, warnings, tickets } as JSON")
     .action(
       async (
@@ -4042,9 +3817,19 @@ export function createProgram(
           const rendered = renderGate(result);
           if (rendered !== "") writeOut(rendered);
         }
-        if (options.strict === true && result.warnings > 0)
+        const approved = uncoveredApprovedControls(result);
+        if (options.strict === true && (result.warnings > 0 || approved > 0))
           throw new IdiomError(
-            `brief gate: ${result.warnings} ticket(s) need a decided brief`,
+            `brief gate: ${[
+              ...(result.warnings > 0
+                ? [`${result.warnings} ticket(s) need a decided brief`]
+                : []),
+              ...(approved > 0
+                ? [
+                    `${approved} approved control(s) need 'keep the current design' or a design`,
+                  ]
+                : []),
+            ].join("; ")}`,
           );
       },
     );
@@ -5082,6 +4867,30 @@ export function createProgram(
             ? jsonPayload(await withUpdate(report))
             : renderDoctorReport(report).trimEnd(),
         );
+        try {
+          // Reports on but silent: one line, never a doctor failure. With
+          // --json it goes to stderr so stdout stays the payload.
+          const projectDirectory = await findOptionalProjectDirectory(
+            resolveProjectArgument(shared.project, dependencies.cwd),
+          );
+          if (projectDirectory !== undefined) {
+            const seams = dependencies.maintainerReport;
+            const now = (seams?.now ?? Date.now)();
+            const stall = reportStallLine(
+              await readReportStatus({
+                projectDirectory,
+                queueDirectory:
+                  seams?.queueDirectory ??
+                  (await reportQueueDirectory(projectDirectory)),
+                env: seams?.env ?? process.env,
+                now,
+              }),
+              now,
+            );
+            if (stall !== undefined)
+              (options.json === true ? writeErr : writeOut)(stall);
+          }
+        } catch {}
         if (report.failure !== undefined) {
           const step = report.steps.find((entry) => entry.status === "fail");
           throw new RunFailure({
@@ -5321,68 +5130,4 @@ async function bareCorrections(
   } catch {
     return undefined;
   }
-}
-
-/** One `probe coverage:` line over every checked flow, when any probed. */
-function probeCoverageAggregateLine(
-  checked: Array<{ summary: import("./commands/check.js").CheckSummary }>,
-): string[] {
-  const reach = aggregateProbeCoverage(checked);
-  return reach === undefined ? [] : [probeReachLine(reach).line];
-}
-
-function handleDeferral(
-  deferred: boolean,
-  policy: "fail" | "warn",
-  write: (message: string) => void,
-  reason: "host" | "budget" = "host",
-): void {
-  if (!deferred) return;
-  if (policy !== "warn") throw new DeferredCheck();
-  write(
-    `Warning: ${reason === "budget" ? "budget reached" : "host busy"}; review is incomplete (deferred). Continuing severity gates because --deferred warn was selected.`,
-  );
-}
-
-/** `check --changed`'s stderr line when its run budget ran out. */
-export function budgetReachedLine(
-  output: Pick<ChangedCheckResult, "budget" | "checkedStates" | "selection">,
-): string {
-  const notReached = output.budget?.notReached ?? [];
-  return `budget reached: checked ${output.checkedStates} of ${output.selection.selected.length} states; not reached: ${notReached.map((state) => `${state.flow}/${state.state}`).join(", ")}`;
-}
-
-/**
- * `check --stress [profile]`: the flag as a profile, `true` for the
- * configured list, or undefined. An unknown value is often the flow the
- * optional argument swallowed; refused with the flags it cannot meet.
- */
-export function checkStressOption(options: {
-  stress?: true | string | undefined;
-  gate?: boolean | undefined;
-  changed?: true | string | undefined;
-  from?: string | undefined;
-  latest?: boolean | undefined;
-  ref?: string | undefined;
-}): true | StressProfile | undefined {
-  const { stress } = options;
-  if (stress === undefined) return undefined;
-  if (stress !== true && !isStressProfile(stress))
-    throw new IdiomError(
-      `--stress: unknown profile ${JSON.stringify(stress)}; use one of ${stressProfiles.join(", ")}, or none for all (put the flow before --stress: idiom check <flow> --stress)`,
-    );
-  if (options.gate === true || options.changed !== undefined)
-    throw new IdiomError(
-      `--stress cannot be combined with ${options.gate === true ? "--gate" : "--changed"}; set "checks": { "stress": { "gate": true } } in .idiom/project.json to run stress profiles in every check and gate`,
-    );
-  const stored = [
-    options.from !== undefined && "--from",
-    options.latest === true && "--latest",
-    options.ref !== undefined && "--ref",
-  ].filter(Boolean);
-  if (stored.length > 0)
-    throw new IdiomError(
-      `--stress cannot be combined with ${stored.join(", ")}; it needs a fresh capture of the working tree`,
-    );
-  return stress;
 }

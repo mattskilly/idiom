@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Layout tiles</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px; background: #fff; }
+  .tiles { display: flex; gap: 16px; }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 8px;
+    border: 1px solid #ccc; border-radius: 12px; background: transparent;
+    padding: 0 0 8px; margin: 0; cursor: pointer; font: inherit; color: #222;
+    width: 96px; }
+  .thumb { display: block; padding: 8px; background: #f2f4f7; border-radius: 8px; }
+  .preview { width: 64px; height: 64px; display: block; }
+  .label { font-size: 14px; font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>Layout</h1>
+<div class="tiles">
+  <button class="tile" id="one" type="button">
+    <span class="thumb"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='%23cde'/%3E%3C/svg%3E"></span>
+    <span class="label">One row</span>
+  </button>
+  <button class="tile" id="two" type="button">
+    <span class="thumb"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='%23dec'/%3E%3C/svg%3E"></span>
+    <span class="label">Two rows</span>
+  </button>
+</div>
+</body>
+</html>

@@ -75,6 +75,9 @@ export function renderScorecard(card: Scorecard): string[] {
     ...(watchRoots > 0
       ? [`${watchRoots} watch root${watchRoots === 1 ? "" : "s"}`]
       : []),
+    ...(sources.buildRuns > 0
+      ? [`${sources.buildRuns} build run${sources.buildRuns === 1 ? "" : "s"}`]
+      : []),
   ];
   lines.push(
     `Sources: ${sources.runs} run${sources.runs === 1 ? "" : "s"}${runDetail.length === 0 ? "" : ` (${runDetail.join("; ")})`}, ${sources.ledgerEntries} filed ticket${sources.ledgerEntries === 1 ? "" : "s"}, ${sources.learned} learned${sources.undated === 0 ? "" : ` (${sources.undated} undated, not placed)`}, ${sources.decisions} decision${sources.decisions === 1 ? "" : "s"}`,

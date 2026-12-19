@@ -10,6 +10,7 @@ import {
   readLiveBaseline,
   recordLiveBaseline,
 } from "../src/playwright/baseline.js";
+import { unjudgedStatesLine } from "../src/review/report.js";
 import type { Project } from "../src/schemas/project.js";
 
 // The live baseline reads only `baselines.directory` from the project.
@@ -62,4 +63,13 @@ test("failOn admits its own severity and anything more severe", () => {
   expect(failsAt("minor", "major")).toBe(false);
   expect(failsAt("info", "info")).toBe(true);
   expect(failsAt("major", "blocker")).toBe(false);
+});
+
+test("the coverage line names unjudged states in singular and plural", () => {
+  expect(unjudgedStatesLine(["home"])).toBe(
+    "Coverage: 1 state was not judged because its worker stopped first: home.",
+  );
+  expect(unjudgedStatesLine(["home", "settings (dark)"])).toBe(
+    "Coverage: 2 states were not judged because their workers stopped first: home, settings (dark).",
+  );
 });

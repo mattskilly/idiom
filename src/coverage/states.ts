@@ -6,6 +6,11 @@ import {
 } from "../capture/resolve.js";
 import type { RunRecord } from "../capture/run-record.js";
 import type { Coordinate } from "../capture/scope.js";
+import {
+  TEXT_SETTING_KEY,
+  TEXT_SETTINGS,
+  textSettingsFor,
+} from "../capture/text-settings.js";
 import type { CheckTuple, ProbeArtifact } from "../checks/types.js";
 import {
   type DataState,
@@ -39,9 +44,15 @@ export type StateDimensionKind =
   | "viewport"
   | "colorScheme"
   | "reducedMotion"
+  | "textSettings"
   | "network"
   | "interaction"
   | "data";
+
+const TEXT_SETTING_COVERAGE_LABEL = {
+  spacing: "text spacing (WCAG 1.4.12)",
+  resize: "200% text (WCAG 1.4.4)",
+} as const;
 
 export type StateDimension = {
   kind: StateDimensionKind;
@@ -320,6 +331,42 @@ export function computeFlowStateCoverage(options: {
                   "other mode captured",
                   `capture once with "capture": { "reducedMotion": ${value} } in project.json`,
                 ),
+      );
+    }
+    const stateViewportList = stateViewports(flowViewports, state);
+    for (const setting of TEXT_SETTINGS) {
+      const records = coordinates.flatMap((coordinate) => {
+        const tuple = tupleByKey.get(captureTupleKey(coordinate));
+        return tuple !== undefined &&
+          succeeded(tuple) &&
+          tuple.observations?.version === 2
+          ? (tuple.observations.textSettings ?? []).filter(
+              (record) => record.setting === setting,
+            )
+          : [];
+      });
+      const unavailable = records.find(
+        (record) => record.status === "unavailable",
+      );
+      add(
+        "textSettings",
+        setting,
+        TEXT_SETTING_COVERAGE_LABEL[setting],
+        records.some((record) => record.status === "observed")
+          ? observed
+          : stateViewportList.every(
+                (viewport) =>
+                  !textSettingsFor(project, viewport).includes(setting),
+              )
+            ? missing(
+                "off",
+                `set "capture": { "${TEXT_SETTING_KEY[setting]}": true } in project.json`,
+              )
+            : any.status === "missing"
+              ? any
+              : unavailable?.status === "unavailable"
+                ? missing(unavailable.reason, recapture)
+                : missing("not recorded", recaptureVersion),
       );
     }
     add("network", "fast", "fast network", any);

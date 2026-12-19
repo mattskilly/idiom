@@ -423,7 +423,9 @@ export function createElectronLauncher(
             tokens: tuple.tokens ?? { status: "not-configured" },
             screenshotOptions: {
               ...deterministicScreenshotOptions(tuple.project),
-              timeout: tuple.state.screenshotTimeoutMs ?? 30000,
+              ...(tuple.state.screenshotTimeoutMs === undefined
+                ? {}
+                : { timeout: tuple.state.screenshotTimeoutMs }),
             },
             maxFullPageHeight: tuple.project.capture.maxFullPageHeight,
             now: runtime.now,
@@ -466,6 +468,10 @@ export function createElectronLauncher(
               legibility: legibilityOptions(tuple.project.checks),
               textOcclusion: tuple.project.checks.textOcclusion.enabled,
               a11yTree: a11yTreeCaptureOptions(tuple.project.checks),
+              ...(tuple.approvedLookTargets?.length
+                ? { approvedLooks: tuple.approvedLookTargets }
+                : {}),
+              ...(tuple.approveAll ? { approveAll: true } : {}),
               emptyState: tuple.project.checks.emptyState,
               bandEdges: tuple.project.checks.bandEdges?.enabled === true,
               wordBreak: tuple.project.checks.wordBreak?.enabled === true,

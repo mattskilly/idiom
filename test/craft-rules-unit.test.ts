@@ -3,12 +3,14 @@ import { createLinkChecker, type LinkRequester } from "../src/capture/links.js";
 import { observationArtifactSchema } from "../src/checks/artifact-schema.js";
 import { brokenImageCheck } from "../src/checks/broken-image.js";
 import { brokenLinkCheck } from "../src/checks/broken-link.js";
+import { focusObscuredCheck } from "../src/checks/focus-obscured.js";
 import { focusVisibleCheck } from "../src/checks/focus-visible.js";
 import { fontLoadingCheck } from "../src/checks/font-loading.js";
 import {
   distortionPixelError,
   imageDistortionCheck,
 } from "../src/checks/image-distortion.js";
+import { keyboardTrapCheck } from "../src/checks/keyboard-trap.js";
 import {
   layoutShiftCheck,
   layoutShiftScore,
@@ -79,6 +81,8 @@ const allChecks: Array<[DeterministicCheck, string, string]> = [
   [fontLoadingCheck, "fonts", "fonts"],
   [brokenLinkCheck, "links", "links"],
   [focusVisibleCheck, "focusVisible", "focusVisible"],
+  [keyboardTrapCheck, "keyboardTrap", "keyboardTrap"],
+  [focusObscuredCheck, "focusObscured", "focusObscured"],
   [lineLengthCheck, "lineLength", "lineLengths"],
   [orphanWordCheck, "orphanWord", "orphanWords"],
   [imageDistortionCheck, "images", "imageRenders"],
@@ -561,6 +565,82 @@ describe("focus-visible", () => {
   });
 });
 
+const trapRecord = {
+  container: "#picker",
+  name: "Colour picker",
+  rect,
+  members: [
+    { selector: "#red", name: "Red" },
+    { selector: "#green", name: "Green" },
+  ],
+  size: 2,
+  outside: 4,
+  entryTabs: 3,
+  presses: 10,
+  escape: "no-effect" as const,
+};
+const obscuredRecord = {
+  selector: "#buy",
+  name: "Buy",
+  rect,
+  tabs: 5,
+  scroll: { x: 0, y: 400 },
+  coveredBy: {
+    selector: "header.site",
+    name: "Menu",
+    position: "fixed" as const,
+  },
+  samples: 9,
+};
+
+describe("keyboard-trap", () => {
+  test("a recorded trap is one major finding with its reproduce path", () => {
+    const result = run(keyboardTrapCheck, {
+      keyboardTrap: { status: "ran", records: [trapRecord] },
+    });
+    expect(result.candidates).toHaveLength(1);
+    const [candidate] = result.candidates;
+    expect(candidate?.severity).toBe("major");
+    expect(candidate?.rule).toBe("idiom:keyboard-trap");
+    expect(candidate?.selectorHint).toBe("#picker");
+    expect(candidate?.explanation).toContain("10 presses each way");
+    expect(candidate?.explanation).toContain("“Red”, “Green”");
+    expect(candidate?.explanation).toContain("press Tab 3 times");
+    expect(result.coverage.status).toBe("ran");
+  });
+});
+
+describe("focus-obscured", () => {
+  test("a covered stop names the coverer, once per control", () => {
+    const result = run(focusObscuredCheck, {
+      focusObscured: {
+        status: "partial",
+        reason: "focus sweep stopped after 3 stops",
+        records: [obscuredRecord, obscuredRecord],
+      },
+    });
+    expect(result.candidates).toHaveLength(1);
+    const [candidate] = result.candidates;
+    expect(candidate?.severity).toBe("major");
+    expect(candidate?.rule).toBe("idiom:focus-obscured");
+    expect(candidate?.explanation).toContain("fixed header.site (“Menu”)");
+    expect(candidate?.explanation).toContain("press Tab 5 times");
+    expect(result.coverage.status).toBe("unavailable");
+  });
+
+  test("a stop reached past a released cycle names every key", () => {
+    const result = run(focusObscuredCheck, {
+      focusObscured: {
+        status: "ran",
+        records: [{ ...obscuredRecord, tabs: 15, keys: "Tab ×4, Escape, Tab" }],
+      },
+    });
+    expect(result.candidates[0]?.explanation).toContain(
+      "To reproduce, press Tab ×4, Escape, Tab from the top of the state.",
+    );
+  });
+});
+
 describe("artifact schema", () => {
   test("a v2 observation with every craft field validates, and without them", () => {
     const base = tuple({}).observations;
@@ -599,6 +679,9 @@ describe("artifact schema", () => {
           { selector: "#a", name: "A", rect, changed: [], proxy: "label" },
         ],
       },
+      keyboardTrap: { status: "ran", records: [trapRecord] },
+      focusObscured: { status: "ran", records: [obscuredRecord] },
+      focusFramesNotJudged: [{ selector: "#x", name: "Map", origin: "opaque" }],
       lineLengths: {
         status: "ran",
         records: [
@@ -638,7 +721,15 @@ describe("artifact schema", () => {
       },
     }).observations;
     const parsed = observationArtifactSchema.safeParse(full);
-    expect(parsed.error).toBeUndefined();
+    expect(parsed.error).toBeUndefined(); // Strict: an unknown key in a not-judged frame is rejected.
+    expect(
+      observationArtifactSchema.safeParse({
+        ...full,
+        focusFramesNotJudged: [
+          { selector: "#x", name: "Map", origin: "opaque", src: "/x" },
+        ],
+      }).success,
+    ).toBe(false);
   });
 });
 

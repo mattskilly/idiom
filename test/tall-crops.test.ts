@@ -1,12 +1,13 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Browser, chromium, type Page } from "playwright";
+import { type Browser, chromium, errors, type Page } from "playwright";
 import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import {
   captureScreenshot,
   fullPageSize,
+  type ScreenshotOutOfTime,
   screenshotDrift,
   tileHeightCss,
   withScreenshotGeometry,
@@ -383,6 +384,70 @@ test("40000 CSS px is capped before capture, preserves DPR and rejects off-image
     expect(viewport.geometry.height).toBe(600);
     expect(viewport.geometry.croppedFromHeight).toBeUndefined();
   } finally {
+    await page.context().close();
+  }
+});
+
+test("four real tiles with 44s of screenshot work need the scaled default", async () => {
+  const page = await open(
+    '<body style="margin:0;height:16000px;background:#00f"></body>',
+    { width: 32, height: 600 },
+  );
+  const realNow = performance.now.bind(performance);
+  const realScreenshot = page.screenshot.bind(page);
+  let offset = 0;
+  const timeouts: number[] = [];
+  const clock = vi
+    .spyOn(performance, "now")
+    .mockImplementation(() => realNow() + offset);
+  const screenshot = vi
+    .spyOn(page, "screenshot")
+    .mockImplementation(async (options) => {
+      const timeout = options?.timeout;
+      if (timeout === undefined || timeout <= 0)
+        throw new Error("expected a positive shared remainder");
+      timeouts.push(timeout);
+      if (timeout < 11000) {
+        offset += timeout;
+        throw new errors.TimeoutError(
+          `page.screenshot: Timeout ${timeout}ms exceeded.`,
+        );
+      }
+      const buffer = await realScreenshot(options);
+      offset += 11000;
+      return buffer;
+    });
+  try {
+    await expect(
+      captureScreenshot(page, { ...options, timeout: 30000 }),
+    ).rejects.toMatchObject({
+      name: "ScreenshotOutOfTime",
+      allowanceMs: 30000,
+      tilesDone: 2,
+      tilesTotal: 4,
+      cause: expect.any(errors.TimeoutError),
+    } satisfies Partial<ScreenshotOutOfTime>);
+    expect(timeouts).toHaveLength(3);
+    expect(timeouts[2]).toBeLessThan(8001);
+    timeouts.length = 0;
+    const shot = await captureScreenshot(page, options);
+    expect(shot.geometry).toMatchObject({
+      strategy: "tiled",
+      tiles: 4,
+      scale: 2,
+      height: 16000,
+    });
+    const image = PNG.sync.read(shot.buffer);
+    expect([image.width, image.height]).toEqual([64, 32000]);
+    expect(pixel(image, 32, 31999)).toEqual([0, 0, 255]);
+    expect(timeouts).toHaveLength(4);
+    expect(timeouts[0]).toBeGreaterThan(119000);
+    for (let index = 1; index < timeouts.length; index += 1) {
+      expect(timeouts[index]).toBeLessThan((timeouts[index - 1] ?? 0) - 10999);
+    }
+  } finally {
+    screenshot.mockRestore();
+    clock.mockRestore();
     await page.context().close();
   }
 });

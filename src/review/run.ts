@@ -65,9 +65,9 @@ import {
   acknowledgements as acknowledgementEntries,
   decisionViews,
   judgments,
-  readIdentifiedDecisions,
   ruleRejection,
 } from "../decisions/log.js";
+import { readNamedIdentifiedDecisions } from "../decisions/named.js";
 import { tupleDesigns } from "../design/evidence.js";
 import { appliedDecisions } from "../digest/decisions.js";
 import type { AppliedDecision } from "../digest/record.js";
@@ -77,8 +77,10 @@ import { compareInteractions } from "../interaction-contract/compare.js";
 import type { InteractionContract } from "../interaction-contract/schema.js";
 import { findingsMissEvidence, summarizeMisses } from "../learn/misses.js";
 import type { ReportCoverage } from "../report/coverage.js";
-import { buildReviewCoverage } from "../report/coverage.js";
+import { buildReviewCoverage, withProbeRetry } from "../report/coverage.js";
 import { inlineReportImages, writeHtmlReport } from "../report/html.js";
+import { claimKeptRun } from "../report/kept-runs.js";
+import { resolveRun } from "../report/stored-run.js";
 import {
   type AggregatedDecision,
   aggregateDecisionObservations,
@@ -195,6 +197,11 @@ export type ReviewDependencies = {
         onUnit?: ((unit: CheckUnit) => void | Promise<void>) | undefined;
       }
     | undefined;
+  /**
+   * Called once right before the run's evidence, registry and report writes;
+   * throwing stops them (watch passes its lock check).
+   */
+  beforeWrite?: (() => Promise<void>) | undefined;
 };
 
 export type ReviewRunResult = PaintedCoverageReport & {
@@ -387,6 +394,8 @@ export async function runReview(options: {
   probeBudgetMs?: number | undefined;
   /** `check --changed`'s run budget; see `runCapture`. */
   runBudget?: import("../capture/run-budget.js").CaptureRunBudget | undefined;
+  /** This run retried a first capture whose probe reached nothing; reported in its coverage. */
+  probeRetry?: import("../coverage/probe.js").ProbeRetry | undefined;
   /** Stress profiles captured as extra tuples (`idiom check --stress`). */
   stressProfiles?:
     | readonly import("../schemas/project.js").StressProfile[]
@@ -506,6 +515,7 @@ export async function runReview(options: {
       "--probe-budget cannot be combined with --from or --latest; it requires a fresh capture",
     );
   let runDirectory: string;
+  let keptContainer: string | undefined;
   let interrupted: { runDirectory: string; completed: number } | undefined;
   let interruptionCause: string | undefined;
   if (options.latest === true && options.from !== undefined)
@@ -579,7 +589,21 @@ export async function runReview(options: {
     });
     runDirectory = capture.runDirectory;
   } else {
-    runDirectory = resolveStoredRun(validated.projectDirectory, options.from);
+    const stored = await resolveRun(validated.projectDirectory, options.from);
+    runDirectory = stored.runDirectory;
+    keptContainer = stored.kept?.container;
+    if (stored.kept !== undefined) {
+      // A kept run's names become this checkout's before it is re-reviewed.
+      const { conflict } = await claimKeptRun({
+        projectDirectory: validated.projectDirectory,
+        runId: stored.runId,
+        runDirectory,
+      });
+      if (conflict !== undefined)
+        throw new IdiomError(
+          `run ${stored.runId} uses finding names this checkout gives to other findings, so it cannot be reviewed from here${conflict.linked ? "; review it from the primary checkout" : ""}`,
+        );
+    }
   }
 
   checkCancelled();
@@ -685,6 +709,9 @@ export async function runReview(options: {
     project: validated.stateProjectDirectory ?? validated.projectDirectory,
     isolatedRegistry: options.isolatedRegistry,
     currentRunDirectory: runDirectory,
+    ...(keptContainer === undefined
+      ? {}
+      : { additionalReportRoots: [keptContainer] }),
   }).catch((error: unknown) => {
     if (error instanceof FindingNameConflict)
       throw findingNameConflictFailure(error);
@@ -692,8 +719,9 @@ export async function runReview(options: {
   });
   const findingNameWarning = findingNameWarnings(catalog.names);
   const naming = new FindingNamingSession(catalog.names);
-  const identifiedDecisions = await readIdentifiedDecisions(
+  const identifiedDecisions = await readNamedIdentifiedDecisions(
     validated.stateProjectDirectory ?? validated.projectDirectory,
+    catalog.names,
   );
   const decisionLog = identifiedDecisions.map((entry) => entry.record);
   const decisions = judgments(decisionLog);
@@ -995,11 +1023,25 @@ export async function runReview(options: {
       validated.stateProjectDirectory ?? validated.projectDirectory,
     now: options.dependencies?.now?.() ?? new Date(),
   });
+  const cropOptions = {
+    projectDirectory:
+      validated.stateProjectDirectory ?? validated.projectDirectory,
+  };
   const findings = await acknowledged.stamp(
-    await attachVisualEvidence(runDirectory, selection.material, loaded.tuples),
+    await attachVisualEvidence(
+      runDirectory,
+      selection.material,
+      loaded.tuples,
+      cropOptions,
+    ),
   );
   const deferredFindings = await acknowledged.stamp(
-    await attachVisualEvidence(runDirectory, selection.deferred, loaded.tuples),
+    await attachVisualEvidence(
+      runDirectory,
+      selection.deferred,
+      loaded.tuples,
+      cropOptions,
+    ),
   );
   // This run overwrites its own findings.json with material findings only, so
   // an occurrence there cannot keep a deferred id decidable.
@@ -1021,6 +1063,7 @@ export async function runReview(options: {
               catalog,
             }),
             loaded.tuples,
+            cropOptions,
           ),
         )
       : undefined;
@@ -1037,6 +1080,9 @@ export async function runReview(options: {
           catalog,
         })
       : undefined;
+  // The caller's last say before this run's evidence, registry and report
+  // writes (watch re-checks its lock here).
+  await options.dependencies?.beforeWrite?.();
   const occurrences = sweepMode
     ? await acknowledged.stamp(
         await attachVisualEvidence(
@@ -1047,6 +1093,7 @@ export async function runReview(options: {
             catalog,
           }),
           loaded.tuples,
+          cropOptions,
         ),
       )
     : undefined;
@@ -1130,28 +1177,31 @@ export async function runReview(options: {
     commit: loaded.commit,
     build: loaded.build,
     reportCoverage: {
-      ...buildReviewCoverage({
-        record: loaded.record,
-        collapsedTupleKeys: loaded.collapsedTupleKeys,
-        flow: record.flow,
-        project: validated.project,
-        tuples: loaded.tuples,
-        commit: loaded.commit,
-        briefs: checksConfig.briefs,
-        allFlows:
-          surfaceFlows.length === 0
-            ? [record.flow]
-            : surfaceFlows.map(({ flow }) => flow),
-        stateCoverage: computeFlowStateCoverage({
-          project: validated.project,
-          flow: record.flow,
-          runId: loaded.runId,
-          commit: loaded.commit,
+      ...withProbeRetry(
+        buildReviewCoverage({
           record: loaded.record,
-          tuples: loaded.tuples,
           collapsedTupleKeys: loaded.collapsedTupleKeys,
+          flow: record.flow,
+          project: validated.project,
+          tuples: loaded.tuples,
+          commit: loaded.commit,
+          briefs: checksConfig.briefs,
+          allFlows:
+            surfaceFlows.length === 0
+              ? [record.flow]
+              : surfaceFlows.map(({ flow }) => flow),
+          stateCoverage: computeFlowStateCoverage({
+            project: validated.project,
+            flow: record.flow,
+            runId: loaded.runId,
+            commit: loaded.commit,
+            record: loaded.record,
+            tuples: loaded.tuples,
+            collapsedTupleKeys: loaded.collapsedTupleKeys,
+          }),
         }),
-      }),
+        options.probeRetry,
+      ),
       ...(options.gateReport === undefined ? {} : { gate: options.gateReport }),
     },
     findings,
@@ -1224,6 +1274,8 @@ export async function runReview(options: {
         .flatMap((finding) => [
           ...(finding.evidence.designDrift?.crops?.map((crop) => crop.path) ??
             []),
+          ...(finding.evidence.approvedLook?.crops?.map((crop) => crop.path) ??
+            []),
           ...(finding.evidence.filmstrip?.sheet
             ? [finding.evidence.filmstrip.sheet]
             : []),
@@ -1240,7 +1292,11 @@ export async function runReview(options: {
   const [reportPath, htmlReportPath] = await Promise.all([
     writeReport(
       runDirectory,
-      renderReport({ ...reportOptions, introductions }),
+      renderReport({
+        ...reportOptions,
+        introductions,
+        reviewRunId: loaded.runId,
+      }),
     ),
     writeHtmlReport(
       runDirectory,

@@ -11,6 +11,7 @@ import {
   ticketStateLookup,
 } from "../decisions/acknowledgements.js";
 import type { Acknowledgement, Decision } from "../schemas/decision.js";
+import type { Finding } from "../schemas/finding.js";
 import {
   indexTrackerTickets,
   resolveEmbeddedTicket,
@@ -18,11 +19,7 @@ import {
   type TrackerTicketState,
 } from "../tickets/embedded.js";
 import { ticketIdsForIdentities } from "../tickets/render.js";
-import type {
-  CatalogFinding,
-  FindingLineage,
-  ReviewCatalog,
-} from "./catalog.js";
+import type { FindingLineage, ReviewCatalog } from "./catalog.js";
 
 export const TRACKER_STATES = ["triage", "ready", "doing", "done"] as const;
 
@@ -80,7 +77,7 @@ async function exists(path: string): Promise<boolean> {
 export function lineageDecision(
   lineage: Pick<FindingLineage, "ids" | "fingerprints">,
   decisions: readonly Decision[],
-  occurrence?: Pick<CatalogFinding, "finding"> | undefined,
+  occurrence?: { finding: Pick<Finding, "commit"> } | undefined,
 ): Decision | undefined {
   return decisions
     .filter((decision) => {

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { flowSchema, isWebFlow } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 export async function toggleProject() {
   const server = createServer();
@@ -48,6 +49,7 @@ export function toggleFlow(fixed = false) {
         url: `/toggles${fixed ? "?fixed=1" : ""}`,
         expect: {},
         probe: false,
+        loadingSettleMs: STATIC_LOADING_SETTLE_MS,
       },
     ],
     toggles: {

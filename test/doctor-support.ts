@@ -6,6 +6,7 @@ import {
   fixtureCommand,
   fixtureEvalCommand,
 } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 export const SERVER = resolve("test/fixtures/capture/server.mjs");
 
@@ -56,7 +57,15 @@ export async function doctorProject(
       title: "Home",
       intent: [],
       setup: [],
-      states: [{ id: "home", description: "Home", url: "/", expect: {} }],
+      states: [
+        {
+          id: "home",
+          description: "Home",
+          url: "/",
+          expect: {},
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
+      ],
     }),
   );
   return directory;

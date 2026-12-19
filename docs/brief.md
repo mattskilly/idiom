@@ -114,6 +114,29 @@ Every model triage is stored as `.idiom/briefs/triage/<id>.json` (`{ version, id
 
 `--no-model` makes no call. It prints the rubric, the request, the project context (PRODUCT.md and reference products, when run inside a project) and the answer rules with the JSON shape above, for the calling agent to apply itself. It works outside an Idiom project. With `--json` it prints `{ rubricVersion, rubric, request, context, answerShape, rules }`. It stores nothing and returns no id; pass your own questions to `plan` with `--question`.
 
+### Approved controls
+
+A ticket that only asks for a behaviour change can still restyle a control someone approved with `idiom approve`, because the agent building it treats the look as open. When the project has approved looks (`.idiom/approved/`), `triage` (with or without `--no-model`) and `gate` list the approved controls the ticket is likely to touch, so the spec can say to keep them:
+
+```text
+Approved controls this may touch:
+- booking / service-picker / Book now
+Say 'keep the current design' for these, or link a design.
+```
+
+Matching uses the ticket's text and files only, no model. A ticket touches an approved control when it names:
+
+- the control: its target or accessible name as a whole phrase, any case ("Book" does not match "Booking"); a selector-shaped target (`#pay`, `[data-x]`) matches anywhere;
+- its state: the state id, as written or with `-`/`_` read as spaces ("service picker");
+- the state's route: the pathname of its `url` (`/book` matches `/book` and `/book/`, not `/booking`); `/` never matches;
+- a source file that renders the state: a relative path the ticket names (`app/book/page.tsx`, `` `components/Tile.tsx` ``) that the route and import graph map to the state, as `idiom check --changed` does. Layouts, global CSS and tokens are ignored, since they reach every state.
+
+The flow id alone never matches. Names shorter than 3 characters are skipped.
+
+A matched control is covered, and left out of the list, when a line outside code fences says to keep the current design ("keep the current design", "keep its existing look", "the styling stays unchanged") or links a design (a `design:` line, a Markdown image, a Figma URL, or "design" or "mockup" with a URL or image path). A line that names matched controls covers only those; a line that names none, such as "Keep the current design." in the acceptance criteria, covers them all. Pasting Idiom's reminder into the ticket covers nothing.
+
+`--json` adds `approvedControls: [{ flow, state, control, covered }]`, every match including covered ones, whenever the project has approved looks (`[]` when none match). Without approved looks the field and the block are absent.
+
 ## Research plan
 
 `idiom brief plan <target>` prints research instructions for the calling agent. The target is a triage id, the request text, or a path to a draft ticket:
@@ -304,6 +327,8 @@ When a ticket carries several briefs, the worst one decides. Triage stores its r
 The gate warns first. It prints nothing when every ticket passes, prints one warning per ticket and a `N of M ticket(s) need a decided brief.` summary otherwise, and exits 0 either way. `--strict` exits 1 when any ticket warns. A triage that fails (provider down, invalid answer) is reported as an error for that ticket and counts as a warning, so a provider outage never blocks a commit unless you chose `--strict`. A missing, empty or over-64 KB ticket file, or a missing project when a ticket needs triage or links a brief, always exits 1, before any model call.
 
 `--json` prints `{ strict, warnings, tickets }`. Each ticket is `{ path, outcome, reason, briefs, triage?, message?, next? }`: `outcome` is `pass`, `warn` or `error`; `reason` is `decided`, `no-decision`, `no-brief`, `proposed`, `superseded`, `missing-brief` or `triage-failed`; `briefs` lists every brief found (`{ source: "link", slug, status }` or `{ source: "embedded", status }`, with `status: "missing"` and an `error` for an unreadable link); `triage` is present only when triage ran.
+
+When the project has approved looks, every ticket is also matched against them as [triage does](#approved-controls), whether it carries a brief or was triaged (or its triage failed). A ticket that may touch an approved control without keeping its design gets its own warning with the list and the reminder, so the gate is no longer silent for it. Its JSON entry carries `approvedControls`. `--strict` also exits 1 on any such control, with `brief gate: N approved control(s) need 'keep the current design' or a design`; the `N of M ticket(s) need a decided brief.` summary and the `warnings` count stay about briefs only.
 
 ### Recipes
 

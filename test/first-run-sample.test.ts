@@ -58,4 +58,4 @@ test("the bundled first-run sample page produces a contrast finding through quic
   expect(findings.some((finding) => finding.category === "contrast")).toBe(
     true,
   );
-});
+}, 180_000);

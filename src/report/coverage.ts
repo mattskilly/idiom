@@ -35,8 +35,14 @@ import {
 } from "../coverage/empty-containers.js";
 import {
   computeProbeCoverage,
+  PROBE_DEPENDENT_RULES,
   type ProbeCoverage,
+  type ProbeRetry,
   probeCoverageLines,
+  probeNotJudgedFix,
+  probeNotJudgedLine,
+  probeReachZero,
+  probeRetryLine,
 } from "../coverage/probe.js";
 import {
   type FlowStateCoverage,
@@ -79,6 +85,8 @@ export type ReportCoverage = {
   stateCoverage?: FlowStateCoverage | undefined;
   /** Flow review only: how much of each probed state the probe exercised. */
   probeCoverage?: ProbeCoverage | undefined;
+  /** This run retried a first capture whose probe reached nothing under host load. */
+  probeRetry?: ProbeRetry | undefined;
   /** `idiom check --gate`: the plan the run used and the work it skipped. */
   gate?: import("../gate/types.js").GateReportSection | undefined;
   /** Flow review with a probe: disclosures nothing opened. */
@@ -166,6 +174,7 @@ export function coverageObservations(
     disclosures: observations.disclosures,
     repeatedContainers: observations.repeatedContainers,
     assumedContent: observations.assumedContent,
+    focusFramesNotJudged: observations.focusFramesNotJudged,
     // Read only as `elements.length > 0`.
     elements: observations.elements?.slice(0, 1),
     ...(probe === undefined
@@ -174,6 +183,7 @@ export function coverageObservations(
           probe: {
             status: probe.status,
             stateReachTimeout: probe.stateReachTimeout,
+            slowdown: probe.slowdown,
             results: probe.results.map(
               (result) =>
                 ({
@@ -193,6 +203,35 @@ export function coverageObservations(
 
 function tupleSucceeded(tuple: CoverageTuple): boolean {
   return tuple.failure === undefined && tuple.mismatches.length === 0;
+}
+
+/**
+ * At most one Limitations line for the flow whose tuples it is given (coverage
+ * is built per flow, so that is one line per flow): the cross-origin iframes
+ * the focus sweep skipped, de-duplicated by frame selector, each named with
+ * the first state it was seen in.
+ */
+function focusFrameLimitations(tuples: CoverageTuple[]): string[] {
+  const frames = new Map<string, { origin: string; state: string }>();
+  for (const tuple of tuples.filter(tupleSucceeded)) {
+    if (tuple.observations?.version !== 2) continue;
+    for (const frame of tuple.observations.focusFramesNotJudged ?? [])
+      if (!frames.has(frame.selector))
+        frames.set(frame.selector, {
+          origin: frame.origin,
+          state: tuple.state,
+        });
+  }
+  if (frames.size === 0) return [];
+  const list = [...frames.entries()]
+    .map(
+      ([selector, { origin, state }]) =>
+        `${selector} (${origin}, state ${state})`,
+    )
+    .join("; ");
+  return [
+    `The focus sweep did not judge controls inside ${frames.size} cross-origin iframe${frames.size === 1 ? "" : "s"}: ${list}; focus-visible, keyboard-trap and focus-obscured do not cover them.`,
+  ];
 }
 
 /** One line per DESIGN.md-inferred component: what it matched, or that it didn't. */
@@ -408,6 +447,7 @@ export function buildReviewCoverage(options: {
           `${expectedKeys.size - successfulCount} selected tuple${expectedKeys.size - successfulKeys.size === 1 ? " was" : "s were"} not successfully captured and are not covered.`,
         ]),
     ...inferredComponentLimitations(options.tuples),
+    ...focusFrameLimitations(options.tuples),
   ];
   const surfaceCoverage = resolveSurfaceCoverage({
     project: options.project,
@@ -680,15 +720,47 @@ export function renderCoverageMarkdown(
   ].join("\n");
 }
 
+/** Records the probe's idle-host retry on a run's coverage and diagnostics. */
+export function withProbeRetry(
+  coverage: ReportCoverage,
+  retry: ProbeRetry | undefined,
+): ReportCoverage {
+  if (retry === undefined) return coverage;
+  return {
+    ...coverage,
+    runDiagnostics: [...(coverage.runDiagnostics ?? []), probeRetryLine(retry)],
+    probeRetry: retry,
+  };
+}
+
+/**
+ * A flow whose probe reached none of its candidates: the coverage gap, the
+ * rules it left unjudged and the one fix line. Undefined otherwise.
+ */
+export function probeNotJudgedGap(
+  coverage: Pick<ReportCoverage, "probeCoverage" | "probeRetry">,
+): string | undefined {
+  const reach = coverage.probeCoverage?.reach;
+  if (!probeReachZero(reach)) return undefined;
+  return `${probeNotJudgedLine(reach.candidates)} (${PROBE_DEPENDENT_RULES.join(", ")}, and rules on revealed states). Fix: ${probeNotJudgedFix(coverage.probeRetry)}`;
+}
+
 function probeCoverageMarkdown(coverage: ReportCoverage): string[] {
   if (coverage.probeCoverage === undefined) return [];
   const lines = probeCoverageLines(
     coverage.probeCoverage,
     coverage.stateLabels,
   );
+  const gap = probeNotJudgedGap(coverage);
   return [
     "### Interaction probe",
     "",
+    ...(gap === undefined
+      ? []
+      : [`**Coverage gap:** ${markdownText(gap)}`, ""]),
+    ...(coverage.probeRetry === undefined
+      ? []
+      : [markdownText(probeRetryLine(coverage.probeRetry)), ""]),
     ...(lines.line === undefined ? [] : [markdownText(lines.line), ""]),
     markdownText(lines.header),
     "",
@@ -831,7 +903,8 @@ function probeCoverageHtml(coverage: ReportCoverage): string {
     coverage.probeCoverage,
     coverage.stateLabels,
   );
-  return `<h3>Interaction probe</h3>${lines.line === undefined ? "" : `<p>${escapeHtml(lines.line)}</p>`}<p>${escapeHtml(lines.header)}</p><ul>${lines.states.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>${lines.warning === undefined ? "" : `<p><strong>Warning:</strong> ${escapeHtml(lines.warning)}</p>`}`;
+  const gap = probeNotJudgedGap(coverage);
+  return `<h3>Interaction probe</h3>${gap === undefined ? "" : `<p><strong>Coverage gap:</strong> ${escapeHtml(gap)}</p>`}${coverage.probeRetry === undefined ? "" : `<p>${escapeHtml(probeRetryLine(coverage.probeRetry))}</p>`}${lines.line === undefined ? "" : `<p>${escapeHtml(lines.line)}</p>`}<p>${escapeHtml(lines.header)}</p><ul>${lines.states.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>${lines.warning === undefined ? "" : `<p><strong>Warning:</strong> ${escapeHtml(lines.warning)}</p>`}`;
 }
 
 function renderSurfaceGroupMarkdown(

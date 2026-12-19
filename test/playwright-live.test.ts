@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import {
+  cp,
   mkdtemp,
   readdir,
   readFile,
@@ -21,9 +23,21 @@ import {
   type LiveRun,
   openRun,
 } from "../src/playwright/index.js";
+import { findOrphanedLiveRuns } from "../src/playwright/recover.js";
+import {
+  beginLiveState,
+  openRun as openRunAs,
+  readLedger,
+  readRunProcesses,
+} from "../src/playwright/run.js";
+import { announcement } from "../src/playwright/session.js";
+import { hostIdentity } from "../src/process-identity.js";
 import { resolveRateRun } from "../src/rate/run.js";
+import { escapeHtml } from "../src/report/html.js";
+import { startReviewServer } from "../src/report/review-server.js";
 import { loadReviewCatalog } from "../src/review/catalog.js";
 import { FINDING_NAME_PATTERN } from "../src/review/names.js";
+import { unjudgedStatesLine } from "../src/review/report.js";
 import type { Finding } from "../src/schemas/finding.js";
 
 const pages: Record<string, string> = {
@@ -224,6 +238,23 @@ test("a state id must be a plain name, judged once per run", async () => {
   );
 });
 
+test("a judge in a shared run its opener left records itself, so the run is not recovered under it", async () => {
+  const root = await project();
+  const exited = spawnSync(process.execPath, ["-e", ""]).pid as number;
+  const run = await openRunAs({ project: root, pid: exited });
+  await judgeLivePage({ page: await open("/clean"), state: "home", run });
+  expect(
+    (await readRunProcesses(run)).map((entry) => entry.record),
+  ).toContainEqual(
+    expect.objectContaining({
+      pid: process.pid,
+      host: hostIdentity(),
+      startedAt: expect.any(String),
+    }),
+  );
+  expect(await findOrphanedLiveRuns({ projectDirectory: root })).toEqual([]);
+});
+
 test("finalizing twice keeps finding names and counts", async () => {
   // The fixture finalizes whenever its last worker leaves; a restarted
   // worker can rejoin and finalize the same run again.
@@ -247,4 +278,176 @@ test("finalizing twice keeps finding names and counts", async () => {
     new Set(["home", "settings"]),
   );
   expect(again.findingCount).toBe(written.length);
+});
+
+test("a stopped judgement's unwritten schemes are unfinished; written ones are not", async () => {
+  const cwd = await project();
+  const run = await openRun({ cwd });
+  await judgeLivePage({
+    page: await open("/clean"),
+    state: "clean",
+    colorSchemes: ["light"],
+    run,
+  });
+  // A judgement that returns clears its mark.
+  expect(await readdir(join(run.runDirectory, ".pending"))).toEqual([]);
+  // Stopped after writing light, before dark; after writing its only scheme;
+  // and before writing anything.
+  await beginLiveState(run, "clean", ["light", "dark"]);
+  await beginLiveState(run, "clean", ["light"]);
+  await beginLiveState(run, "home", ["light"]);
+  const done = await finalizeRun(run);
+  expect(done.unfinished).toEqual(["clean (dark)", "home"]);
+  expect(
+    (await readLedger(run)).unfinished?.map(({ state, colorSchemes }) => ({
+      state,
+      colorSchemes,
+    })),
+  ).toEqual([
+    { state: "clean", colorSchemes: ["dark"] },
+    { state: "home", colorSchemes: ["light"] },
+  ]);
+  expect(await readdir(run.runDirectory)).not.toContain(".pending");
+});
+
+const reports = async (run: LiveRun) =>
+  Promise.all(
+    ["report.md", "report.html"].map((name) =>
+      readFile(join(run.runDirectory, name), "utf8"),
+    ),
+  );
+
+test("a state published before its worker died is judged, not unfinished", async () => {
+  const run = await openRun({ cwd: await project() });
+  await judgeLivePage({ page: await open("/clean"), state: "clean", run });
+  // Killed between publishing and clearing its intent.
+  await beginLiveState(run, "clean", ["light"]);
+  const done = await finalizeRun(run);
+  expect(done.unfinished).toEqual([]);
+  const ledger = await readLedger(run);
+  expect(ledger.unfinished).toBeUndefined();
+  expect(ledger.tuples.map((tuple) => tuple.state)).toEqual(["clean"]);
+  for (const report of await reports(run))
+    expect(report).not.toContain("stopped first");
+});
+
+test("every finalize agrees on the unfinished list until a restarted worker writes the state", async () => {
+  const run = await openRun({ cwd: await project() });
+  await judgeLivePage({ page: await open("/clean"), state: "clean", run });
+  await beginLiveState(run, "home", ["light"]);
+  const line = unjudgedStatesLine(["home"]);
+  const expectAgreement = async (unfinished: string[]) => {
+    const done = await finalizeRun(run);
+    const ledger = await readLedger(run);
+    expect(done.unfinished).toEqual(unfinished);
+    expect(ledger.unfinished?.map((entry) => entry.state)).toEqual(
+      unfinished.length === 0 ? undefined : unfinished,
+    );
+    const said = announcement({ run, done, tuples: ledger.tuples.length });
+    const [markdown, html] = await reports(run);
+    if (unfinished.length > 0) {
+      expect(said).toContain("1 state unfinished: home");
+      expect(markdown).toContain(line);
+      expect(html).toContain(escapeHtml(line));
+    } else {
+      expect(said).not.toContain("unfinished");
+      expect(markdown).not.toContain("stopped first");
+      expect(html).not.toContain("stopped first");
+    }
+    return done;
+  };
+  await expectAgreement(["home"]);
+  // Nothing written since: the second finalize names the same state.
+  await expectAgreement(["home"]);
+  // A restarted worker judges it; the next finalize drops it everywhere.
+  await judgeLivePage({ page: await open("/faint"), state: "home", run });
+  const done = await expectAgreement([]);
+  expect(done.findingCount).toBeGreaterThan(0);
+  expect(
+    (await findings(run.runDirectory)).some(
+      (finding) => finding.state === "home",
+    ),
+  ).toBe(true);
+});
+
+test("a state moved in before its ledger write is unfinished, not judged, until a retry judges it", async () => {
+  const cwd = await project();
+  const run = await openRun({ cwd });
+  await judgeLivePage({ page: await open("/clean"), state: "clean", run });
+  // A worker killed between moving `home` into the run and writing the
+  // ledger: its directory is there, the ledger never lists it.
+  const scratch = await openRun({ cwd });
+  await judgeLivePage({
+    page: await open("/faint"),
+    state: "home",
+    run: scratch,
+  });
+  await cp(join(scratch.runDirectory, "home"), join(run.runDirectory, "home"), {
+    recursive: true,
+  });
+  await rm(scratch.runDirectory, { recursive: true });
+  const line = unjudgedStatesLine(["home"]);
+  const expectHomeUnfinished = async () => {
+    const done = await finalizeRun(run);
+    expect(done.unfinished).toEqual(["home"]);
+    const [markdown, html] = await reports(run);
+    expect(markdown).toContain(line);
+    expect(markdown).toContain("## clean");
+    expect(markdown).not.toContain("## home");
+    expect(html).toContain(escapeHtml(line));
+    expect(html).toContain("<h2>clean</h2>");
+    expect(html).not.toContain("<h2>home</h2>");
+    expect(
+      (await findings(run.runDirectory)).some(
+        (finding) => finding.state === "home",
+      ),
+    ).toBe(false);
+    return html;
+  };
+  // With its intent file, and without one (a standalone judgement).
+  const remove = await beginLiveState(run, "home", ["light"]);
+  await expectHomeUnfinished();
+  await remove();
+  const ledger = await readLedger(run);
+  await writeFile(
+    join(run.runDirectory, "live-run.json"),
+    JSON.stringify({ ...ledger, unfinished: undefined }),
+  );
+  const html = await expectHomeUnfinished();
+  // `report --review` serves what finalize wrote.
+  const server = await startReviewServer({
+    projectDirectory: cwd,
+    runId: run.runId,
+    runDirectory: run.runDirectory,
+    reportPath: join(run.runDirectory, "report.html"),
+  });
+  cleanups.push(() => server.close());
+  const served = await (await fetch(server.url)).text();
+  expect(served).toContain(escapeHtml(line));
+  expect(served).not.toContain("<h2>home</h2>");
+  expect(html).not.toContain("<h2>home</h2>");
+
+  // A retry replaces the stray and is judged with its own evidence.
+  await judgeLivePage({ page: await open("/faint"), state: "home", run });
+  const done = await finalizeRun(run);
+  expect(done.unfinished).toEqual([]);
+  const home = (await findings(run.runDirectory)).filter(
+    (finding) => finding.state === "home",
+  );
+  expect(home.some(contrast)).toBe(true);
+  for (const finding of home)
+    for (const path of [
+      ...finding.evidence.screenshots,
+      ...(finding.evidence.artifacts ?? []),
+    ])
+      expect(await stat(join(run.runDirectory, path))).toBeTruthy();
+});
+
+test("a run with only unfinished states still gets a report", async () => {
+  const run = await openRun({ cwd: await project() });
+  await beginLiveState(run, "home", ["light"]);
+  const done = await finalizeRun(run);
+  expect(done.htmlReportPath).toBe(join(run.runDirectory, "report.html"));
+  for (const report of await reports(run))
+    expect(report).toContain(escapeHtml(unjudgedStatesLine(["home"])));
 });

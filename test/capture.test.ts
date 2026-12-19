@@ -46,6 +46,7 @@ import {
 } from "../src/checks/temporal-evidence.js";
 import type { ActionTimeline } from "../src/checks/types.js";
 import { loadCaptureRun } from "../src/review/artifacts.js";
+import { findingFingerprint } from "../src/review/fingerprint.js";
 import { flowSchema } from "../src/schemas/flow.js";
 import { checksConfigSchema, projectSchema } from "../src/schemas/project.js";
 
@@ -697,6 +698,41 @@ test("bare segment redaction preserves larger words, identifiers and axe structu
   expect(result.timelines?.actions[0]?.source).toBe("web-step");
 });
 
+test("a slug-like segment glued to neighbouring text is redacted in every stored text field", () => {
+  const observation = (text: string) => ({
+    ...emptyObservations(),
+    elements: [{ selector: "main", signals: { labelInk: { text } } }],
+    headings: [{ selector: "h1", level: 1, text: "Openprivate-slug" }],
+  });
+  const input = {
+    ...textCapture("Booking bookings"),
+    observations: {
+      ...observation("private-slugBold"),
+      textSettings: [
+        {
+          setting: "spacing",
+          status: "observed",
+          elapsedMs: 1,
+          observation: observation("private-slugBold"),
+        },
+      ],
+    },
+  } as unknown as TupleResult;
+  const url = `${setupMetadata.origin}/book/private-slug`;
+  const result = sanitizeDerivedResult(input, url, setupMetadata);
+  const saved = result.observations as unknown as ReturnType<
+    typeof observation
+  > & { textSettings: Array<{ observation: ReturnType<typeof observation> }> };
+  expect(JSON.stringify(saved)).not.toContain("private-slug");
+  for (const target of [saved, saved.textSettings[0]?.observation]) {
+    expect(target?.elements[0]?.signals.labelInk.text).toBe(`${setupPath}Bold`);
+    expect(target?.headings[0]?.text).toBe(`Open${setupPath}`);
+  }
+  // A letters-only segment (book) still respects word boundaries.
+  expect(result.dom).toBe("Booking bookings");
+  expect(sanitizeDerivedResult(result, url, setupMetadata)).toEqual(result);
+});
+
 test("route segments spelled like tag names leave markup and selector structure intact", () => {
   const dom =
     '<p class="b"><b data-slug="offer-k2j3h4" p>offer-k2j3h4</b> b</p>' +
@@ -751,6 +787,136 @@ test("route segments spelled like tag names leave markup and selector structure 
     { selector: "html[0]/body[0]/b[0]", text: setupPath },
     { selector: `p>b,button#${setupPath}` },
   ]);
+});
+
+test("a slug-like segment inside class names, ids and attribute values is redacted in stored selectors as in markup", () => {
+  const url = `${setupMetadata.origin}/book/private-slug`;
+  const raw = [
+    ".private-slug-card",
+    "#private-slug-panel",
+    '[data-ref="x-private-slug"]',
+    "[data-ref=x-private-slug]",
+    "div.private-slug-card > span",
+    'button[aria-label="Open private-slug"]',
+    'span[aria-label="Close (private-slug), now"]',
+    "div:not(.private-slug-card)",
+    // Tag position and letters-only segments stay whole-token, as in markup.
+    "html[0]/body[0]/private-slug-x[0]",
+    "div > private-slug-x",
+    ":not(private-slug-x)",
+    ".booking-card",
+    '[aria-label="booking now"]',
+    '[aria-label="book now"]',
+  ];
+  const input = {
+    ...textCapture(
+      '<div class="private-slug-card" id="private-slug-panel" data-ref="x-private-slug">Go</div>' +
+        '<button aria-label="Open private-slug">x</button>' +
+        '<span aria-label="Close (private-slug), now">y</span>' +
+        '<private-slug-x aria-label="book now" class="booking-card">z</private-slug-x>',
+    ),
+    axe: { violations: [{ nodes: [{ target: ["div.private-slug-card"] }] }] },
+    observations: {
+      ...emptyObservations(),
+      elements: raw.map((selector) => ({ selector })),
+      screenshot: { rects: { ".private-slug-card": { x: 1, y: 2 } } },
+    },
+  } as unknown as TupleResult;
+  const result = sanitizeDerivedResult(input, url, setupMetadata);
+  const observations = result.observations as unknown as {
+    elements: Array<{ selector: string }>;
+    screenshot: { rects: Record<string, unknown> };
+  };
+  expect(observations.elements.map((element) => element.selector)).toEqual([
+    `.${setupPath}-card`,
+    `#${setupPath}-panel`,
+    `[data-ref="x-${setupPath}"]`,
+    `[data-ref=x-${setupPath}]`,
+    `div.${setupPath}-card > span`,
+    `button[aria-label="Open ${setupPath}"]`,
+    `span[aria-label="Close (${setupPath}), now"]`,
+    `div:not(.${setupPath}-card)`,
+    "html[0]/body[0]/private-slug-x[0]",
+    "div > private-slug-x",
+    ":not(private-slug-x)",
+    ".booking-card",
+    '[aria-label="booking now"]',
+    `[aria-label="${setupPath} now"]`,
+  ]);
+  // The DOM spelling of each attribute equals the selector's.
+  expect(result.dom).toBe(
+    `<div class="${setupPath}-card" id="${setupPath}-panel" data-ref="x-${setupPath}">Go</div>` +
+      `<button aria-label="Open ${setupPath}">x</button>` +
+      `<span aria-label="Close (${setupPath}), now">y</span>` +
+      `<private-slug-x aria-label="${setupPath} now" class="booking-card">z</private-slug-x>`,
+  );
+  // Crops look rects up by the stored selector string.
+  expect(Object.keys(observations.screenshot.rects)).toEqual([
+    observations.elements[0]?.selector,
+  ]);
+  expect(result.axe).toMatchObject({
+    violations: [{ nodes: [{ target: [`div.${setupPath}-card`] }] }],
+  });
+  expect(sanitizeDerivedResult(result, url, setupMetadata)).toEqual(result);
+});
+
+test("a digit-leading segment is redacted in CSS-escaped id and class selectors", () => {
+  const url = `${setupMetadata.origin}/book/9f8e7d-booking`;
+  const result = sanitizeDerivedResult(
+    {
+      ...textCapture(
+        '<div id="9f8e7d-booking-panel" class="card-9f8e7d-booking">Go</div>',
+      ),
+      observations: {
+        ...emptyObservations(),
+        elements: [
+          { selector: "#\\39 f8e7d-booking-panel" },
+          { selector: "div.card-9f8e7d-booking > span" },
+        ],
+      },
+    } as unknown as TupleResult,
+    url,
+    setupMetadata,
+  );
+  const observations = result.observations as unknown as {
+    elements: Array<{ selector: string }>;
+  };
+  expect(observations.elements.map((element) => element.selector)).toEqual([
+    `#${setupPath}-panel`,
+    `div.card-${setupPath} > span`,
+  ]);
+  expect(result.dom).toBe(
+    `<div id="${setupPath}-panel" class="card-${setupPath}">Go</div>`,
+  );
+  expect(JSON.stringify(result)).not.toContain("f8e7d");
+});
+
+test("a redacted selector gives the same finding identity whatever the per-run slug", () => {
+  const identity = (slug: string) => {
+    const result = sanitizeDerivedResult(
+      {
+        ...textCapture(""),
+        observations: {
+          ...emptyObservations(),
+          elements: [{ selector: `.${slug}-card` }],
+        },
+      } as unknown as TupleResult,
+      `${setupMetadata.origin}/book/${slug}`,
+      setupMetadata,
+    );
+    const selectorHint = (
+      result.observations as unknown as { elements: [{ selector: string }] }
+    ).elements[0].selector;
+    expect(selectorHint).toBe(`.${setupPath}-card`);
+    return findingFingerprint({
+      category: "layout",
+      flow: "f",
+      state: "s",
+      rule: "r",
+      selectorHint,
+    });
+  };
+  expect(identity("offer-k2j3h4")).toBe(identity("offer-z9y8x7"));
 });
 
 test("copied held replay evidence uses the receiving state's route sanitizer and keeps recording identity", async () => {

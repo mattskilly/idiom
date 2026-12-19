@@ -225,6 +225,55 @@ test("gate conditions carry the verdict and name the advance fix", () => {
     "idiom gate: coverage: site: no captured state renders the changed surface of components/Carousel.module.css (.Carousel.track .Carousel.slide); gate verdict not covered — fix: add a state that shows it, or capture the states without one",
   );
   expect(conditionTitle(coverage)).toMatch(/^Idiom cannot review site: /);
+  expect(coverage.detail).toEqual(["file: components/Carousel.module.css"]);
+});
+
+test("a coverage gap with matching unopened surfaces names their draft states, at most three", () => {
+  const suggestion = (index: number) => ({
+    flow: "site",
+    kind: "disclosure" as const,
+    label: `Home › Settings ${index}`,
+    draft: {
+      id: `home-settings-${index}-open`,
+      description: "Home with Settings expanded",
+      url: "/",
+      steps: [{ action: "click" as const, selector: `#s${index}` }],
+      expect: {},
+    },
+  });
+  const one = [suggestion(1)];
+  const condition = fromCoverageGap({
+    mode: "gate",
+    flows: ["site"],
+    files: gap.files,
+    tokens: gap.tokens,
+    suggestions: one,
+  });
+  const fix = `add state "home-settings-1-open" to flow site (Home › Settings 1, disclosure): paste its draft into the flow's "states", then capture it`;
+  expect(condition.fix).toBe(fix);
+  expect(condition.detail).toEqual([
+    "file: components/Carousel.module.css",
+    `site: add to "states": ${JSON.stringify(one[0]?.draft)}`,
+  ]);
+  expect(
+    gateVerdict({
+      coverageGap: { ...gap, suggestions: one },
+      unjudged: [],
+    })?.line.endsWith(`— fix: ${fix}`),
+  ).toBe(true);
+
+  const four = [1, 2, 3, 4].map(suggestion);
+  const many = fromCoverageGap({
+    mode: "gate",
+    flows: ["site"],
+    files: gap.files,
+    tokens: gap.tokens,
+    suggestions: four,
+  });
+  expect(many.fix).toBe(
+    `add one of these states to its flow's "states": "home-settings-1-open" to flow site (Home › Settings 1, disclosure), "home-settings-2-open" to flow site (Home › Settings 2, disclosure), "home-settings-3-open" to flow site (Home › Settings 3, disclosure); paste its draft, then capture it`,
+  );
+  expect(many.detail).toHaveLength(4);
 });
 
 const directories: string[] = [];

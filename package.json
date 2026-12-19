@@ -1,6 +1,6 @@
 {
   "name": "@mattskilly/idiom",
-  "version": "0.27.1",
+  "version": "0.28.0",
   "description": "Design acceptance for AI-built software.",
   "type": "module",
   "license": "Apache-2.0",
@@ -30,6 +30,10 @@
       "types": "./types/playwright.d.ts",
       "default": "./dist/playwright.js"
     },
+    "./playwright/reporter": {
+      "types": "./types/playwright-reporter.d.ts",
+      "default": "./dist/playwright-reporter.js"
+    },
     "./package.json": "./package.json"
   },
   "engines": {
@@ -50,6 +54,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun run build && vitest run",
+    "test:profile": "bun run build && node scripts/test-profile.mjs",
     "contract:update": "IDIOM_UPDATE_CONTRACT=1 vitest run test/interface-contract.test.ts",
     "lint": "biome check .",
     "build": "node scripts/check-plugins.mjs && tsup --config tsup.config.ts",
@@ -59,6 +64,7 @@
     "measure:hosted-review": "node scripts/hosted/measure.mjs",
     "measure:first-run": "node scripts/first-run.mjs",
     "check:pipelines": "node scripts/check-pipelines.mjs",
+    "check:gates": "node scripts/check-gates.mjs",
     "check:partner-kit": "node scripts/partner-kit.mjs",
     "generate:skill": "node scripts/generate-skill.mjs",
     "bench": "node bench/run.mjs",
@@ -84,7 +90,7 @@
     "yaml": "2.9.1"
   },
   "peerDependencies": {
-    "@playwright/test": "^1.50.0"
+    "@playwright/test": "^1.62.0"
   },
   "peerDependenciesMeta": {
     "@playwright/test": {

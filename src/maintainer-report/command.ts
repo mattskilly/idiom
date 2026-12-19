@@ -12,6 +12,7 @@ import {
   readQueueState,
   reportQueueDirectory,
 } from "./queue.js";
+import { type ReportStatus, readReportStatus } from "./status.js";
 
 export type ReportConsentOptions = {
   project?: string | undefined;
@@ -80,4 +81,17 @@ export async function setReportConsent(
     return "Reports to the maintainers: off. Queue cleared.";
   }
   return `Reports to the maintainers: on. Anonymous id ${id}. See one: idiom report --show`;
+}
+
+/** `idiom report --status`: are reports going out, and why not. No network. */
+export async function reportStatus(
+  options: ReportConsentOptions,
+): Promise<ReportStatus> {
+  const { projectDirectory, queueDirectory } = await locate(options);
+  return readReportStatus({
+    projectDirectory,
+    queueDirectory,
+    env: options.env,
+    now: (options.now ?? Date.now)(),
+  });
 }

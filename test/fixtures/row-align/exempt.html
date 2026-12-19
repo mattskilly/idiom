@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  section { width: 420px; margin-bottom: 24px; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .row > span { width: 100px; }
+  input, select { width: 140px; height: 26px; font: inherit; border: 1px solid #999; border-radius: 4px; }
+  .off { margin-left: 24px; }
+  [hidden] { display: none !important; }
+  .tree .row { justify-content: space-between; padding-left: 0; }
+  .tree .row > span { width: auto; }
+  .tree .nested { padding-left: 24px; }
+  td { padding: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Settings</h1>
+  <!-- A row whose control at that position is a different kind. -->
+  <section aria-label="Kinds">
+    <div class="row"><span>Name</span><input aria-label="Name"></div>
+    <div class="row"><span>Plan</span><select class="off" aria-label="Plan"><option>Pro</option></select></div>
+    <div class="row"><span>Email</span><input aria-label="Email"></div>
+    <div class="row"><span>Phone</span><input aria-label="Phone"></div>
+  </section>
+  <!-- Tree-style nested rows: more left padding on the row itself. -->
+  <section class="tree" aria-label="Tree">
+    <div class="row"><span>Workspace</span><input aria-label="Workspace"></div>
+    <div class="row nested"><span>Project</span><input aria-label="Project"></div>
+    <div class="row nested"><span>Board</span><input aria-label="Board"></div>
+    <div class="row"><span>Team</span><input aria-label="Team"></div>
+    <div class="row"><span>Billing</span><input aria-label="Billing"></div>
+  </section>
+  <!-- Table rows belong to the table rules. -->
+  <table aria-label="Limits">
+    <tbody>
+      <tr><td>Seats</td><td><input aria-label="Seats"></td></tr>
+      <tr><td>Projects</td><td><input class="off" aria-label="Projects"></td></tr>
+      <tr><td>Boards</td><td><input aria-label="Boards"></td></tr>
+      <tr><td>Files</td><td><input class="off" aria-label="Files"></td></tr>
+    </tbody>
+  </table>
+  <!-- Hidden, inert and aria-hidden rows are not compared. -->
+  <section aria-label="Visible">
+    <div class="row"><span>City</span><input aria-label="City"></div>
+    <div class="row" hidden><span>State</span><input class="off" aria-label="State"></div>
+    <div class="row"><span>Street</span><input aria-label="Street"></div>
+    <div class="row" inert><span>Region</span><input class="off" aria-label="Region"></div>
+    <div class="row"><span>Postcode</span><input aria-label="Postcode"></div>
+    <div class="row" aria-hidden="true"><span>County</span><input class="off" aria-label="County"></div>
+    <div class="row"><span>Country</span><input aria-label="Country"></div>
+  </section>
+</main>
+</body>
+</html>

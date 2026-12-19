@@ -239,7 +239,8 @@ test.each(["flag", "environment", "fixedPort"] as const)(
       await rm(f.directory, { recursive: true, force: true });
     }
   },
-  30_000,
+  // A production build and two starts take ~25s on an idle host.
+  90_000,
 );
 
 test("clean production flows and scoped reruns reuse one build with fresh setup and current clients", async () => {

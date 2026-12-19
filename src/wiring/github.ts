@@ -72,6 +72,11 @@ done
 echo "idiom: baseline advance could not push to $BRANCH after 3 attempts" >&2
 exit 1`;
 
+// Since 0.26.1 the package's npm-shrinkwrap.json nests Playwright under
+// Idiom's own node_modules, so resolve it from the Idiom package (which also
+// finds an older, hoisted layout) and run the Chromium install Idiom pins.
+export const INSTALL_CHROMIUM = `node "$(node -p 'const path = require("node:path"); path.join(path.dirname(require.resolve("playwright/package.json", { paths: [process.argv[1]] })), "cli.js")' "$RUNNER_TEMP/idiom-cli/node_modules/@mattskilly/idiom")" install --with-deps chromium`;
+
 export function githubWriter(
   source: string,
   detection: WiringDetection,
@@ -91,7 +96,7 @@ export function githubWriter(
   };
   const install = {
     name: "Install published Idiom and matching Chromium",
-    run: 'npm install --prefix "$RUNNER_TEMP/idiom-cli" --no-package-lock @mattskilly/idiom@latest\necho "$RUNNER_TEMP/idiom-cli/node_modules/.bin" >> "$GITHUB_PATH"\nnode "$RUNNER_TEMP/idiom-cli/node_modules/playwright/cli.js" install --with-deps chromium',
+    run: `npm install --prefix "$RUNNER_TEMP/idiom-cli" --no-package-lock @mattskilly/idiom@latest\necho "$RUNNER_TEMP/idiom-cli/node_modules/.bin" >> "$GITHUB_PATH"\n${INSTALL_CHROMIUM}`,
   };
   const upload = (name: string) => ({
     name: "Upload reports",

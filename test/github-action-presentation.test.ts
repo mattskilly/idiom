@@ -56,6 +56,62 @@ const report = (findings = [finding()], failOn = "major") => ({
 });
 const artifact = "https://github.com/owner/repo/actions/runs/1/artifacts/2";
 
+test("comments offer one local review paragraph before findings without a CI run id", () => {
+  const fixture = multiFlow();
+  const result = {
+    ...fixture,
+    flows: [
+      ...fixture.flows,
+      { ...report(), flow: "second flow's `page` <draft>" },
+    ],
+  };
+  const before = JSON.stringify(result);
+  const body = renderComment(result, artifact);
+  expect(body.match(/Review findings next to the evidence:/g)).toHaveLength(1);
+  expect(body).toContain("check out this branch on your machine");
+  expect(body).toContain("<code>idiom check studio</code>");
+  expect(body).toContain(
+    "<code>idiom check &#39;second flow&#39;\\&#39;&#39;s `page` &lt;draft&gt;&#39;</code>",
+  );
+  expect(body).toContain("then run `idiom report --review` after each check");
+  expect(body.indexOf("Review findings next to")).toBeLessThan(
+    body.indexOf("**Problem:**"),
+  );
+  expect(body).not.toContain("idiom check checkout");
+  expect(body).not.toMatch(/idiom report --review\s+\w/);
+  expect(JSON.stringify(result)).toBe(before);
+});
+
+test("review navigation includes advisory findings but excludes questions, coverage-only and empty lists", () => {
+  const advisory = {
+    ...report([]),
+    summary: {
+      ...report([]).summary,
+      advisory: { patterns: [{ findings: [finding("minor", "judged")] }] },
+    },
+  };
+  expect(renderComment(advisory, artifact)).toContain("idiom report --review");
+  for (const result of [
+    report([]),
+    { ...report([]), deferred: { reason: "host busy" } },
+    report([{ ...finding(), ...{ deferred: true } }]),
+    report([{ ...finding(), ...{ occurrenceOnly: true } }]),
+    report([{ ...finding(), ...{ acknowledged: { reference: "T-1" } } }]),
+    {
+      ...report([]),
+      summary: {
+        ...report([]).summary,
+        designSystemQuestions: [
+          { id: "question", count: 2, question: "Is this a token?" },
+        ],
+      },
+    },
+  ])
+    expect(renderComment(result, artifact)).not.toContain(
+      "idiom report --review",
+    );
+});
+
 test.each(["blocker", "major", "minor", "never"])(
   "tiers are disjoint and preserve every occurrence at %s",
   (threshold) => {
@@ -201,6 +257,7 @@ test("UTF-8 budget retains structure, counts, status and footer while HTML prese
   };
   const body = renderComment(result, artifact);
   expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(55000);
+  expect(body).toContain("then run `idiom report --review`");
   expect(body).toContain(artifact);
   expect(body).toContain("Further details omitted");
   expect(body).toContain("Operational status: 4 error(s)");

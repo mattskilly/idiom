@@ -17,6 +17,12 @@ import {
   planFixStep,
 } from "../src/autobuild/wiring.js";
 import {
+  CI_PROVIDERS,
+  CI_TARGETS,
+  type CiProvider,
+  ciWriter,
+} from "../src/ci/recipes.js";
+import {
   inspectSurfaces,
   NOT_INITIALIZED_NOTICE,
   renderSurfaces,
@@ -421,7 +427,233 @@ test("github: an old pin is stale; the fix depends on who owns the line", async 
   });
 });
 
+test("github: the old hoisted Chromium step is stale", async () => {
+  const f = await fixture();
+  const current = workflow();
+  const old = current.replace(
+    /node "\$\(node -p .*" install --with-deps chromium/,
+    'node "$RUNNER_TEMP/idiom-cli/node_modules/playwright/cli.js" install --with-deps chromium',
+  );
+  expect(old).not.toBe(current);
+  await f.write(".github/workflows/idiom.yml", old);
+  expect(await f.entry("github")).toMatchObject({
+    status: "stale",
+    path: ".github/workflows/idiom.yml",
+    fix: WIRE,
+  });
+  expect((await f.entry("github")).detail).toContain(
+    "no longer uses, so the step fails",
+  );
+});
+
 // ── Agent instructions ───────────────────────────────────────────────────
+
+const recipe = (
+  provider: CiProvider,
+  idiomVersion = IDIOM_VERSION,
+  projectPath = ".",
+) =>
+  ciWriter(provider, "", {
+    idiomVersion,
+    playwrightVersion: "1.50.0",
+    defaultBranch: "main",
+    projectPath,
+  }).candidate;
+
+test("ci recipes: absent, wired, stale with the init fix, and a foreign GitLab file", async () => {
+  const f = await fixture();
+  for (const provider of CI_PROVIDERS)
+    expect((await f.entry(`ci-${provider}`)).status).toBe("not-applicable");
+  for (const provider of CI_PROVIDERS) {
+    const { path } = CI_TARGETS[provider];
+    await f.write(path, recipe(provider));
+    expect(await f.entry(`ci-${provider}`)).toMatchObject({
+      status: "wired",
+      path,
+      detail: `runs in ${path}`,
+    });
+    await f.write(path, recipe(provider, "0.0.1"));
+    expect(await f.entry(`ci-${provider}`)).toMatchObject({
+      status: "stale",
+      path,
+      detail: `${path} pins Idiom 0.0.1 (current ${IDIOM_VERSION})`,
+      fix: `idiom init --ci ${provider}`,
+    });
+  }
+  await f.write(
+    ".circleci/config.yml",
+    "jobs:\n  idiom:\n    environment:\n      IDIOM_VERSION: 0.0.1\n    steps: [{run: idiom check --gate}]\n",
+  );
+  expect(await f.entry("ci-circleci")).toMatchObject({
+    status: "stale",
+    fix: `change 0.0.1 to ${IDIOM_VERSION} in .circleci/config.yml`,
+  });
+  await f.write(".gitlab-ci.yml", "build:\n  script: [make]\n");
+  expect(await f.entry("ci-gitlab")).toMatchObject({
+    status: "missing",
+    detail: ".gitlab-ci.yml does not run Idiom",
+    fix: "idiom init --ci gitlab",
+  });
+  await f.write("scripts/idiom-ci.sh", "#!/bin/sh\necho hi\n");
+  expect((await f.entry("ci-generic")).status).toBe("not-applicable");
+});
+
+test("ci recipes: a nested project sees the Git root's file relative to itself", async () => {
+  const f = await fixture({ initialized: false });
+  await f.write("apps/web/.idiom/project.json", "{}");
+  await f.write(".gitlab-ci.yml", recipe("gitlab", IDIOM_VERSION, "apps/web"));
+  const inspect = () =>
+    inspectSurfaces({
+      cwd: join(f.root, "apps/web"),
+      dependencies: { home: f.home, environment: { PATH: "/bin" } },
+    });
+  const report = await inspect();
+  const entry = report.entries.find((row) => row.id === "ci-gitlab");
+  expect(entry).toMatchObject({
+    status: "wired",
+    path: "../../.gitlab-ci.yml",
+    detail: "runs in ../../.gitlab-ci.yml",
+  });
+  await expect(
+    stat(join(report.root, entry?.path ?? "")),
+  ).resolves.toBeTruthy();
+  expect(renderSurfaces(report).join("\n")).toContain("../../.gitlab-ci.yml");
+  await f.write(".gitlab-ci.yml", recipe("gitlab", "0.0.1", "apps/web"));
+  expect(
+    (await inspect()).entries.find((row) => row.id === "ci-gitlab"),
+  ).toMatchObject({
+    status: "stale",
+    path: "../../.gitlab-ci.yml",
+    detail: `../../.gitlab-ci.yml pins Idiom 0.0.1 (current ${IDIOM_VERSION})`,
+    fix: "idiom init --ci gitlab",
+  });
+});
+
+test("ci recipes: in a repository with two projects, a recipe is wired only for the project it names", async () => {
+  const f = await fixture({ initialized: false });
+  await f.write("apps/web/.idiom/project.json", "{}");
+  await f.write("apps/admin/.idiom/project.json", "{}");
+  const row = async (project: string, provider: CiProvider) =>
+    (
+      await inspectSurfaces({
+        cwd: join(f.root, project),
+        dependencies: { home: f.home, environment: { PATH: "/bin" } },
+      })
+    ).entries.find((entry) => entry.id === `ci-${provider}`);
+  for (const provider of CI_PROVIDERS) {
+    const { path } = CI_TARGETS[provider];
+    const shown = `../../${path}`;
+    await f.write(path, recipe(provider, IDIOM_VERSION, "apps/web"));
+    expect(await row("apps/web", provider), provider).toMatchObject({
+      status: "wired",
+    });
+    expect(await row("apps/admin", provider), provider).toMatchObject({
+      status: "missing",
+      path: shown,
+      detail: `${shown} runs Idiom for apps/web, not this project (apps/admin)`,
+      fix: `add a job that runs \`idiom --project apps/admin check --gate\` to ${shown} by hand; idiom init --ci ${provider} would replace the one for apps/web`,
+    });
+    await f.write(path, recipe(provider));
+    expect(await row("apps/web", provider), provider).toMatchObject({
+      status: "missing",
+      detail: `${shown} runs Idiom for the repository root, not this project (apps/web)`,
+    });
+  }
+  await f.write(
+    ".gitlab-ci.yml",
+    `${recipe("gitlab", IDIOM_VERSION, "apps/web")}admin:\n  script: [idiom --project apps/admin check --gate]\n`,
+  );
+  expect((await row("apps/admin", "gitlab"))?.status).toBe("wired");
+  // A nested job pasted by hand into an unmarked file.
+  await f.write(
+    ".circleci/config.yml",
+    "jobs:\n  idiom:\n    steps: [{run: idiom --project apps/admin check --gate}]\n",
+  );
+  expect((await row("apps/admin", "circleci"))?.status).toBe("wired");
+  expect(await row("apps/web", "circleci")).toMatchObject({
+    status: "missing",
+    fix: "idiom init --ci circleci",
+  });
+});
+
+test("ci recipes: a project path with a space is wired from itself and quoted in the by-hand fix", async () => {
+  const f = await fixture({ initialized: false });
+  await f.write("apps/my web/.idiom/project.json", "{}");
+  await f.write("apps/web/.idiom/project.json", "{}");
+  const row = async (project: string, provider: CiProvider) =>
+    (
+      await inspectSurfaces({
+        cwd: join(f.root, project),
+        dependencies: { home: f.home, environment: { PATH: "/bin" } },
+      })
+    ).entries.find((entry) => entry.id === `ci-${provider}`);
+  for (const provider of CI_PROVIDERS) {
+    const { path } = CI_TARGETS[provider];
+    await f.write(path, recipe(provider, IDIOM_VERSION, "apps/my web"));
+    expect((await row("apps/my web", provider))?.status, provider).toBe(
+      "wired",
+    );
+    await f.write(path, recipe(provider, IDIOM_VERSION, "apps/web"));
+    expect((await row("apps/my web", provider))?.fix, provider).toContain(
+      "`idiom --project 'apps/my web' check --gate`",
+    );
+  }
+  await f.write(".gitlab-ci.yml", "build:\n  name: run idiom design check\n");
+  expect(await row("apps/web", "gitlab")).toMatchObject({
+    status: "missing",
+    detail: "../../.gitlab-ci.yml does not run Idiom",
+  });
+});
+
+test("ci recipes: a stale pin's fix names the project whose section holds it", async () => {
+  const f = await fixture({ initialized: false });
+  await f.write("apps/web/.idiom/project.json", "{}");
+  await f.write("apps/admin/.idiom/project.json", "{}");
+  const row = async (project: string) =>
+    (
+      await inspectSurfaces({
+        cwd: join(f.root, project),
+        dependencies: { home: f.home, environment: { PATH: "/bin" } },
+      })
+    ).entries.find((entry) => entry.id === "ci-gitlab");
+  const admin = "admin:\n  script: [idiom --project apps/admin check --gate]\n";
+  await f.write(
+    ".gitlab-ci.yml",
+    `${recipe("gitlab", "0.0.1", "apps/web")}${admin}`,
+  );
+  const fromAdmin = await row("apps/admin");
+  expect(fromAdmin).toMatchObject({
+    status: "stale",
+    fix: "run `idiom init --ci gitlab` from ../web; the old pin is in that project's section of ../../.gitlab-ci.yml",
+  });
+  expect(fromAdmin?.fix).not.toContain("change 0.0.1");
+  expect((await row("apps/web"))?.fix).toBe("idiom init --ci gitlab");
+  await f.write(
+    ".gitlab-ci.yml",
+    `old:\n  variables:\n    IDIOM_VERSION: 0.0.2\n${recipe("gitlab", IDIOM_VERSION, "apps/web")}${admin}`,
+  );
+  expect((await row("apps/admin"))?.fix).toBe(
+    `change 0.0.2 to ${IDIOM_VERSION} in ../../.gitlab-ci.yml`,
+  );
+});
+
+test("ci recipes: a directory or an oversized file at the recipe path", async () => {
+  const f = await fixture();
+  await mkdir(join(f.root, ".gitlab-ci.yml"));
+  expect(await f.entry("ci-gitlab")).toMatchObject({
+    status: "stale",
+    detail: ".gitlab-ci.yml is not a regular file",
+    fix: "check .gitlab-ci.yml by hand",
+  });
+  await f.write(
+    ".circleci/config.yml",
+    `# idiom check --gate\n${"#".repeat(256 * 1024)}\n`,
+  );
+  expect(await f.entry("ci-circleci")).toMatchObject({
+    status: "not-applicable",
+    detail: ".circleci/config.yml is too large to read",
+  });
+});
 
 test("agent instructions: missing, wired, older section, unmanaged text", async () => {
   const f = await fixture();
@@ -767,6 +999,10 @@ test("one unreadable surface does not hide the others", async () => {
     "autobuild-implement",
     "autobuild-code-review",
     "github",
+    "ci-gitlab",
+    "ci-circleci",
+    "ci-bitbucket",
+    "ci-generic",
     "agents",
     "claude",
     "cursor",
@@ -802,6 +1038,8 @@ test("read-only, offline and under a second with every surface wired", async () 
   await f.write("autobuild.toml", plan.candidate);
   await installSkill(f, "idiom-verify");
   await f.write(".github/workflows/idiom.yml", workflow());
+  for (const provider of CI_PROVIDERS)
+    await f.write(CI_TARGETS[provider].path, recipe(provider));
   await f.write("AGENTS.md", instructionWriter("").candidate);
   await f.write("CLAUDE.md", instructionWriter("").candidate);
   await f.write(".cursor/rules/idiom.mdc", cursorWriter("").candidate);
@@ -833,6 +1071,10 @@ test("read-only, offline and under a second with every surface wired", async () 
     "autobuild-implement": "not-applicable",
     "autobuild-code-review": "not-applicable",
     github: "wired",
+    "ci-gitlab": "wired",
+    "ci-circleci": "wired",
+    "ci-bitbucket": "wired",
+    "ci-generic": "wired",
     agents: "wired",
     claude: "wired",
     cursor: "wired",

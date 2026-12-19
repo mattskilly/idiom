@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { type SweepOptions, sweepWithReview } from "../commands/sweep.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { SweepCaptureError, safeDegradationReason } from "../review/run.js";
 import { emitClusterTickets } from "../tickets/emit.js";
@@ -34,7 +34,7 @@ export async function runProductSweep(
   }
   // Fatal project/tracker/decision data errors must happen before capture.
   // A malformed tracker ticket is not fatal: emission reports it per ticket.
-  await readDecisionLog(project.projectDirectory);
+  await readNamedDecisionLog(project.projectDirectory);
   if (options.emitTickets !== undefined) {
     const target = await resolveTicketTarget({
       projectDirectory: project.projectDirectory,

@@ -8,6 +8,7 @@ import {
   claimStop,
   createBudget,
   flowReminder,
+  hookBudgetMs,
   initialChanges,
   loopSwitchedOff,
   probeDevServer,
@@ -290,7 +291,7 @@ if (pending) {
       )
         await emit({ systemMessage: result.line });
       else if (pending.remind) {
-        const reminderBudget = createBudget(2000);
+        const reminderBudget = createBudget(Math.max(2000, hookBudgetMs()));
         try {
           await pending.remind(reminderBudget);
         } finally {
@@ -307,7 +308,7 @@ if (pending) {
       await emit({ decision: "block", reason: result.reason });
     } else if (result?.status === "reminder" || !result) {
       if (pending.remind) {
-        const reminderBudget = createBudget(2000);
+        const reminderBudget = createBudget(Math.max(2000, hookBudgetMs()));
         try {
           await pending.remind(reminderBudget);
         } finally {

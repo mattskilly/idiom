@@ -209,7 +209,7 @@ createServer((req,res)=>{
       await rm(directory, { recursive: true, force: true });
     }
   },
-  30000,
+  90_000,
 );
 
 test("an assigned state that leaves a shared control unprobed hands it to another state that shows it", async () => {

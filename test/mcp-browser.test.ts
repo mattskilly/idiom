@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -13,6 +20,8 @@ import {
   takeFixSnapshot,
 } from "../src/fix/check.js";
 import { repairPrompt } from "../src/fix/prompt.js";
+import { EvidenceStore } from "../src/mcp/evidence.js";
+import { keepBuildRuns } from "../src/report/kept-runs.js";
 import { comparePriority } from "../src/review/ranking.js";
 import type { Finding } from "../src/schemas/finding.js";
 import { baselineProject, commit, git } from "./baseline-support.js";
@@ -560,6 +569,51 @@ test("baseline bootstrap, exact fix prompt and calibrated full-flow handoff pres
   })) as CallToolResult;
   expect(missingEvidence.isError).toBe(true);
 }, 180000);
+
+test("a kept build run with real captures is a fix-plan and verify source end to end", async () => {
+  const { client, project } = await configured(page(12));
+  const { runId } = toolData<Check>(
+    await client.callTool({
+      name: "idiom_check",
+      arguments: { flow: "studio", all: true },
+    }),
+  );
+  // The run was a build worktree's: the primary holds it only as kept.
+  const linked = join(await temporary(), "tree");
+  await git(project, "worktree", "add", "--quiet", "-b", "build/kept", linked);
+  const local = join(linked, ".idiom", "reports", runId);
+  await mkdir(join(local, ".."), { recursive: true });
+  await rename(join(project, ".idiom", "reports", runId), local);
+  await keepBuildRuns({
+    projectDirectory: linked,
+    runDirectories: [local],
+    warn: (line) => {
+      throw new Error(line);
+    },
+  });
+  expect(
+    (await new EvidenceStore(project).sourceRun("studio", runId)).runDirectory,
+  ).toBe(join(project, ".idiom", "reports", ".builds", runId, runId));
+  const plan = toolData<{
+    sourceRun: string;
+    next: { arguments: Record<string, unknown> };
+  }>(
+    await client.callTool({
+      name: "idiom_fix_plan",
+      arguments: { from: runId, top: 1 },
+    }),
+  );
+  expect(plan.sourceRun).toBe(runId);
+  const verified = toolData<{ verdicts: Array<{ status: string }> }>(
+    await client.callTool({
+      name: "idiom_verify",
+      arguments: plan.next.arguments,
+    }),
+  );
+  expect(verified.verdicts[0]?.status, JSON.stringify(verified)).toBe(
+    "reproduced",
+  );
+}, 180_000);
 
 test("stored capture failures stay actionable and skip automatic baseline bootstrap", async () => {
   const { project } = await configured(page(48));

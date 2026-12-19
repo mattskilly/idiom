@@ -123,6 +123,13 @@ export type TupleCapture = {
   screenshot: Buffer;
   /** How `screenshot` was taken; absent when a reused shot carried none. */
   screenshotGeometry?: ScreenshotGeometry | undefined;
+  /**
+   * Pending-phase screenshots, written as `pending-<stepIndex>.png`, and
+   * rest screenshots as `pending-<stepIndex>-rest.png`.
+   */
+  pendingScreenshots?: PendingScreenshot[] | undefined;
+  /** Text-setting screenshots, written as `text-spacing.png` / `text-resize.png`. */
+  textSettingScreenshots?: TextSettingScreenshot[] | undefined;
   console: ConsoleRecord[];
   /** True when capture recorded request provenance for network console records. */
   consoleProvenance?: boolean | undefined;
@@ -177,6 +184,7 @@ export type TupleFailure = {
   dom?: string | undefined;
   screenshot?: Buffer | undefined;
   screenshotGeometry?: ScreenshotGeometry | undefined;
+  pendingScreenshots?: PendingScreenshot[] | undefined;
   console: ConsoleRecord[];
   consoleProvenance?: boolean | undefined;
   axe?: unknown;
@@ -190,14 +198,48 @@ export type TupleFailure = {
 
 export type TupleResult = TupleCapture | TupleFailure;
 
+/**
+ * A pending phase's screenshot: the step it held and the PNG bytes. `kind`
+ * "rest" is the page just before the step, the phase's before-evidence.
+ */
+export type PendingScreenshot = {
+  stepIndex: number;
+  screenshot: Buffer;
+  kind?: "rest" | undefined;
+};
+
+/** A text-setting pass's screenshot: the setting and the PNG bytes. */
+export type TextSettingScreenshot = {
+  setting: import("../checks/types.js").TextSetting;
+  screenshot: Buffer;
+};
+
 type Spilled = import("./spill.js").Spilled;
-type ParkedCapture = Omit<TupleCapture, "dom" | "screenshot"> & {
-  dom: string | Spilled;
+type ParkedPendingScreenshot = {
+  stepIndex: number;
+  screenshot: Buffer | Spilled;
+  kind?: "rest" | undefined;
+};
+type ParkedTextSettingScreenshot = {
+  setting: import("../checks/types.js").TextSetting;
   screenshot: Buffer | Spilled;
 };
-type ParkedFailure = Omit<TupleFailure, "dom" | "screenshot"> & {
+type ParkedCapture = Omit<
+  TupleCapture,
+  "dom" | "screenshot" | "pendingScreenshots" | "textSettingScreenshots"
+> & {
+  dom: string | Spilled;
+  screenshot: Buffer | Spilled;
+  pendingScreenshots?: ParkedPendingScreenshot[] | undefined;
+  textSettingScreenshots?: ParkedTextSettingScreenshot[] | undefined;
+};
+type ParkedFailure = Omit<
+  TupleFailure,
+  "dom" | "screenshot" | "pendingScreenshots"
+> & {
   dom?: string | Spilled | undefined;
   screenshot?: Buffer | Spilled | undefined;
+  pendingScreenshots?: ParkedPendingScreenshot[] | undefined;
 };
 
 /**
@@ -239,11 +281,24 @@ export type BrowserTuple = CaptureHooks & {
   invariants?: EffectiveInvariant[] | undefined;
   /** Decided brief assertion selectors for this state, resolved as marks. */
   briefSelectors?: string[] | undefined;
+  /** Approved-control targets to fingerprint in this state (`approvedLooks`). */
+  approvedLookTargets?:
+    | import("../approved/schema.js").ApprovedLookTarget[]
+    | undefined;
+  /** Discover every approvable control (`idiom approve --all`). */
+  approveAll?: boolean | undefined;
   project: Project;
   state: FlowState;
   viewport: SelectedViewport;
   colorScheme?: SelectedColorScheme | undefined;
   navigationUrl: string;
+  /**
+   * A Playwright-sourced state's tuples in this run, all captured from one
+   * run of its test. Absent outside a first capture attempt.
+   */
+  sourceBatch?:
+    | Array<{ viewport: SelectedViewport; colorScheme: SelectedColorScheme }>
+    | undefined;
   /** Absolute path of a Playwright storage state loaded into the context. */
   storageState?: string | undefined;
   /** Flow `target.loginUrl`: landing on it means the session expired. */
@@ -312,7 +367,10 @@ export interface BrowserSession {
 }
 
 export type BrowserLauncher = (
-  options?: CaptureHooks,
+  options?: CaptureHooks & {
+    /** The Idiom project's directory: where a Playwright-sourced state's test runs. */
+    projectDirectory?: string | undefined;
+  },
 ) => Promise<BrowserSession>;
 
 export type ElectronTuple = CaptureHooks & {
@@ -320,6 +378,12 @@ export type ElectronTuple = CaptureHooks & {
   invariants?: EffectiveInvariant[] | undefined;
   /** Decided brief assertion selectors for this state, resolved as marks. */
   briefSelectors?: string[] | undefined;
+  /** Approved-control targets to fingerprint in this state (`approvedLooks`). */
+  approvedLookTargets?:
+    | import("../approved/schema.js").ApprovedLookTarget[]
+    | undefined;
+  /** Discover every approvable control (`idiom approve --all`). */
+  approveAll?: boolean | undefined;
   project: Project;
   state: ElectronFlowState;
   viewport: SelectedViewport;

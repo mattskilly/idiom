@@ -65,6 +65,8 @@ export type ScorecardPair = {
 export type ScorecardSources = {
   runs: number;
   runRoots: string[];
+  /** Of `runs`, those kept from build worktrees. */
+  buildRuns: number;
   oldestRun?: string;
   ledgerEntries: number;
   learned: number;
@@ -104,6 +106,8 @@ export type Scorecard = {
 export type ScorecardInput = {
   runs: readonly DigestRecord[];
   runRoots: readonly string[];
+  /** Of `runs`, those kept from build worktrees. */
+  buildRuns?: number | undefined;
   ledger: readonly LedgerEntry[];
   learned: readonly LearnedEntry[];
   decisions: readonly IdentifiedDecision[];
@@ -496,6 +500,7 @@ export function buildScorecard(input: ScorecardInput): Scorecard {
     sources: {
       runs: runIds.size,
       runRoots: [...input.runRoots],
+      buildRuns: input.buildRuns ?? 0,
       ...(oldest === undefined
         ? {}
         : { oldestRun: new Date(oldest).toISOString() }),

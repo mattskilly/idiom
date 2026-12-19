@@ -6,8 +6,17 @@ import {
   type ArtifactTuple,
   writeTupleArtifacts,
 } from "../src/capture/artifacts.js";
-import { isSpilled, TupleSpill } from "../src/capture/spill.js";
-import type { ParkedResult, RetainedResult } from "../src/capture/types.js";
+import {
+  isSpilled,
+  readTupleHandoff,
+  TupleSpill,
+  writeTupleHandoff,
+} from "../src/capture/spill.js";
+import type {
+  ParkedResult,
+  RetainedResult,
+  TupleResult,
+} from "../src/capture/types.js";
 import {
   linkRecording,
   recordingKey,
@@ -114,14 +123,26 @@ test("a spilled tuple writes the same artifacts as an in-memory one", async () =
     fallbackTimestamp: "2026-11-28T00:00:00Z",
   };
   const memory = join(base, "memory");
+  const withPending = (): RetainedResult => ({
+    ...result(),
+    pendingScreenshots: [
+      { stepIndex: 2, screenshot: Buffer.from([137, 80, 78, 71, 7]) },
+      {
+        stepIndex: 2,
+        screenshot: Buffer.from([137, 80, 78, 71, 8]),
+        kind: "rest",
+      },
+    ],
+  });
   await writeTupleArtifacts({
     ...options,
     stagingDirectory: memory,
-    tuple: tuple(result()),
+    tuple: tuple(withPending()),
   });
   const spill = new TupleSpill(join(base, ".spill"));
-  const parked = result();
+  const parked = withPending();
   await spill.park("home\0wide\0light", parked);
+  expect(isSpilled(parked.pendingScreenshots?.[0]?.screenshot)).toBe(true);
   const disk = join(base, "disk");
   await writeTupleArtifacts({
     ...options,
@@ -132,6 +153,8 @@ test("a spilled tuple writes the same artifacts as an in-memory one", async () =
   expect(Object.keys(written)).toEqual(
     expect.arrayContaining([
       "home/wide/screenshot.png",
+      "home/wide/pending-2.png",
+      "home/wide/pending-2-rest.png",
       "home/wide/dom.html",
       "home/wide/axe.json",
     ]),
@@ -190,4 +213,47 @@ test("parked evidence loads back as the same JSON with every recording key", asy
   await spill.parkEvidence("late", late);
   expect(late.observations).toBe(observations);
   await expect(access(root)).rejects.toThrow();
+});
+
+test("a tuple result handed across processes reads back with payloads and recording keys", async () => {
+  const out = join(await directory(), "handoff");
+  const observations = linkRecording(
+    { schemaVersion: 1, elements: [] },
+    "recording-1",
+  ) as unknown as ObservationArtifact;
+  const pending = Buffer.from([137, 80, 78, 71, 9]);
+  const rest = Buffer.from([137, 80, 78, 71, 10]);
+  const captured = {
+    ...result(),
+    observations,
+    pendingScreenshots: [
+      { stepIndex: 3, screenshot: pending },
+      { stepIndex: 3, screenshot: rest, kind: "rest" },
+    ],
+  } as TupleResult;
+  await writeTupleHandoff(captured, out);
+  // Pending bytes travel as their own file, never inside result.json.
+  expect(await readFile(join(out, "pending-3.png"))).toEqual(pending);
+  expect(await readFile(join(out, "pending-3-rest.png"))).toEqual(rest);
+  // The pending list stays pending-only, as older readers expect.
+  expect(
+    JSON.parse(await readFile(join(out, "result.json"), "utf8"))
+      .pendingScreenshotSteps,
+  ).toEqual([3]);
+  expect(await readFile(join(out, "result.json"), "utf8")).not.toContain(
+    '"screenshot"',
+  );
+  const read = await readTupleHandoff(out);
+  expect(read.pendingScreenshots).toEqual([
+    { stepIndex: 3, screenshot: pending },
+    { stepIndex: 3, screenshot: rest, kind: "rest" },
+  ]);
+  expect(read).not.toHaveProperty("pendingScreenshotSteps");
+  expect(read).not.toHaveProperty("pendingRestScreenshotSteps");
+  expect(Buffer.isBuffer(read.screenshot)).toBe(true);
+  expect(read.screenshot).toEqual(captured.screenshot);
+  expect(read.dom).toBe("<main>héllo</main>");
+  expect(read.axe).toEqual(captured.axe);
+  expect(read.console).toEqual(captured.console);
+  expect(recordingKey(read.observations as object)).toBe("recording-1");
 });

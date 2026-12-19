@@ -30,6 +30,7 @@ import { checkpointLineageStatus } from "../src/review/catalog.js";
 import { validateProject } from "../src/validation.js";
 import { parseFindingBlocks } from "../src/verify/spec.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 const execute = promisify(execFile);
 const directories: string[] = [];
@@ -82,7 +83,13 @@ async function fixture(mode = "all", count = 2) {
       intent: [],
       setup: [],
       states: [
-        { id: "settings", description: "Settings page", url: "/", expect: {} },
+        {
+          id: "settings",
+          description: "Settings page",
+          url: "/",
+          expect: {},
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
       ],
     }),
   );

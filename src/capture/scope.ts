@@ -100,10 +100,12 @@ export function probeCoordinates(
   tuples: SelectedTuple[],
 ) {
   // Intermediate widths and stress profiles are layout-only: never probed.
+  // A Playwright-sourced state is captured inside its test: no probe pass.
   const enabled = tuples.filter(
     (tuple) =>
       tuple.viewport.intermediate !== true &&
       tuple.viewport.stress === undefined &&
+      !("source" in tuple.state && tuple.state.source !== undefined) &&
       (tuple.state.probe ?? project.checks.probe.enabled),
   );
   const intended: Coordinate[] = [];

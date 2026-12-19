@@ -1,6 +1,6 @@
 import { access, lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { parse, type TomlTable, type TomlValue } from "smol-toml";
 import type { StepSkill } from "../autobuild/setup.js";
@@ -22,6 +22,9 @@ import {
   verifierCommandForm,
   verifyStepNames,
 } from "../autobuild/wiring.js";
+import { ciRecipeProjects } from "../ci/gate-commands.js";
+import { CI_TARGETS, type CiProvider, ciRecipePins } from "../ci/recipes.js";
+import { shellQuote } from "../decisions/question.js";
 import {
   findOptionalProjectDirectory,
   resolveProjectArgument,
@@ -66,6 +69,10 @@ export const SURFACE_IDS = [
   "autobuild-implement",
   "autobuild-code-review",
   "github",
+  "ci-gitlab",
+  "ci-circleci",
+  "ci-bitbucket",
+  "ci-generic",
   "agents",
   "claude",
   "cursor",
@@ -120,6 +127,10 @@ const LABELS: Record<SurfaceId, string> = {
   "autobuild-implement": AUTOBUILD_SKILLS[1].label,
   "autobuild-code-review": AUTOBUILD_SKILLS[2].label,
   github: "GitHub workflow",
+  "ci-gitlab": "GitLab CI job",
+  "ci-circleci": "CircleCI job",
+  "ci-bitbucket": "Bitbucket Pipelines step",
+  "ci-generic": "CI script",
   agents: "Agent instruction (AGENTS.md)",
   claude: "Agent instruction (CLAUDE.md)",
   cursor: "Agent instruction (Cursor rule)",
@@ -132,6 +143,9 @@ const WIRE = "idiom init --wire";
 export const NOT_INITIALIZED_NOTICE =
   "No .idiom/project.json: Claude Code hooks and the Autobuild gate are inactive until you run idiom init.";
 const WORKFLOW_READ_LIMIT = 256 * 1024;
+// The Chromium step `idiom init --wire` used to write; the package's
+// npm-shrinkwrap.json nests Playwright under Idiom since 0.26.1.
+const HOISTED_PLAYWRIGHT_CLI = "idiom-cli/node_modules/playwright/cli.js";
 const OLD_GATE_COMMAND = "idiom check --gate --fail-on major";
 
 type Row = Omit<SurfaceEntry, "id" | "label">;
@@ -555,6 +569,17 @@ async function github(root: string): Promise<Row> {
     const file = await inspect(root, path);
     if (file.kind !== "file" || !usesIdiom(file.content)) continue;
     files.push(path);
+    if (stale === undefined && file.content.includes(HOISTED_PLAYWRIGHT_CLI)) {
+      stale = {
+        status: "stale",
+        path,
+        detail: `${path} installs Chromium from a Playwright path Idiom 0.26.1 and later no longer uses, so the step fails`,
+        fix: file.content.includes(markers("github")[0])
+          ? WIRE
+          : `resolve playwright/cli.js from node_modules/@mattskilly/idiom in ${path}, or ${WIRE}`,
+      };
+      continue;
+    }
     const old = oldPin(file.content);
     if (old === undefined || stale !== undefined) continue;
     let managed = false;
@@ -585,6 +610,120 @@ async function github(root: string): Promise<Row> {
     path: files[0],
     detail: `runs in ${files.join(", ")}`,
   };
+}
+
+/**
+ * `idiom init --ci` writes at the Git root; for a nested project that is
+ * the nearest ancestor with `.git` (an existence check, no Git process).
+ * Rows still show the file relative to the inspected project, like every
+ * other surface.
+ */
+async function repositoryRoot(root: string): Promise<string> {
+  for (let directory = root; ; directory = dirname(directory)) {
+    if (await exists(join(directory, ".git"))) return directory;
+    if (dirname(directory) === directory) return root;
+  }
+}
+
+const posix = (path: string) => path.split(sep).join("/");
+const projectName = (project: string) =>
+  project === "." ? "the repository root" : project;
+
+async function ciRecipe(
+  root: string,
+  base: string,
+  provider: CiProvider,
+): Promise<Row> {
+  const { path } = CI_TARGETS[provider];
+  const fix = `idiom init --ci ${provider}`;
+  const shown = posix(relative(root, join(base, path)));
+  const stat = await lstat(join(base, path)).catch(() => undefined);
+  if (stat === undefined)
+    return { status: "not-applicable", detail: `no ${shown}` };
+  if (!stat.isFile())
+    return {
+      status: "stale",
+      path: shown,
+      detail: `${shown} is not a regular file`,
+      fix: `check ${shown} by hand`,
+    };
+  if (stat.size > WORKFLOW_READ_LIMIT)
+    return {
+      status: "not-applicable",
+      path: shown,
+      detail: `${shown} is too large to read`,
+    };
+  const file = await inspect(base, path);
+  if (file.kind !== "file")
+    return { status: "not-applicable", detail: `no ${shown}` };
+  let span: ReturnType<typeof sectionSpan>;
+  try {
+    span = sectionSpan(file.content, markers(`ci-${provider}`));
+  } catch {
+    span = undefined; // Malformed markers: treated as hand-written.
+  }
+  const projects = ciRecipeProjects(file.content);
+  if (span === undefined && projects.length === 0)
+    return provider === "generic"
+      ? { status: "not-applicable", detail: `${shown} does not run Idiom` }
+      : {
+          status: "missing",
+          path: shown,
+          detail: `${shown} does not run Idiom`,
+          fix,
+        };
+  const project = posix(relative(base, root)) || ".";
+  if (projects.length > 0 && !projects.includes(project)) {
+    const names = projects.map(projectName).join(", ");
+    const gate =
+      project === "."
+        ? "idiom check --gate"
+        : `idiom --project ${shellQuote(project)} check --gate`;
+    return {
+      status: "missing",
+      path: shown,
+      detail: `${shown} runs Idiom for ${names}, not this project (${projectName(project)})`,
+      fix: span
+        ? `add a job that runs \`${gate}\` to ${shown} by hand; ${fix} would replace the one for ${names}`
+        : fix,
+    };
+  }
+  // The old pin that decides the fix: one in this project's section (rerun
+  // init), then a hand-written one (edit it), then one in another project's
+  // section (rerun init from that project).
+  const section = span ? file.content.slice(span.start, span.end) : "";
+  const owners = span ? ciRecipeProjects(section) : [];
+  const old = ciRecipePins(file.content).filter(({ pin }) =>
+    isNewer(IDIOM_VERSION, pin),
+  );
+  const inSection = (index: number) =>
+    span !== undefined && index >= span.start && index < span.end;
+  const owner = owners[0];
+  const handEdit = (pin: string) =>
+    `change ${pin} to ${IDIOM_VERSION} in ${shown}`;
+  const choice =
+    (owners.includes(project)
+      ? old.find(({ index }) => inSection(index))
+      : undefined) ??
+    old.find(({ index }) => !inSection(index)) ??
+    old[0];
+  if (choice !== undefined) {
+    let pinFix: string;
+    if (!inSection(choice.index) || owner === undefined)
+      pinFix = handEdit(choice.pin);
+    else if (owners.includes(project)) pinFix = fix;
+    else {
+      const ownerShown = posix(relative(root, join(base, owner))) || ".";
+      pinFix = `run \`${fix}\` from ${ownerShown}; the old pin is in that project's section of ${shown}`;
+    }
+    return {
+      status: "stale",
+      path: shown,
+      detail: `${shown} pins Idiom ${choice.pin} (current ${IDIOM_VERSION})`,
+      fix: pinFix,
+    };
+  }
+  return { status: "wired", path: shown, detail: `runs in ${shown}` };
 }
 
 // ── Agent instructions ───────────────────────────────────────────────────
@@ -1098,6 +1237,12 @@ export async function inspectSurfaces(
       return unreadable(path, error);
     }
   };
+  const repository = await repositoryRoot(root);
+  const ciGuard = (provider: CiProvider) =>
+    guard(
+      posix(relative(root, join(repository, CI_TARGETS[provider].path))),
+      () => ciRecipe(root, repository, provider),
+    );
   const autobuild = await readAutobuild(root);
   const installed =
     autobuild.kind === "absent"
@@ -1124,6 +1269,10 @@ export async function inspectSurfaces(
     verifier,
     landing,
     workflow,
+    gitlab,
+    circleci,
+    bitbucket,
+    script,
     instructions,
     plugin,
     projectHook,
@@ -1136,6 +1285,10 @@ export async function inspectSurfaces(
       autobuildLanding(autobuild, features, upgrade),
     ),
     guard(".github/workflows", () => github(root)),
+    ciGuard("gitlab"),
+    ciGuard("circleci"),
+    ciGuard("bitbucket"),
+    ciGuard("generic"),
     agentInstructions(root),
     guard("Claude Code settings", () => claudePlugin(context)),
     guard(CLAUDE_HOOK_PATH, () => claudeHook(context)),
@@ -1155,6 +1308,10 @@ export async function inspectSurfaces(
     "autobuild-verifier": verifier,
     "autobuild-landing": landing,
     github: workflow,
+    "ci-gitlab": gitlab,
+    "ci-circleci": circleci,
+    "ci-bitbucket": bitbucket,
+    "ci-generic": script,
     ...instructions,
     "claude-plugin": plugin,
     "claude-hook": projectHook,

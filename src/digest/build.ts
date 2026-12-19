@@ -7,7 +7,7 @@ import {
   readAttributionRecord,
 } from "../attribution/record.js";
 import type { IdentifiedDecision } from "../decisions/attribution.js";
-import { readIdentifiedDecisions } from "../decisions/log.js";
+import { readNamedIdentifiedDecisions } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { storedRunsNewestFirst } from "../review/artifacts.js";
 import { mergeImpactReasons } from "../review/issues.js";
@@ -459,7 +459,8 @@ export async function digestFlows(options: {
   since?: string | undefined;
 }): Promise<DigestFlow[]> {
   const { projectDirectory } = await validateProjectConfiguration(options);
-  const effectiveDecisions = await readIdentifiedDecisions(projectDirectory);
+  const effectiveDecisions =
+    await readNamedIdentifiedDecisions(projectDirectory);
   const records = await loadFlowRecords(
     resolve(projectDirectory, ".idiom", "reports"),
   );

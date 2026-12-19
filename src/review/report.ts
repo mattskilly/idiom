@@ -41,6 +41,7 @@ import {
   type ReportCoverage,
   renderCoverageMarkdown,
 } from "../report/coverage.js";
+import { reviewHint } from "../report/review-hint.js";
 import type { DesignDriftEvidence, Finding } from "../schemas/finding.js";
 import type { RuleOverride } from "../schemas/rules.js";
 import type { UnruledDecision } from "../schemas/ruling.js";
@@ -78,6 +79,16 @@ export type ReviewOutcome =
   | { kind: "deterministic-only" }
   | { kind: "quick"; targets: string[] }
   | { kind: "degraded"; reason: string };
+
+/**
+ * A finding's pending-phase screenshots (`pending-<n>.png`): the busy state
+ * its tuple's own screenshot does not show, so they are listed as evidence.
+ */
+export function pendingPhaseShots(finding: Finding): string[] {
+  return finding.evidence.screenshots.filter((path) =>
+    /(?:^|\/)pending-\d+\.png$/.test(path),
+  );
+}
 
 export function fallbackSentence(fallback: OutcomeFallback): string {
   return `Model layer completed using fallback provider ${fallback.to} after ${fallback.from} failed: ${fallback.reason}.`;
@@ -350,7 +361,16 @@ export const DEFERRED_DECISION_LEGEND =
 export const MATERIAL_DECISION_NOTE =
   "Actionable findings above are recorded in findings.json and can be passed to `idiom decide --finding <id>`.";
 
+/** The coverage line of a live run whose stopped workers left states unjudged. */
+export function unjudgedStatesLine(labels: string[]): string {
+  return labels.length === 1
+    ? `Coverage: 1 state was not judged because its worker stopped first: ${labels[0]}.`
+    : `Coverage: ${labels.length} states were not judged because their workers stopped first: ${labels.join(", ")}.`;
+}
+
 export function renderReport(options: {
+  /** Project review only; standalone quick findings never enter its catalog. */
+  reviewRunId?: string | undefined;
   interactionContract?: InteractionContract | undefined;
   humanFound?: HumanFoundSummary | undefined;
   now?: Date | undefined;
@@ -397,6 +417,8 @@ export function renderReport(options: {
   kindSeverities?: KindSeverity[] | undefined;
   /** Set when the run was interrupted and check reviewed what finished. */
   incomplete?: ReportIncomplete | undefined;
+  /** Live runs: states a stopped worker never finished. */
+  unjudgedStates?: string[] | undefined;
 }): string {
   const axisAware = options.tuples.some((tuple) => tuple.colorSchemeAxis);
   const truncatedReferencesLines =
@@ -431,6 +453,9 @@ export function renderReport(options: {
     ...(options.incomplete === undefined
       ? []
       : [...incompleteBanner(options.incomplete).map(text), ""]),
+    ...((options.unjudgedStates ?? []).length === 0
+      ? []
+      : [text(unjudgedStatesLine(options.unjudgedStates ?? [])), ""]),
     ...(options.interactionContract
       ? [interactionContractMarkdown(options.interactionContract), ""]
       : []),
@@ -448,6 +473,30 @@ export function renderReport(options: {
     `${options.findings.length} actionable finding${options.findings.length === 1 ? "" : "s"}. Each finding is reported independently; no aggregate rating is produced.`,
     "",
   ];
+  const acknowledgedIds = new Set(
+    [...options.findings, ...(options.deferred ?? [])]
+      .filter((finding) => finding.acknowledgement !== undefined)
+      .map((finding) => finding.id),
+  );
+  const decidable =
+    options.findings.some((finding) => finding.acknowledgement === undefined) ||
+    (options.deferred ?? []).some(
+      (finding) =>
+        !finding.acknowledgement &&
+        options.deferredDecisionTargets?.has(finding.id),
+    ) ||
+    (options.groups ?? [])
+      .filter(isRepeated)
+      .some((group) =>
+        group.members.some(
+          (member) =>
+            !acknowledgedIds.has(member.id) &&
+            (!member.deferred ||
+              options.deferredDecisionTargets?.has(member.id)),
+        ),
+      );
+  if (options.reviewRunId !== undefined && decidable)
+    lines.push(reviewHint(options.reviewRunId, { markdown: true }), "");
   lines.push(
     ...repeatedFindingsMarkdown(options.groups ?? [], [
       ...options.findings,
@@ -672,6 +721,9 @@ export function renderReport(options: {
                 "",
               ]
             : []),
+          ...(finding.evidence.approvedLook
+            ? approvedLookMarkdown(finding.evidence.approvedLook)
+            : []),
           `Layer: ${finding.layer}${finding.basisDetails?.kind === "judged" && finding.basisDetails.confidence !== undefined ? ` · Confidence: ${finding.basisDetails.confidence}` : ""}`,
           "",
           ...(kindSeverity === undefined
@@ -740,9 +792,12 @@ export function renderReport(options: {
               "json",
             ),
           );
-        const extras = (finding.evidence.artifacts ?? []).filter(
-          (path) => !finding.evidence.screenshots.includes(path),
-        );
+        const extras = [
+          ...pendingPhaseShots(finding),
+          ...(finding.evidence.artifacts ?? []).filter(
+            (path) => !finding.evidence.screenshots.includes(path),
+          ),
+        ];
         if (extras.length > 0)
           lines.push(
             `Evidence: ${extras.map((path) => `[${path}](${path})`).join(" · ")}`,
@@ -940,6 +995,21 @@ export async function writeReport(
 }
 
 /** The finding line for a design-drift comparison: a region or a property. */
+/** One `property: before → after` line per change, then the crop pair. */
+function approvedLookMarkdown(
+  evidence: NonNullable<Finding["evidence"]["approvedLook"]>,
+): string[] {
+  return [
+    ...evidence.changes.map(
+      (change) =>
+        `- ${text(change.part === undefined ? change.property : `${change.part} ${change.property}`)}: ${text(change.before)} → ${text(change.after)}`,
+    ),
+    ...(evidence.changes.length ? [""] : []),
+    ...(evidence.crops ?? []).map((crop) => `[${crop.label}](${crop.path})`),
+    ...(evidence.crops?.length ? [""] : []),
+  ];
+}
+
 export function driftLine(drift: DesignDriftEvidence): string {
   if (drift.region)
     return `Region ${drift.region.id} · covers: ${drift.region.elements.length ? drift.region.elements.map((selector) => `\`${text(selector)}\``).join(", ") : "no single element"} · offset ${drift.region.offset}px`;

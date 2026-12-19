@@ -60,6 +60,7 @@ import {
   hiddenOkMarks,
   jumpOkMarks,
   legibilityOptions,
+  revealedLegibilityOptions,
 } from "../src/schemas/project.js";
 
 const directory = fileURLToPath(
@@ -378,14 +379,27 @@ export async function reviewStates(
             ...observations,
             explanations: explanations.evidence(),
           };
-        if ((options.probe || options.focusSweep) && observations.version === 2)
-          observations = {
-            ...observations,
-            focusVisible: await sweepFocusVisible(page, {
-              maxStops: settings.probe.maxControls,
-              ignore: [...settings.focusVisible.ignore, ...settings.probe.skip],
-            }),
-          };
+        if (
+          (options.probe || options.focusSweep) &&
+          observations.version === 2
+        ) {
+          const { pageChanged: _, ...swept } = await sweepFocusVisible(page, {
+            maxStops: settings.probe.maxControls,
+            ignore: [...settings.focusVisible.ignore, ...settings.probe.skip],
+            keyboardTrap: {
+              enabled: settings.keyboardTrap.enabled,
+              ignore: [...settings.keyboardTrap.ignore, ...settings.probe.skip],
+            },
+            focusObscured: {
+              enabled: settings.focusObscured.enabled,
+              ignore: [
+                ...settings.focusObscured.ignore,
+                ...settings.probe.skip,
+              ],
+            },
+          });
+          observations = { ...observations, ...swept };
+        }
         if (options.probe && observations.version === 2) {
           const probe = await probeControls({
             failureReplay: settings.failure,
@@ -405,6 +419,7 @@ export async function reviewStates(
               revealedObserver({
                 tokens: { status: "not-configured" },
                 marks: checkMarks(settings),
+                legibility: revealedLegibilityOptions(settings),
               }),
             ),
             ...dismissalProbeOptions(settings.probe, options.explicitDismiss),

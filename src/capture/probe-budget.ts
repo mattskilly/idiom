@@ -11,6 +11,124 @@ export const STATE_BUDGET_EXPIRED = "state budget";
 export const CAPTURE_LIFETIME_EXPIRED = "capture.maxMinutes";
 /** The clicks left the rest of the state's time to its held replays. */
 export const HELD_REPLAY_RESERVE = "held replay reserve";
+
+/**
+ * What a full restore in this state is expected to cost: the longest one
+ * measured here; before one is measured, the state's measured reach (its
+ * steps plus settle, which a restore repeats); with neither, 0. Never above
+ * the restore bound (`restoreBudgetMs`).
+ */
+export function restoreEstimateMs(input: {
+  restoreBudgetMs: number;
+  longestRestoreMs?: number | undefined;
+  reachMs?: number | undefined;
+}): number {
+  return Math.min(
+    input.restoreBudgetMs,
+    Math.max(0, input.longestRestoreMs ?? input.reachMs ?? 0),
+  );
+}
+
+/**
+ * The least state time a held replay needs to start: its restore estimate
+ * (`restoreMs`), hold and settle (three delays) plus one control's timeout.
+ * The replay spends its restore inside the same deadline, so a start check
+ * without it let a replay start and then read "held replay timed out".
+ * Below it the replay reads "not reached: probe budget".
+ */
+export function heldReplayStartMinMs(input: {
+  delayMs: number;
+  controlTimeoutMs: number;
+  restoreMs: number;
+}): number {
+  return 3 * input.delayMs + input.controlTimeoutMs + input.restoreMs;
+}
+
+/**
+ * The state time the clicks leave to the held replays (`budgetMs` is the
+ * time granted for the clicks and replays, after setup): the smaller of 30%
+ * of the budget and two replays' worth, but never less than the replay's
+ * start minimum plus one worst-case click (`controlTimeoutMs + waitMs`).
+ * The clicks check the reserve before each click, so the last click still
+ * runs inside it; without the floor a slow click eats the replay's start.
+ * A budget below the start minimum can't start a replay at all, so no
+ * reserve is kept and the clicks use all of it.
+ *
+ * Worked examples (restore estimate 0; an estimate R adds R to the start
+ * minimum, the floor and each replay's worth):
+ *
+ * Budget 40000, delay 1500, control 5000, wait 1500. The
+ * start minimum is 3×1500 + 5000 = 9500; the old reserve min(0.3×40000,
+ * 2×9500) = 12000 left a click only 2500 ms. Now the reserve is
+ * max(12000, 9500 + 5000 + 1500) = 16000, so a click may take 6500 ms.
+ *
+ * Budget 8000, same timing, wait 350. 8000 < 9500, so the
+ * reserve is 0. The floor would have been 9500 + 5000 + 350 = 14850,
+ * stopping the clicks after the first one for a replay that still could
+ * not start.
+ */
+export function heldReplayReserveMs(input: {
+  budgetMs: number;
+  delayMs: number;
+  controlTimeoutMs: number;
+  restoreMs: number;
+  waitMs: number;
+  failureFeedbackWithinMs?: number | undefined;
+}): number {
+  const startMin = heldReplayStartMinMs(input);
+  if (input.budgetMs < startMin) return 0;
+  const failureExtras =
+    input.failureFeedbackWithinMs === undefined
+      ? 0
+      : input.failureFeedbackWithinMs + input.controlTimeoutMs;
+  const proportional = Math.min(
+    0.3 * input.budgetMs,
+    2 * (startMin + failureExtras),
+  );
+  return Math.max(
+    proportional,
+    startMin + input.controlTimeoutMs + input.waitMs,
+  );
+}
+
+/**
+ * Whether the clicks stop now and leave the rest of the state's time to the
+ * held replays. The reserve is sized from the time granted for the clicks
+ * and replays after setup (`availableMs`), so a grant setup has already cut
+ * below the replay's start minimum keeps no reserve. It applies only while
+ * a replay the held phase will actually run is pending, and only while one
+ * can still start: once `remainingMs` is below the start minimum the replay
+ * reads "not reached: probe budget" anyway, so the clicks keep going. A
+ * pending full restore before the next click (`restorePendingMs`) runs on
+ * its own deadline and would eat the replay's time, so it raises the
+ * threshold while it is pending. `restoreMs` is the replay's own restore
+ * estimate, counted in its start minimum.
+ */
+export function heldReserveHolds(input: {
+  /** A replay the held phase will run (not held or owned elsewhere). */
+  pending: boolean;
+  /** The state's grant minus the state time spent before the clicks. */
+  availableMs: number;
+  /** The state time left now. */
+  remainingMs: number;
+  /** The expected cost of a full restore before the next click, else 0. */
+  restorePendingMs: number;
+  /** The replay's own restore estimate (see `restoreEstimateMs`). */
+  restoreMs: number;
+  delayMs: number;
+  controlTimeoutMs: number;
+  waitMs: number;
+  failureFeedbackWithinMs?: number | undefined;
+}): boolean {
+  if (!input.pending) return false;
+  const reserve = heldReplayReserveMs({
+    ...input,
+    budgetMs: Math.max(0, input.availableMs),
+  });
+  if (reserve === 0) return false;
+  if (input.remainingMs < heldReplayStartMinMs(input)) return false;
+  return input.remainingMs < reserve + input.restorePendingMs;
+}
 /** Nested menu items share one small budget, and it ran out. */
 export const NESTED_MENU_BUDGET = "nested-menu budget";
 /** An unexpected error ended the state's probe. */

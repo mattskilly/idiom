@@ -70,6 +70,8 @@ export function revealedTuples(tuple: CheckTuple): RevealedTuple[] {
         ...tuple,
         observations: { ...revealed.observations, probe: undefined },
         screenshotPath: undefined,
+        pendingScreenshots: undefined,
+        pendingRestScreenshots: undefined,
         timelines: undefined,
         filmstrips: undefined,
         axe: undefined,

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { readDecisionLogEntries } from "../decisions/log.js";
+import { readNamedDecisionLogEntries } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import type { RulingResolution } from "../schemas/ruling.js";
 import { parseRulingBlocks, renderRulingBlock } from "./law.js";
@@ -12,7 +12,9 @@ export async function effectiveLaw(
   const law = parseRulingBlocks(source);
   const resolutions = [...law.resolutions];
   const added: RulingResolution[] = [];
-  for (const entry of await readDecisionLogEntries(stateProjectDirectory)) {
+  for (const entry of await readNamedDecisionLogEntries(
+    stateProjectDirectory,
+  )) {
     if (entry.decision !== "ruling") continue;
     const next = entry.resolution;
     const existing = resolutions.find(

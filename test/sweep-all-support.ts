@@ -2,6 +2,7 @@ import { readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { productionFixture } from "./production-support.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 export async function productFixture(directories: string[]) {
   const { directory, project } = await productionFixture();
@@ -30,7 +31,15 @@ export async function productFixture(directories: string[]) {
         setup: [],
         intent: [],
         viewports: id === "alpha" ? ["desktop", "mobile"] : ["desktop"],
-        states: [{ id: "home", description: "Home", url: "/", expect: {} }],
+        states: [
+          {
+            id: "home",
+            description: "Home",
+            url: "/",
+            expect: {},
+            loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+          },
+        ],
       }),
     );
   return directory;

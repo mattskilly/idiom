@@ -586,6 +586,23 @@ test("low probe reach is an advisory condition: recorded and listed, never filed
   expect(
     fromProbeCoverage({ mode: "gate", flow: "checkout", reach: undefined }),
   ).toBeUndefined();
+  // Zero reach judged nothing: an unjudged verdict, never advisory or breaking.
+  const zero = fromProbeCoverage({
+    mode: "gate",
+    flow: "checkout",
+    reach: { reached: 0, candidates: 98, routesProbed: 0, routes: 3 },
+  }) as Condition;
+  expect(zero).toMatchObject({
+    key: "probe:checkout",
+    subcause: "probe-not-judged",
+    verdict: "unjudged",
+    fix: "re-run on an idle host, or raise checks.probe.flowBudgetMs (or --probe-budget <ms>)",
+  });
+  expect(zero.advisory).toBeUndefined();
+  expect(zero.what).toMatch(
+    /^not judged: the interaction probe reached none of 98 controls; probe-dependent rules not judged: dead-control, /,
+  );
+  expect(breakingConditions([zero])).toEqual([]);
   expect(probeCleared({ flow: "checkout", reach: low })).toEqual([]);
   expect(probeCleared({ flow: "checkout", reach: ok })).toEqual([
     { key: "probe:checkout" },

@@ -1,9 +1,17 @@
+import type {
+  ApprovedFile,
+  ApprovedLookConfig,
+  ApprovedLookObservation,
+} from "../approved/schema.js";
 import type { ServerLogLine } from "../capture/server-log.js";
 import type { ConsoleRecord, ExpectationMismatch } from "../capture/types.js";
 import type { LoadedDesign } from "../design/types.js";
 import type { InteractionInventory } from "../interaction-contract/schema.js";
 import type { DesignDriftConfig } from "../schemas/design.js";
-import type { DesignDriftEvidence } from "../schemas/finding.js";
+import type {
+  ApprovedLookEvidence,
+  DesignDriftEvidence,
+} from "../schemas/finding.js";
 import type { EffectiveInvariant } from "../schemas/invariant.js";
 import type { ColorScheme, ContentKind } from "../schemas/project.js";
 import type { FindingSeverity } from "../schemas/severity.js";
@@ -124,6 +132,11 @@ export const deterministicCheckIds = [
   "invented-content",
   "component-content",
   "a11y-tree-change",
+  "keyboard-trap",
+  "focus-obscured",
+  "row-align",
+  "oversized-control",
+  "approved-look",
 ] as const;
 
 export type DeterministicCheckId = (typeof deterministicCheckIds)[number];
@@ -965,6 +978,18 @@ export type ProbeArtifact = {
     | undefined;
   /** Present only for third-party (quick review) probes. */
   safety?: ProbeSafetyLedger | undefined;
+  /**
+   * The factor the probe's per-control waits were scaled by, measured from
+   * how slowly the page ran (at most 4); absent = 1.
+   */
+  slowdown?: number | undefined;
+  /**
+   * Requests the probe's clicks saw: how many were attributed (to the click
+   * or to the background) by their CDP initiator chain, and how many by the
+   * in-page timing-window fallback (initiator missing or truncated, no CDP
+   * session, or instrumentation installed after the page's scripts).
+   */
+  attribution?: { byInitiator: number; byWindow: number } | undefined;
   /** Read-only enumeration used to allocate this flow before any clicks. */
   candidates?: import("../capture/probe.js").ProbeCandidate[] | undefined;
   /** Control identity → rendered fingerprint, the build gate's reference. */
@@ -1579,6 +1604,60 @@ export type RaggedRowObservation = {
   shortest: string;
 };
 
+/** The kind of control row-align compares across sibling rows. */
+export type RowControlKind =
+  | "text"
+  | "select"
+  | "switch"
+  | "checkbox"
+  | "button"
+  | "swatch";
+
+/** One row of a row-align group. */
+export type RowAlignRow = {
+  selector: string;
+  /** 0-based index among the group's rows, top to bottom. */
+  index: number;
+  height: number;
+  /** Visual lines the row's controls occupy (1 = all on one line). */
+  lines: number;
+};
+
+/** The j-th control of one kind, across the rows that hold one. */
+export type RowAlignSlot = {
+  kind: RowControlKind;
+  /** 0-based: the j-th control of this kind in each row. */
+  ordinal: number;
+  /** Start edge (left in ltr, right in rtl) relative to the row's content-box start, CSS px. */
+  starts: Array<{ row: number; control: string; start: number }>;
+};
+
+/** Repeated sibling rows (same parent, same tag) holding the same kinds of control. */
+export type RowAlignObservation = {
+  parent: string;
+  /** Rows in the group (after exemptions). */
+  rows: RowAlignRow[];
+  /** Only slots held by at least 3 rows whose starts spread by more than 0.5px. */
+  slots: RowAlignSlot[];
+};
+
+/** A switch, checkbox or radio and the size of the part it draws. */
+export type OversizedControlObservation = {
+  selector: string;
+  kind: "switch" | "checkbox" | "radio";
+  /** The drawn part's size, CSS px. */
+  width: number;
+  height: number;
+  /** What was measured: the control's own box, a drawn descendant or sibling, a pseudo-element, its content box, or the glyph a native checkbox or radio draws inside a larger box. */
+  measured: "self" | "part" | "pseudo" | "content" | "glyph";
+  /** The control's border box height (the hit area), CSS px. */
+  boxHeight: number;
+  /** Nearest ancestor holding at least 3 controls of this kind; absent when none. */
+  container?: string | undefined;
+  /** Median drawn height of the other same-kind controls in `container`. */
+  siblingMedian?: number | undefined;
+};
+
 /** Text partly covered by an opaque element painted above it. */
 export type TextOcclusionObservation = {
   text: string;
@@ -1882,6 +1961,54 @@ export type FocusVisibleObservation = {
   proxy?: string | undefined;
 };
 
+/** A Tab cycle smaller than the page that neither Escape nor a close control leaves. */
+export type KeyboardTrapObservation = {
+  elapsedMs?: number | undefined;
+  /** Selector of the cycle's nearest common ancestor. */
+  container: string;
+  /** The container's accessible name or role label, at most 80 chars. */
+  name: string;
+  rect: Rect;
+  /** Up to ten cycle members. */
+  members: Array<{ selector: string; name: string }>;
+  /** Elements in the cycle. */
+  size: number;
+  /** Tabbable elements on the page outside the cycle. */
+  outside: number;
+  /** Tab presses from the state's start that enter the cycle. */
+  entryTabs: number;
+  /** The full key presses to the cycle, when more than Tab; see `keys`. */
+  entryKeys?: string | undefined;
+  /** Presses tried in each direction without leaving. */
+  presses: number;
+  /** What Escape did: nothing, or focus stayed in the cycle. */
+  escape: "no-effect" | "stays-inside";
+};
+
+/** A keyboard focus stop entirely covered by other painted content. */
+export type FocusObscuredObservation = {
+  elapsedMs?: number | undefined;
+  selector: string;
+  name: string;
+  rect: Rect;
+  /** Tab presses from the state's start that reproduce it. */
+  tabs: number;
+  /**
+   * The full key presses from the state's start, when reaching the control
+   * took more than Tab (after a focus cycle the sweep released with Escape or
+   * Shift+Tab). Absent for a Tab-only path.
+   */
+  keys?: string | undefined;
+  scroll: { x: number; y: number };
+  coveredBy: {
+    selector: string;
+    name: string;
+    position: "fixed" | "sticky" | "absolute";
+  };
+  /** In-viewport sample points, all covered. */
+  samples: number;
+};
+
 export type LineLengthObservation = {
   selector: string;
   /** Maximum grapheme count on a measured rendered text line. */
@@ -2044,6 +2171,110 @@ export type ShellVisibilityObservation = {
 /** An element marked `data-assumed`: content a person still has to supply. */
 export type AssumedContentObservation = { selector: string; text: string };
 
+/** Pending phases recorded per state, the primary (submit) one included. */
+export const PENDING_MAX_PHASES = 3;
+
+/** The web step whose request a pending phase held. */
+export type PendingStepAction = "click" | "press" | "fill" | "select";
+
+/** Fields every pending phase carries, observed or not. */
+type PendingPhaseBase = {
+  /** 1-based web step that sent the held request. */
+  stepIndex: number;
+  requests: Array<{ method: string; path: string }>;
+  /** The step's action; absent in pre-release single-phase captures. */
+  action?: PendingStepAction | undefined;
+  /** The step's selector; absent in pre-release single-phase captures. */
+  selector?: string | undefined;
+  /** The state's last own click or key press (its submit). */
+  primary?: boolean | undefined;
+};
+
+/**
+ * A state's step observed while its request was held unanswered: a pending
+ * phase. The nested observation carries neither a probe nor its own pending
+ * phases; its `screenshot` is the geometry of `pending-<stepIndex>.png`.
+ */
+export type PendingPhase =
+  | (PendingPhaseBase & {
+      status: "observed";
+      observation: ObservationArtifactV2;
+      /** The tuple-directory file of the pending screenshot, when one was taken. */
+      screenshot?: string | undefined;
+      /** Why no pending screenshot was taken. */
+      screenshotReason?: string | undefined;
+      /**
+       * The page just before this step, the phase's comparison baseline;
+       * absent in older captures. Its `screenshot` is the geometry of
+       * `restScreenshot` when one was taken.
+       */
+      rest?: ObservationArtifactV2 | undefined;
+      /** Why no rest observation was taken. */
+      restReason?: string | undefined;
+      /**
+       * The tuple-directory file of the rest screenshot, the phase's
+       * before-evidence.
+       */
+      restScreenshot?: string | undefined;
+      /** Why no rest screenshot was taken. */
+      restScreenshotReason?: string | undefined;
+    })
+  | (PendingPhaseBase & {
+      status: "unavailable";
+      reason: string;
+    });
+
+/**
+ * A user text setting the capture re-observes a state under: WCAG 2.2 1.4.12
+ * text spacing, or 1.4.4 resize text (root font size 200%).
+ */
+export type TextSetting = "spacing" | "resize";
+
+/**
+ * A state re-observed under a user text setting, after its saved evidence
+ * and before the probe. The nested observation carries no probe, pending
+ * phases or text settings of its own; its `screenshot` is the geometry of
+ * `text-spacing.png` or `text-resize.png`. `elapsedMs` is the pass's wall time.
+ */
+export type TextSettingObservation =
+  | {
+      setting: TextSetting;
+      status: "observed";
+      elapsedMs: number;
+      observation: ObservationArtifactV2;
+      /** The tuple-directory file of the setting's screenshot, when one was taken. */
+      screenshot?: string | undefined;
+      /** Why no screenshot was taken. */
+      screenshotReason?: string | undefined;
+    }
+  | {
+      setting: TextSetting;
+      status: "unavailable";
+      elapsedMs: number;
+      reason: string;
+    };
+
+/** Every pending phase an observation records (legacy single phase included). */
+export function pendingPhasesOf(
+  observations: ObservationArtifact | undefined,
+): PendingPhase[] {
+  if (observations?.version !== 2) return [];
+  if (observations.pendingPhases !== undefined)
+    return observations.pendingPhases;
+  return observations.pendingPhase === undefined
+    ? []
+    : [observations.pendingPhase];
+}
+
+/** A cross-origin iframe the focus sweep could not enter. */
+export type FocusFrameNotJudged = {
+  selector: string;
+  /** title, name or id; empty when it has none. */
+  name: string;
+  /** The frame's origin, or "opaque" (sandboxed or unparseable). */
+  origin: string;
+};
+
 export type ObservationArtifactV2 = Omit<
   ObservationArtifactV1,
   "version" | "elements"
@@ -2070,6 +2301,12 @@ export type ObservationArtifactV2 = Omit<
   invariants?: InvariantObservation[] | undefined;
   shellVisibility?: ShellVisibilityObservation | undefined;
   probe?: ProbeArtifact | undefined;
+  /** Steps observed while their requests were held; absent when none was. */
+  pendingPhases?: PendingPhase[] | undefined;
+  /** Legacy (pre-release #534 captures): one submit step's pending phase. */
+  pendingPhase?: PendingPhase | undefined;
+  /** The state re-observed under user text settings; absent when no pass ran. */
+  textSettings?: TextSettingObservation[] | undefined;
   explanations?: ExplanationArtifact | undefined;
   motion?: MotionArtifact | undefined;
   selectionGroups?: SelectionGroupObservation[] | undefined;
@@ -2123,6 +2360,12 @@ export type ObservationArtifactV2 = Omit<
   componentContents?: GeometryScan<ComponentContentObservation> | undefined;
   /** The compact accessibility tree; absent in captures that predate it or with checks.a11yTree off. */
   a11yTree?: A11yTreeObservation | undefined;
+  /** Approved controls measured in this state; absent when none is approved, or in older captures. */
+  approvedLooks?: ApprovedLookObservation[] | undefined;
+  /** Every approvable control; only in `idiom approve --all` captures. */
+  approvedLookDiscovery?:
+    | import("../approved/schema.js").ApprovedLookDiscovery
+    | undefined;
   /** Absent in captures that predate the heading-rhythm scan (or when disabled). */
   headingRhythms?: GeometryScan<HeadingRhythmObservation> | undefined;
   /** Absent in captures that predate the type-legibility scan (or when disabled). */
@@ -2131,6 +2374,10 @@ export type ObservationArtifactV2 = Omit<
   numericColumns?: GeometryScan<NumericColumnObservation> | undefined;
   /** Absent in captures that predate the ragged-row scan (or when disabled). */
   raggedRows?: GeometryScan<RaggedRowObservation> | undefined;
+  /** Absent in captures that predate the row-align scan (or when disabled). */
+  rowAligns?: GeometryScan<RowAlignObservation> | undefined;
+  /** Absent in captures that predate the oversized-control scan (or when disabled). */
+  oversizedControls?: GeometryScan<OversizedControlObservation> | undefined;
   /** Absent in captures that predate the text-occlusion pass (or when disabled). */
   textOcclusions?: TextOcclusionObservation[] | undefined;
   /** Absent when the scrollbar measurement did not run (older, Electron, disabled). */
@@ -2162,6 +2409,16 @@ export type ObservationArtifactV2 = Omit<
   fonts?: FontObservation | undefined;
   links?: GeometryScan<LinkObservation> | undefined;
   focusVisible?: GeometryScan<FocusVisibleObservation> | undefined;
+  /** Absent in captures that predate the keyboard trap test. */
+  keyboardTrap?: GeometryScan<KeyboardTrapObservation> | undefined;
+  /** Absent in captures that predate the focus-obscured hit test. */
+  focusObscured?: GeometryScan<FocusObscuredObservation> | undefined;
+  /**
+   * Visible cross-origin iframes the focus sweep could not enter, so their
+   * controls were not judged. Absent when there were none, and in captures
+   * that predate it.
+   */
+  focusFramesNotJudged?: FocusFrameNotJudged[] | undefined;
   /** Absent in captures that predate the selection outline scan. */
   selectionOutlines?: GeometryScan<SelectionOutlineObservation> | undefined;
   lineLengths?: GeometryScan<LineLengthObservation> | undefined;
@@ -2230,6 +2487,7 @@ export type FindingCandidate = {
   allowRemoval?: boolean | undefined;
   fix?: string | undefined;
   designDrift?: DesignDriftEvidence | undefined;
+  approvedLook?: ApprovedLookEvidence | undefined;
   category: DeterministicCheckId;
   severity: FindingSeverity;
   rule: string;
@@ -2291,6 +2549,15 @@ export type CheckTuple = {
   metadataPath: string;
   screenshotPath?: string | undefined;
   screenshotGeometry?: ScreenshotGeometry | undefined;
+  /** Pending-phase screenshots by 1-based step index (report-relative paths). */
+  pendingScreenshots?: Record<string, string> | undefined;
+  /**
+   * Rest screenshots by 1-based step index (report-relative paths); absent
+   * from `from` states in captures older than file-485.
+   */
+  pendingRestScreenshots?: Record<string, string> | undefined;
+  /** Text-setting screenshots by setting (report-relative paths). */
+  textSettingScreenshots?: Partial<Record<TextSetting, string>> | undefined;
   artifactPaths: string[];
   commit: string;
   createdAt: string;
@@ -2393,6 +2660,8 @@ export type ChecksConfig = {
   fonts?: { enabled: boolean } | undefined;
   links?: LinksConfig | undefined;
   focusVisible?: { enabled: boolean; ignore: string[] } | undefined;
+  keyboardTrap?: { enabled: boolean; ignore: string[] } | undefined;
+  focusObscured?: { enabled: boolean; ignore: string[] } | undefined;
   lineLength?: { enabled: boolean; max: number } | undefined;
   orphanWord?: { enabled: boolean; maxChars: number } | undefined;
   nestedBorder?: { enabled: boolean } | undefined;
@@ -2410,6 +2679,8 @@ export type ChecksConfig = {
   typeLegibility?: { enabled: boolean } | undefined;
   numericAlign?: { enabled: boolean } | undefined;
   raggedRow?: { enabled: boolean } | undefined;
+  rowAlign?: { enabled: boolean; tolerance: number } | undefined;
+  oversizedControl?: { enabled: boolean; maxHeight: number } | undefined;
   textOcclusion?: { enabled: boolean } | undefined;
   controlGap?:
     | {
@@ -2447,6 +2718,9 @@ export type ChecksConfig = {
   layoutShift?: { enabled: boolean; max: number } | undefined;
   interactionShift?: { enabled: boolean; minDistance: number } | undefined;
   designDrift?: DesignDriftConfig | undefined;
+  approvedLook?: ApprovedLookConfig | undefined;
+  /** The committed approved looks (`.idiom/approved/`); undefined judges none. */
+  approvedLooks?: ApprovedFile[] | undefined;
   /** Decided design briefs, judged by brief-mismatch; undefined judges none. */
   briefs?: import("../brief/assertions.js").BriefCheck[] | undefined;
   /** Recorded `decide --choose` answers, applied where design references disagree. */

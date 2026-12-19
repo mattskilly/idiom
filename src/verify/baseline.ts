@@ -8,6 +8,7 @@ import {
   isCompleteRun,
 } from "../capture/run-lifecycle.js";
 import { IdiomError } from "../errors.js";
+import { findKeptRun, KEPT_RUNS_DIRECTORY } from "../report/kept-layout.js";
 import { type Finding, findingSchema } from "../schemas/finding.js";
 
 const execFileAsync = promisify(execFile);
@@ -193,16 +194,27 @@ export async function resolveBaseline(options: {
     const existing: string[] = [];
     for (const candidate of candidates)
       if (await exists(candidate)) existing.push(candidate);
+    // Runs kept from build worktrees live in the primary's (or this) root.
+    // Not `resolveRun` (report/stored-run.ts): importing it here is a cycle.
+    const keptRoot = join(
+      roots[roots.length - 1] as string,
+      KEPT_RUNS_DIRECTORY,
+    );
+    const searched = [...roots, keptRoot];
+    if (existing.length === 0) {
+      const kept = await findKeptRun(keptRoot, options.against);
+      if (kept !== undefined) existing.push(kept.runDirectory);
+    }
     if (existing.length !== 1)
       throw new IdiomError(
-        `--against run ${JSON.stringify(options.against)} resolved to ${existing.length} captures across ${roots.join(", ")}`,
+        `--against run ${JSON.stringify(options.against)} resolved to ${existing.length} captures across ${searched.join(", ")}`,
       );
     return {
       runDirectory: await validateBaseline(
         existing[0] as string,
         options.findings,
       ),
-      searchedRoots: roots,
+      searchedRoots: existing[0]?.startsWith(keptRoot) ? searched : roots,
     };
   }
 

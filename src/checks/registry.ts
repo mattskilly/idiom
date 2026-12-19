@@ -5,6 +5,7 @@ import { a11yLabelCheck } from "./a11y-label.js";
 import { a11yTreeChangeCheck } from "./a11y-tree-change.js";
 import { adjacentGapCheck } from "./adjacent-gap.js";
 import { alarmAtRestCheck } from "./alarm-at-rest.js";
+import { approvedLookCheck } from "./approved-look.js";
 import { automationSniffingCheck } from "./automation-sniffing.js";
 import { bandEdgesCheck } from "./band-edges.js";
 import { briefMismatchCheck } from "./brief-mismatch.js";
@@ -41,6 +42,7 @@ import { emptyStateCheck } from "./empty-state.js";
 import { errorTextCheck } from "./error-text.js";
 import { errorStateMissingCheck, retryBlockedCheck } from "./failure-state.js";
 import { fieldGroupCheck } from "./field-group.js";
+import { focusObscuredCheck } from "./focus-obscured.js";
 import { focusVisibleCheck } from "./focus-visible.js";
 import { fontLoadingCheck } from "./font-loading.js";
 import { frameCheck } from "./frame.js";
@@ -55,6 +57,7 @@ import { iconMeaningCheck } from "./icon-meaning.js";
 import { imageDistortionCheck } from "./image-distortion.js";
 import { interactionShiftCheck } from "./interaction-shift.js";
 import { inventedContentCheck } from "./invented-content.js";
+import { keyboardTrapCheck } from "./keyboard-trap.js";
 import { layoutInvariantsCheck } from "./layout-invariants.js";
 import { layoutShiftCheck } from "./layout-shift.js";
 import { lineLengthCheck } from "./line-length.js";
@@ -80,6 +83,7 @@ import { numericAlignCheck } from "./numeric-align.js";
 import { openerCannotCloseCheck } from "./opener-cannot-close.js";
 import { orphanWordCheck } from "./orphan-word.js";
 import { overflowClipCheck } from "./overflow-clip.js";
+import { oversizedControlCheck } from "./oversized-control.js";
 import { pageContentCheck } from "./page-content.js";
 import { parentSelectionCheck } from "./parent-selection.js";
 import { primaryRegionCheck } from "./primary-region.js";
@@ -95,6 +99,7 @@ import {
   revealedTuples,
   scopeRevealedCandidate,
 } from "./revealed.js";
+import { rowAlignCheck } from "./row-align.js";
 import { scaleConformanceCheck } from "./scale-conformance.js";
 import { selectedStateCheck } from "./selected-state.js";
 import { selectionOutlineCheck } from "./selection-outline.js";
@@ -107,6 +112,11 @@ import { stateJumpCheck } from "./state-jump.js";
 import { targetSizeCheck } from "./target-size.js";
 import { textCenteringCheck } from "./text-centering.js";
 import { textOcclusionCheck } from "./text-occlusion.js";
+import {
+  scopeTextSettingCandidate,
+  textSettingChecks,
+  textSettingTuples,
+} from "./text-settings.js";
 import { tokenDriftCheck } from "./token-drift.js";
 import { toolbarLayoutCheck } from "./toolbar-layout.js";
 import { touchReachabilityCheck } from "./touch-reachability.js";
@@ -216,6 +226,8 @@ export const signalChecks: DeterministicCheck[] = [
   fontLoadingCheck,
   brokenLinkCheck,
   focusVisibleCheck,
+  keyboardTrapCheck,
+  focusObscuredCheck,
   lineLengthCheck,
   orphanWordCheck,
   imageDistortionCheck,
@@ -261,6 +273,9 @@ export const signalChecks: DeterministicCheck[] = [
   inventedContentCheck,
   componentContentCheck,
   a11yTreeChangeCheck,
+  rowAlignCheck,
+  oversizedControlCheck,
+  approvedLookCheck,
 ];
 
 /**
@@ -274,6 +289,8 @@ export const revealedStateChecks: DeterministicCheck[] = [
   clippedTextCheck,
   overflowClipCheck,
   selectionOutlineCheck,
+  rowAlignCheck,
+  oversizedControlCheck,
 ];
 
 /**
@@ -325,6 +342,14 @@ export function checksConfigFrom(
       enabled: merged.focusVisible.enabled,
       ignore: [...merged.focusVisible.ignore],
     },
+    keyboardTrap: {
+      enabled: merged.keyboardTrap.enabled,
+      ignore: [...merged.keyboardTrap.ignore],
+    },
+    focusObscured: {
+      enabled: merged.focusObscured.enabled,
+      ignore: [...merged.focusObscured.ignore],
+    },
     lineLength: { ...merged.lineLength },
     orphanWord: { ...merged.orphanWord },
     nestedBorder: { ...merged.nestedBorder },
@@ -345,6 +370,12 @@ export function checksConfigFrom(
     typeLegibility: { ...merged.typeLegibility },
     numericAlign: { ...merged.numericAlign },
     raggedRow: { ...merged.raggedRow },
+    rowAlign: { ...merged.rowAlign },
+    oversizedControl: { ...merged.oversizedControl },
+    approvedLook: {
+      enabled: merged.approvedLook.enabled,
+      tolerances: { ...merged.approvedLook.tolerances },
+    },
     textOcclusion: { ...merged.textOcclusion },
     a11yTree: {
       enabled: merged.a11yTree.enabled,
@@ -796,6 +827,40 @@ export function* deterministicCheckUnits(
       }
     }
     yield { kind: "tuple", tuple, pass: "stress" };
+  }
+  // Text settings report only what the setting broke: a key the tuple
+  // already produced at default settings, in any pass, is dropped. Last,
+  // so existing finding order is unchanged.
+  for (const tuple of tuples) {
+    if (skip.has(tuple)) continue;
+    const settings = textSettingTuples(tuple);
+    if (settings.length > 0) {
+      const parentKeys = new Set(
+        candidates
+          .filter((entry) => entry.tuple === tuple)
+          .map((entry) => revealedKey(entry.candidate)),
+      );
+      for (const { setting, tuple: synthetic } of settings)
+        for (const check of textSettingChecks) {
+          if (tuple.story !== undefined && PAGE_LEVEL_CHECKS.has(check.id))
+            continue;
+          const result = check.run({
+            tuple: synthetic,
+            narrowViewport: tuple.width === narrowWidth,
+            config,
+            tuples: [synthetic],
+          });
+          for (const candidate of result.candidates) {
+            if (parentKeys.has(revealedKey(candidate))) continue;
+            candidates.push({
+              tuple,
+              candidate: scopeTextSettingCandidate(setting, candidate),
+              checkOrder: orderOf(check),
+            });
+          }
+        }
+    }
+    yield { kind: "tuple", tuple, pass: "text-settings" };
   }
   return {
     candidates,

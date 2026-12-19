@@ -21,7 +21,7 @@ idiom --version
 For a project dependency, pin an exact version and commit the package manifest and lockfile:
 
 ```sh
-npm install --save-dev --save-exact @mattskilly/idiom@0.27.1
+npm install --save-dev --save-exact @mattskilly/idiom@0.28.0
 npx --no-install idiom --version
 ```
 

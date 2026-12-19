@@ -159,6 +159,10 @@ export const unversionedProjectFiles: { location: string; reason: string }[] = [
     reason:
       "append-only log with no format version; new record types are additive",
   },
+  {
+    location: "finding-renames.jsonl",
+    reason: "append-only log with no format version; one rename per line",
+  },
   { location: "flows/*.json", reason: "no format version" },
   { location: "glossary.json", reason: "no format version" },
   {

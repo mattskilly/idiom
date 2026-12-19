@@ -11,6 +11,7 @@ import {
 } from "../src/commands/design-verdict.js";
 import { checkChangedJsonContract } from "../src/interface/surfaces.js";
 import { changedFixture } from "./changed-support.js";
+import { keepInPlace } from "./kept-run-support.js";
 import { mcpClient, toolData } from "./mcp-support.js";
 
 async function cli(directory: string, flags: string[]) {
@@ -349,6 +350,8 @@ test("recorded and legacy baselines apply only to selected states and remain unc
       ),
     ).toBe(true);
     expect(await readFile(baselinePath, "utf8")).toBe(bytes);
+    // A legacy --baseline run may be one kept from a build worktree.
+    await keepInPlace(f.directory, basename(full.runDirectory));
     const legacy = await checkChanged({
       project: f.directory,
       flow: "site",

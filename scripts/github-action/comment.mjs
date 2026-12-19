@@ -5,6 +5,7 @@ import {
   flowsOf,
   fullSha,
   gate,
+  html,
   markdown,
   readJson,
   validateEvent,
@@ -85,6 +86,48 @@ export function renderComment(result, artifactUrl) {
     "",
   ];
   if (result.operationalErrors.length > 3) shortened = true;
+  const reviewFlows = flows.filter((entry) => {
+    if (entry.deferred || (multi && !entry.summary)) return false;
+    const model = presentation(multi ? { ...result, ...entry } : result);
+    return model.tiers.some((tier) =>
+      tier.entries.some((item) => {
+        if (item.basis === "question") return false;
+        if (!item.source.startsWith("finding:")) return true;
+        const finding =
+          entry.summary.findings[Number(item.source.split(":")[1])];
+        return (
+          !finding.deferred && !finding.occurrenceOnly && !finding.acknowledged
+        );
+      }),
+    );
+  });
+  if (reviewFlows.length) {
+    const commands = [
+      ...new Set(
+        reviewFlows.map((entry) => {
+          const flow = String(entry.flow);
+          const argument = /^[a-zA-Z0-9_./:-]+$/.test(flow)
+            ? flow
+            : `'${flow.replaceAll("'", "'\\''")}'`;
+          const command = `idiom check ${argument}`;
+          // HTML code preserves shell punctuation without Markdown or HTML injection.
+          return `<code>${html(command)}</code>`;
+        }),
+      ),
+    ];
+    const allCommands = commands.join("; ");
+    // Never truncate inside a shell argument. Oversized input gets a complete
+    // template instead, leaving the comment's existing UTF-8 budget intact.
+    const localChecks =
+      Buffer.byteLength(allCommands, "utf8") <= 2048
+        ? allCommands
+        : "<code>idiom check &lt;flow&gt;</code> for each flow to review";
+    if (localChecks !== allCommands) shortened = true;
+    parts.push(
+      `Review findings next to the evidence: check out this branch on your machine, run ${localChecks}, then run \`idiom report --review\` after each check to decide them.`,
+      "",
+    );
+  }
   const slots = [];
   for (const entry of flows) {
     if (entry.deferred || (multi && !entry.summary)) continue;

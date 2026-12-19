@@ -32,4 +32,18 @@ describe("autobuild.toml site gate", () => {
       command: "idiom-advance",
     });
   });
+
+  test("gives every site state a screenshot allowance tall pages can finish in under load", () => {
+    const flow = JSON.parse(
+      readFileSync(
+        join(import.meta.dirname, "..", ".idiom", "flows", "site.json"),
+        "utf8",
+      ),
+    ) as { states: { id: string; screenshotTimeoutMs?: number }[] };
+    expect(flow.states.length).toBeGreaterThan(0);
+    for (const state of flow.states)
+      expect(state.screenshotTimeoutMs, state.id).toBeGreaterThanOrEqual(
+        120_000,
+      );
+  });
 });

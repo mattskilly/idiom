@@ -46,7 +46,14 @@ test("quick capture failures carry the tuple coordinate and pick their advice", 
     },
   ]);
   expect(quickCaptureAdvice(failures)).toBe(OUT_OF_TIME_ADVICE);
-  expect(OUT_OF_TIME_ADVICE).toContain("30000 ms");
+  expect(OUT_OF_TIME_ADVICE).toContain(
+    "30000 ms for one shot plus 30000 ms per additional tile",
+  );
+  expect(OUT_OF_TIME_ADVICE).toContain("capped at 120000 ms");
+  expect(OUT_OF_TIME_ADVICE).toContain("one shared allowance across all tiles");
+  expect(OUT_OF_TIME_ADVICE).toContain(
+    "fixed shared allowance with screenshotTimeoutMs per state",
+  );
   expect(OUT_OF_TIME_ADVICE).toContain("10000 ms");
   expect(OUT_OF_TIME_ADVICE).toContain("1000 ms left");
   expect(describeQuickCaptureFailures(failures, 4)).toBe(

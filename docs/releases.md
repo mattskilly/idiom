@@ -39,7 +39,7 @@ The manual reference (what the command does, and what to check by hand) follows.
 - **Interface check.** Run `bun run contract:update`. If `test/contract/interface.json` changed, or `INTERFACE_VERSION` moved since the previous tag, list every change in its diff under an `### Interface` heading in the release's CHANGELOG section, and commit the snapshot. A breaking change names the interface bump and the replacement ([stability](stability.md)). Otherwise the section has no Interface heading.
 - `site/index.html` and the hand-written docs in `site/docs/*.md` (including the two guides) describe exactly this release: the install lines in the landing page, `getting-started.md` and both guides use `npm install -g @mattskilly/idiom`, the `codex mcp add` lines and the guides' "For Idiom" version tags name it, and every user-visible command, rule, default and MCP tool added or changed in its changelog section is reflected, while nothing unreleased is claimed. idiom.build production serves the `release` branch, which only this process moves ([Move idiom.build to the release](#move-idiombuild-to-the-release)); `main` and pull requests deploy as previews. A feature PR may update the site alongside the behaviour it ships, and those changes go live when the release moves `release`. This pass still confirms the site describes exactly this release. The reference pages under idiom.build/docs (commands, rules, configuration, MCP, design comparison) are rendered from `docs/*.md` at build time and need no separate pass. The README (the public GitHub page, carried by the public snapshot) gets the same pass: what Idiom does, how it works and why it helps, accurate to this release.
 
-The current smoke pair is `previous_version="0.27.0"` and `version="0.27.1"`. When preparing the next release, advance both literals — the candidate becomes `version` and the newest released heading becomes `previous_version` — as part of the source commit. The published `v0.6.0` predates embedded provenance and prints a bare version; `v0.7.0` is the first release that prints `<version> (<short source commit>)`.
+The current smoke pair is `previous_version="0.27.1"` and `version="0.28.0"`. When preparing the next release, advance both literals — the candidate becomes `version` and the newest released heading becomes `previous_version` — as part of the source commit. The published `v0.6.0` predates embedded provenance and prints a bare version; `v0.7.0` is the first release that prints `<version> (<short source commit>)`.
 
 Before recording the source, check that `release` carries nothing `main` lacks, so the release push below is a fast-forward:
 
@@ -72,23 +72,24 @@ bun run build &&
 bun run build:release &&
 cmp build/cli.js dist/cli.js &&
 cmp build/main.js dist/main.js &&
-cmp build/playwright.js dist/playwright.js
+cmp build/playwright.js dist/playwright.js &&
+cmp build/playwright-reporter.js dist/playwright-reporter.js
 ```
 
-`bun run test` builds the development bundle into `build/` and tests it in the packed payload's layout; `bun run build:release` writes the tracked `dist/` from the same config, and the `cmp` lines show the tested bytes are the released bytes. Confirm `node dist/cli.js --version` prints exactly `$expected_display`, `<version> (<short source commit>) · interface <n>`, where `<n>` is `INTERFACE_VERSION` in `src/interface/version.ts`. Review the generated diff, then commit **only** the three tracked distribution files. `dist/cli.js` is the bin, a launcher that checks the Node version with no imports so an old Node gets a clear message, `dist/main.js` is the program it loads, and `dist/playwright.js` is the `@mattskilly/idiom/playwright` entry (`package.json` `exports`); a release needs all three. The first release that ships `dist/main.js` had to start tracking it once with `git add -f dist/main.js`; likewise the first release that ships `dist/playwright.js` must run `git add -f dist/playwright.js` once before this block:
+`bun run test` builds the development bundle into `build/` and tests it in the packed payload's layout; `bun run build:release` writes the tracked `dist/` from the same config, and the `cmp` lines show the tested bytes are the released bytes. Confirm `node dist/cli.js --version` prints exactly `$expected_display`, `<version> (<short source commit>) · interface <n>`, where `<n>` is `INTERFACE_VERSION` in `src/interface/version.ts`. Review the generated diff, then commit **only** the four tracked distribution files. `dist/cli.js` is the bin, a launcher that checks the Node version with no imports so an old Node gets a clear message, `dist/main.js` is the program it loads, `dist/playwright.js` is the `@mattskilly/idiom/playwright` entry and `dist/playwright-reporter.js` is `@mattskilly/idiom/playwright/reporter` (both in `package.json` `exports`); a release needs all four. The first release that ships `dist/main.js` had to start tracking it once with `git add -f dist/main.js`; likewise the first release that ships `dist/playwright.js` must run `git add -f dist/playwright.js` once, and the first that ships `dist/playwright-reporter.js` must run `git add -f dist/playwright-reporter.js` once, before this block:
 
 ```sh
 test "$(node dist/cli.js --version)" = "$expected_display" &&
-git ls-files --error-unmatch dist/cli.js dist/main.js dist/playwright.js &&
-git add -u -- dist/cli.js dist/main.js dist/playwright.js &&
+git ls-files --error-unmatch dist/cli.js dist/main.js dist/playwright.js dist/playwright-reporter.js &&
+git add -u -- dist/cli.js dist/main.js dist/playwright.js dist/playwright-reporter.js &&
 git commit -m "Build Idiom distribution from ${build_source_commit}" &&
 git diff --name-only "$build_source_commit" HEAD | grep -qx dist/main.js &&
-test -z "$(git diff --name-only "$build_source_commit" HEAD | grep -vx -e dist/cli.js -e dist/main.js -e dist/playwright.js)" &&
+test -z "$(git diff --name-only "$build_source_commit" HEAD | grep -vx -e dist/cli.js -e dist/main.js -e dist/playwright.js -e dist/playwright-reporter.js)" &&
 test -z "$(git status --porcelain)" &&
 test "$(node dist/cli.js --version)" = "$expected_display"
 ```
 
-The source-to-distribution diff must contain `dist/main.js` (it embeds the source commit) and nothing besides `dist/main.js`, `dist/cli.js` and `dist/playwright.js`. `dist/playwright.js` also embeds the source commit today, but the check does not require it to change. The launcher `dist/cli.js` embeds no version, so it is unchanged in a release that doesn't touch it (0.26.1). Any further source change restarts the sequence with a new source commit and a rebuilt bundle. Do not rebuild at the distribution commit and expect identical bytes: its HEAD is different.
+The source-to-distribution diff must contain `dist/main.js` (it embeds the source commit) and nothing besides `dist/main.js`, `dist/cli.js`, `dist/playwright.js` and `dist/playwright-reporter.js`. `dist/playwright.js` also embeds the source commit today, but the check does not require it to change. The launcher `dist/cli.js` embeds no version, so it is unchanged in a release that doesn't touch it (0.26.1). Any further source change restarts the sequence with a new source commit and a rebuilt bundle. Do not rebuild at the distribution commit and expect identical bytes: its HEAD is different.
 
 Check reproducibility from the recorded source commit in a detached temporary checkout, using the same locked toolchain and offline dependency tree:
 
@@ -106,6 +107,7 @@ Check reproducibility from the recorded source commit in a detached temporary ch
   cmp "$release_root/dist/cli.js" "$repro_checkout/dist/cli.js"
   cmp "$release_root/dist/main.js" "$repro_checkout/dist/main.js"
   cmp "$release_root/dist/playwright.js" "$repro_checkout/dist/playwright.js"
+  cmp "$release_root/dist/playwright-reporter.js" "$repro_checkout/dist/playwright-reporter.js"
 )
 ```
 
@@ -230,7 +232,7 @@ The tag and GitHub Release above live in the workshop repository. The public rep
   node scripts/public-snapshot.mjs --out "$public_root/idiom"
   cd "$public_root/idiom"
   git add -A
-  git add -f dist/cli.js dist/main.js dist/playwright.js
+  git add -f dist/cli.js dist/main.js dist/playwright.js dist/playwright-reporter.js
   git commit -m "Idiom v${version}"
   git tag -a "v${version}" -m "Idiom v${version}"
   # Publish the immutable snapshot/tag without advancing the advertised catalog.
@@ -245,6 +247,7 @@ The tag and GitHub Release above live in the workshop repository. The public rep
   cmp dist/cli.js "$packed_root/package/dist/cli.js"
   cmp dist/main.js "$packed_root/package/dist/main.js"
   cmp dist/playwright.js "$packed_root/package/dist/playwright.js"
+  cmp dist/playwright-reporter.js "$packed_root/package/dist/playwright-reporter.js"
   gh release create "v${version}" "$tarball" --repo mattskilly/idiom --verify-tag \
     --title "Idiom v${version}" --notes-file "$release_notes"
   # Prove the unchanged public launcher URL is readable before advertising it.
@@ -284,7 +287,7 @@ bun run measure:first-run
 
 `bun run release:verify` runs this for you after the surface checks.
 
-It defaults to `package.json`'s version and runs the Terminal one line from `site/docs/getting-started.md` (`npx @mattskilly/idiom quick …`, pinned to the release) from an empty temporary home, npm cache and prefix, so no browser is cached. A bundled sample page served locally stands in for the doc's `localhost` placeholder. The one timing covers the npx fetch, the browser self-install and the review; the run must print the self-install line, which proves no cached browser was used. It needs network access. The target is under 2 minutes on a normal connection. It fails if the step fails, no finding appears, the self-install did not happen, the docs path cannot be followed as written (reported as docs drift, never worked around), or the total exceeds 2 minutes.
+It defaults to `package.json`'s version and runs the Terminal one line from `site/docs/getting-started.md` (`npx @mattskilly/idiom quick …`, pinned to the release) from an empty temporary home, npm cache and prefix, so no browser is cached. A bundled sample page served locally stands in for the doc's `localhost` placeholder. The one timing is recorded in three phases: `package-fetch` (npx fetching the package, up to Idiom's own process start), `browser-install` (the browser self-install) and `review` (the review to its first finding). The 2-minute budget and gate 7 judge their sum; gate 7 also reports the review alone. Runs on 0.26.0 and later time this one line, so their totals include the fetch and the install; up to 0.25.1 the record timed `idiom quick` alone, which compares with `review`. The run must print the self-install line, which proves no cached browser was used. It needs network access. The target is under 2 minutes on a normal connection. It fails if the step fails, no finding appears, the self-install did not happen, the docs path cannot be followed as written (reported as docs drift, never worked around), or the total exceeds 2 minutes.
 
 Each run is appended to `docs/first-run.json` (version, date, machine, time). Commit that record with the release record. On a miss, file a triage ticket naming the slowest part; don't hold the release. For development, `--tarball <path>` measures a local `npm pack` tarball and `--no-record` skips the record.
 
@@ -318,6 +321,16 @@ It follows `docs/tester-kit.md` as written for the Terminal and GitHub-synced st
 
 Each run is appended to `docs/partner-kit.json` (version, date, machine, per-step result). Commit that record with the release record. On a miss, file a triage ticket naming the step; don't hold the release. For development, `--tarball <path>` rehearses a local `npm pack` tarball, `--only <step>` (repeatable) runs just those steps, `--keep` keeps the temporary root and `--no-record` skips the record.
 
+### Record the 1.0 gates
+
+After the partner-kit rehearsal, record where the seven 1.0 gates stand:
+
+```sh
+IDIOM_GATES_PROJECT=<dogfood checkout> bun run check:gates --refresh 7
+```
+
+Run `--refresh 7` only after npm is published (it re-measures the first run and checks npm and both plugins with `release:verify --no-records`); `--project <dir>` works in place of the environment variable. Without a dogfood project, gates 1 to 4 read unmeasured. It appends a record to `docs/gates.json` and updates the status table in `docs/roadmap.md`; commit both with the release record. A gate that fails or reads stale goes in the release record; it is not a reason to hold the release.
+
 ## Smoke plugin installation and update
 
 Run these release gates with the real Claude Code and Codex CLIs in a disposable container/account or an isolated temporary home per host. For the latter, create fresh directories and set `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` inside that host's temporary directory; also set `CLAUDE_CONFIG_DIR` for Claude and `CODEX_HOME` for Codex, creating those directories before invoking the host. Use an isolated npm cache and an environment without inherited authentication tokens. Never copy credentials or log in for this development smoke. If a host refuses plugin commands without authentication, record the exact error as **not run** and retain its authenticated native smoke as a public release gate. Remove all temporary directories afterwards.
@@ -325,7 +338,7 @@ Run these release gates with the real Claude Code and Codex CLIs in a disposable
 Hash the real home's `.claude`, `.codex` and plugin caches before and after, recording aggregate checksums and any changed paths. Verify that configuration files and plugin caches have identical bytes before and after; if concurrent agent sessions change session logs or SQLite journals, identify those paths explicitly instead of claiming the entire home was unchanged. Record OS, Node/npm, Claude/Codex versions, public snapshot SHA/tag and the exact asset URL.
 
 1. In a fresh application directory (no separate browser install: the first capture installs it), use Claude's `/plugin marketplace add mattskilly/idiom` and `/plugin install idiom@idiom` (shell equivalents: `claude plugin marketplace add mattskilly/idiom` and `claude plugin install idiom@idiom`). For Codex, use `codex plugin marketplace add mattskilly/idiom`, then `codex plugin add idiom@idiom --json`, then the documented `codex mcp add idiom -- npx -y --package=<release URL> idiom mcp`. Record the reported installed path/version and launcher in each host. For each host, also record the installed plugin directory's size (`du -sh <installed path>`), whether it contains a `node_modules`, and any dependency note in `claude plugin list` or `/plugin` (Claude) or in the `codex plugin` output (Codex). Run the Claude install twice, in separate fresh homes: once with `bun` on `PATH`, and once with a `PATH` that holds only the Node directory. Expected for Claude, in both runs: no dependency note, no `node_modules`, and a cache directory holding only `.claude-plugin/`, `hooks/` and `skills/`. No global CLI is needed.
-2. Start a fresh session in each host. Inspect the twenty-eight MCP tools and confirm each host lists exactly one `idiom` skill: Claude loads `plugins/claude/skills/idiom` (the cache holds it as `skills/idiom`), and Codex loads root `skills/idiom`; Claude must also discover both original PostToolUse and Stop reminders. Write a UI fixture and observe the edit reminder and the one-time stop reminder. Codex must discover the portable skill from the plugin and the MCP server from `codex mcp add`, without inheriting Claude hooks: root `plugin.json` explicitly supplies `extensions.com.openai.hooks: {"hooks":{}}`.
+2. Start a fresh session in each host. Inspect the thirty MCP tools and confirm each host lists exactly one `idiom` skill: Claude loads `plugins/claude/skills/idiom` (the cache holds it as `skills/idiom`), and Codex loads root `skills/idiom`; Claude must also discover both original PostToolUse and Stop reminders. Write a UI fixture and observe the edit reminder and the one-time stop reminder. Codex must discover the portable skill from the plugin and the MCP server from `codex mcp add`, without inheriting Claude hooks: root `plugin.json` explicitly supplies `extensions.com.openai.hooks: {"hooks":{}}`.
 3. Launch the cached MCP definition from the application directory using its unmodified HTTPS URL. With the MCP SDK, initialize, inspect `serverInfo.version` (`client.getServerVersion().version`), list tools and call `idiom_flows` or `idiom_context` against an application with a distinct configuration. Record that the version equals the cached plugin/package version and that project resolution uses the application directory. A catalog/manifest version alone is insufficient. Launching the server yourself cannot show where the host starts it, so also record each host's resolved MCP working directory (for Codex, `codex mcp get idiom --json`), and from a native session or thread opened in the application directory make one project-bound tool call (`idiom_flows` or `idiom_context`) and confirm it reads that application's configuration.
 4. In another fresh disposable environment, install the preceding plugin-bearing release, record the same evidence, then advance its Git-backed marketplace to the candidate default branch. Claude: `claude plugin marketplace update idiom`, `claude plugin update idiom@idiom`, then `/reload-plugins` or a new session. Codex: `codex plugin marketplace upgrade idiom`, inspect the installed version, then `codex plugin add idiom@idiom --json` and start a new session. Record whether marketplace upgrade refreshed the configured plugin directly or re-add was needed. Prove the installed path/version, cached launcher and MCP version all advance to the candidate; a refreshed catalog is insufficient.
 
@@ -426,8 +439,8 @@ Every release after the first must also prove replacement in place. Create anoth
   test "$(bun pm cache)" = "$BUN_INSTALL_CACHE_DIR"
   bun pm cache rm
   cd "$smoke_root/work"
-  previous_version="0.27.0"
-  version="0.27.1"
+  previous_version="0.27.1"
+  version="0.28.0"
   interface_version="1"
   expected_display="$version ($(printf '%s' "$build_source_commit" | cut -c1-7)) · interface $interface_version"
   idiom_bin="$BUN_INSTALL/bin/idiom"
@@ -533,6 +546,7 @@ A release is finished only when every surface below names the same version `X` a
 | First-run record | `docs/first-run.json` has a run for `X` (passed, or a triage ticket for the miss) | `bun run measure:first-run` |
 | Build-setup record | `docs/pipelines.json` has a run for `X`: each setup passed, not run with a reason, or failed with a triage ticket | `bun run check:pipelines` |
 | Partner-kit record | `docs/partner-kit.json` has a run for `X` (passed, or a triage ticket for the miss) | `bun run check:partner-kit` |
+| Gate record | `docs/gates.json` has a record for `X` | `bun run check:gates` |
 
 Check them all in one pass after `release` has moved, production has deployed and npm is published:
 
@@ -546,7 +560,7 @@ The manual reference, the same checks by hand. Check `https://idiom.build` itsel
 
 ```sh
 (
-  X="0.27.1"
+  X="0.28.0"
   gh release view "v$X" --repo mattskilly/idiom-dev --json tagName --jq .tagName
   gh release list --repo mattskilly/idiom --limit 1
   gh release view "v$X" --repo mattskilly/idiom --json assets --jq '.assets[].name'

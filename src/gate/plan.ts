@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { readApprovedLooks } from "../approved/store.js";
 import {
   type BaseResolution,
   fallbackComparison,
@@ -35,10 +36,12 @@ import {
   selectChangedStates,
   stateKey,
 } from "../changed/select.js";
+import { IdiomError } from "../errors.js";
 import { isStorybookFlow, isWebFlow } from "../schemas/flow.js";
 import { type ColorScheme, resolveGateConfig } from "../schemas/project.js";
 import { stressSelectionFor } from "../stress/select.js";
 import { type ValidationResult, validateProject } from "../validation.js";
+import { approvedChangedCount } from "./approved-changed.js";
 import {
   classifyByPath,
   classifySelection,
@@ -48,6 +51,11 @@ import {
   orderSchemes,
   orderViewports,
 } from "./classify.js";
+import {
+  coverageGapDetail,
+  coverageGapFix,
+  coverageSuggestions,
+} from "./coverage-suggest.js";
 import {
   costModel,
   estimateGate,
@@ -471,6 +479,7 @@ export async function planGate(
     if (owning.some((file) => file.kind === "import")) return "import";
     return "fallback";
   };
+  const approvedLooks = await readApprovedLooks(projectDirectory);
   const regions = new Map<string, GateStatePlan["region"]>();
   const atBase = reflectsBase(git, changes.repository, changes.resolvedBase);
   const referenceMaps = new Map<string, Map<string, ProbeRegion>>();
@@ -619,6 +628,16 @@ export async function planGate(
         ? { runId: reference.runId, controls: reference.controls }
         : undefined;
       regions.set(stateKey({ flow: flow.id, state: id }), region);
+      const approvedChanged = approvedChangedCount(
+        approvedLooks,
+        selection.files,
+        flow.id,
+        id,
+      );
+      if (approvedChanged)
+        notes.push(
+          `approved look: ${flow.id}/${id} holds ${approvedChanged} approved control(s) whose source changed`,
+        );
       states.push({
         flow: flow.id,
         state: id,
@@ -639,6 +658,7 @@ export async function planGate(
             : Math.min(controls, nearControls + CHECK_CANDIDATE_FLOOR);
         })(),
         ...(region ? { region } : {}),
+        ...(approvedChanged ? { approvedChanged: true } : {}),
         surface: {
           ...stateSurface,
           ...(scopeLabel !== undefined && probeTuple
@@ -656,6 +676,28 @@ export async function planGate(
     evidenceByState,
     notes,
   );
+  if (coverageGap !== undefined) {
+    // Name the draft state that opens the uncovered surface, when the
+    // newest capture has one; a failed lookup never breaks the gate.
+    try {
+      const suggestions = await coverageSuggestions({
+        validated,
+        files: changedSurface.files.filter((file) =>
+          coverageGap.files.includes(file.path),
+        ),
+      });
+      if (suggestions.length > 0) {
+        coverageGap.suggestions = suggestions;
+        notes.push(
+          `  suggested: ${coverageGapFix(coverageGap)}`,
+          ...coverageGapDetail(coverageGap).map((line) => `    ${line}`),
+        );
+      }
+    } catch (error) {
+      if (!(error instanceof IdiomError)) throw error;
+      notes.push(`coverage suggestions unavailable: ${error.message}`);
+    }
+  }
   const production = flows.some(
     (flow) =>
       states.some((state) => state.flow === flow.id) &&

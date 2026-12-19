@@ -1,5 +1,9 @@
-import { type Browser, chromium } from "playwright";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { type Browser, type CDPSession, chromium, type Page } from "playwright";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { RESPONDED_BODY_IDLE_MS } from "../src/capture/body-watch.js";
+import { DeadlineExpired } from "../src/capture/deadline.js";
 import {
   beginEffectWindow,
   LATE_CONTENT_WINDOW_MS,
@@ -280,4 +284,88 @@ test.each([
   const { elapsed } = await clickWindow(handler);
   expect(elapsed).toBeGreaterThan(1400);
   expect(elapsed).toBeLessThan(LATE_CONTENT_WINDOW_MS + 600);
+});
+
+test("an unread no-store response settles the window before its late-content bound", async () => {
+  // A real server: Chromium never finishes a no-store response whose body the
+  // page never reads, which route fulfilment does not reproduce.
+  const server = createServer((request, response) => {
+    if (request.url === "/save") {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      });
+      response.end('{"ok":true}');
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<!doctype html><button id="save">Save</button><p id="note"></p>
+      <script>document.getElementById("save").addEventListener("click", async () => {
+        const r = await fetch("/save", { method: "POST" });
+        if (r.ok) document.getElementById("note").textContent = "Saved";
+      });</script>`);
+  });
+  await new Promise<void>((accept) => server.listen(0, "127.0.0.1", accept));
+  const page = await browser.newPage();
+  try {
+    const { port } = server.address() as AddressInfo;
+    await page.goto(`http://127.0.0.1:${port}/`);
+    let finished = false;
+    page.on("requestfinished", (request) => {
+      if (request.url().endsWith("/save")) finished = true;
+    });
+    const window = await beginEffectWindow(page, 350, { pendingMs: 4000 });
+    const started = performance.now();
+    try {
+      await page.locator("#save").click({ noWaitAfter: true });
+      await window.wait();
+    } finally {
+      await window.dispose();
+    }
+    expect(performance.now() - started).toBeLessThan(2500);
+    expect(await page.textContent("#note")).toBe("Saved");
+    expect(finished).toBe(false);
+  } finally {
+    await page.close();
+    await new Promise((accept) => server.close(accept));
+  }
+});
+
+test("a deadline expiring as the window registers its listeners detaches its CDP session", async () => {
+  const page = await browser.newPage();
+  try {
+    const sessions: CDPSession[] = [];
+    const context = page.context();
+    const expiring = new Proxy(page, {
+      get(target, property, receiver) {
+        if (property === "on")
+          return () => {
+            throw new DeadlineExpired("control", "effect window");
+          };
+        if (property === "context")
+          return () =>
+            new Proxy(context, {
+              get(inner, name, innerReceiver) {
+                if (name !== "newCDPSession")
+                  return Reflect.get(inner, name, innerReceiver);
+                return async (target: Page) => {
+                  const session = await context.newCDPSession(target);
+                  vi.spyOn(session, "detach");
+                  sessions.push(session);
+                  return session;
+                };
+              },
+            });
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      beginEffectWindow(expiring, RESPONDED_BODY_IDLE_MS + 500),
+    ).rejects.toBeInstanceOf(DeadlineExpired);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.detach).toHaveBeenCalled();
+  } finally {
+    await page.close();
+  }
 });

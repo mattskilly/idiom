@@ -57,9 +57,10 @@ test("default text lists Top 5 with remaining category counts and flow-specific 
   expect(text).toContain("control-anatomy: 2 issue(s), 2 finding(s)");
   expect(text).toContain("target-size: 1 issue(s), 1 finding(s)");
   expect(text).toContain("List everything: idiom check example --all");
-  expect(text.trimEnd().split("\n").at(-1)).toBe(
+  expect(text.trimEnd().split("\n").slice(-2)).toEqual([
     "Full report: reports/run/report.md",
-  );
+    "Review findings next to the evidence: idiom report --review run",
+  ]);
 });
 
 test("--top limits the first section and --all numbers every issue", () => {

@@ -2,22 +2,46 @@ import { configDefaults } from "vitest/config";
 
 export const suiteNames = { unit: "unit", heavy: "heavy" } as const;
 export const suiteInclude = [...configDefaults.include];
-export const suiteExclude = [...configDefaults.exclude, "**/.autobuild/**"];
+export const suiteExclude = [
+  ...configDefaults.exclude,
+  "**/.autobuild/**",
+  "**/.ab/**",
+];
 
 /**
  * Files that start Chromium, a built CLI, a fixture server or a child Idiom
- * process share this many forks. Almost all of the suite's time is in them,
- * so two forks on a large machine left most cores idle; more than four
- * oversubscribes a host that runs two gates at once. A small host (four
- * cores or fewer) keeps the original two.
+ * process share this many forks, sized to the cores free when the run starts.
+ * A heavy fork averages about half a core because its tests wait on real
+ * captures (a 4-fork full run used 1.8 of 11 cores), so the suite's wall time
+ * is its heavy file-minutes divided by the fork count. Six is the ceiling:
+ * two suites that start together both see an idle host, and at eight forks
+ * each (with a third suite running) tests timed out; load safety outranks the
+ * idle speed-up. Each fork and its browser also hold about 1 GB. A busy host
+ * gets fewer, never under two.
  */
-export function heavyForks(cores: number): number {
-  return Math.max(2, Math.min(4, Math.floor(cores / 2)));
+export function heavyForks(cores: number, free = cores): number {
+  return Math.max(2, Math.min(6, cores - 3, Math.floor((free - 1) * 1.5)));
 }
+
+/**
+ * Tests that overlap inside one heavy file run at most this many at a time:
+ * benchmark's concurrent tests (the heavy project's maxConcurrency) and the
+ * state-jump sweep's pool of coordinates. Overlapping pages share one fork
+ * and one Chromium, so this adds no worker, transform or browser launch.
+ * Four and three passed focused runs but failed the sweep beside another
+ * full suite (one of two loaded runs at four; both at three, each with two
+ * unreviewed state-jump candidates; 2026-12-06). Lower this before touching
+ * the fork ceiling if loaded runs show further failures; never loosen the
+ * sweep's waits or assertions.
+ */
+export const fileConcurrency = 2;
 
 // Admission is deliberate: every unknown file runs in the bounded heavy pool.
 // The dependency guard checks this reviewed list, including indirect launch seams.
 export const unitFiles = [
+  "test/test-profile.test.ts",
+  "test/pool.test.ts",
+  "test/duration-budget.test.ts",
   "test/a11y-tree-unit.test.ts",
   "test/heap-watchdog.test.ts",
   "test/playwright-live-unit.test.ts",
@@ -166,8 +190,13 @@ export const unitFiles = [
   "test/sweep-group.test.ts",
   "test/target-size-defaults.test.ts",
   "test/target-size-exemptions.test.ts",
+  "test/text-settings-checks.test.ts",
   "test/timeline.test.ts",
   "test/toolbar-layout-unit.test.ts",
+  "test/row-align-unit.test.ts",
+  "test/oversized-control-unit.test.ts",
+  "test/approved-look-unit.test.ts",
+  "test/gate-approved-changed.test.ts",
   "test/component-content-unit.test.ts",
   "test/touch-liveness-unit.test.ts",
   "test/version.test.ts",
@@ -294,5 +323,229 @@ export const injectedResources: Array<{
     resource: "node:child_process",
     reason:
       "Every launchctl and systemctl call goes through the injected run; the real runner is never reached.",
+  },
+];
+
+/**
+ * A heavy test file fails the run when it takes longer than this, including
+ * its beforeAll and afterAll, unless slowFiles lists it with its own ceiling.
+ * New slow files are then noticed in review rather than by builds.
+ */
+export const fileBudgetSeconds = 90;
+
+/**
+ * Beside a second Vitest suite a file fails only above this multiple of its
+ * limit, and between one and this multiple it warns. With two 6-fork suites
+ * and a third on the host (2026-12-06), summed heavy file time rose 18% over
+ * an idle run, and single files rose by up to 2.2x (playwright-flow-discovery
+ * 49 s to 107 s, distribution 56 s to 94 s). Later paired runs went further
+ * (playwright-flow-discovery 112 s to 261 s, github-action 100 s to 304 s),
+ * so those two are listed from their loaded times x 1.5 instead. The margin
+ * holds only because every file over 60 s idle is listed with 1.5x headroom:
+ * the worst unlisted file then reaches about 130 s against a 180 s fail
+ * limit. Keep that listing
+ * rule when tuning this; the suite must not fail from load alone, while a file
+ * far over budget still fails every run.
+ */
+export const sharedHostAllowance = 2;
+
+/**
+ * Reviewed exceptions to fileBudgetSeconds; `seconds` is the file's ceiling.
+ * Every heavy file over 60 s in the 2026-12-06 idle profile is listed, at its
+ * measured time x 1.5 rounded up to the next 30 s. Run `bun run test:profile`
+ * to see current times before adding or raising one.
+ */
+export const slowFiles: Array<{
+  test: string;
+  seconds: number;
+  reason: string;
+}> = [
+  {
+    test: "test/benchmark.test.ts",
+    seconds: 420,
+    reason:
+      "benchmark matrix: 70 real fixture-pair reviews, fileConcurrency at a time (265.6 s, 2026-12-06)",
+  },
+  {
+    test: "test/fix-cli.test.ts",
+    seconds: 210,
+    reason:
+      "real CLI fix runs on fresh Git fixtures, each capturing a baseline and verifying the repair (121.5 s, 2026-12-06)",
+  },
+  {
+    test: "test/playwright-flow-discovery.test.ts",
+    seconds: 420,
+    reason:
+      "two packed `playwright test` discovery runs, then real `idiom check` replays of each sourced flow (237-261 s beside a second suite, 112 s at load 7, 2026-12-06)",
+  },
+  {
+    test: "test/state-jump-sweep.test.ts",
+    seconds: 480,
+    reason:
+      "one precision sweep observes every state pair at rest, after a real jump and after the held response renders, fileConcurrency coordinates at a time (256.6 s at load 10, 314.5 s beside a full suite, 2026-12-07)",
+  },
+  {
+    test: "test/navigation-semantics-precision-browser.test.ts",
+    seconds: 480,
+    reason:
+      "precision sweep renders every gate-app route in Chromium and scores each",
+  },
+  {
+    test: "test/capture-web-steps.test.ts",
+    seconds: 360,
+    reason:
+      "many real multi-step web flows, each driven and captured in Chromium (224.0 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/capture-browser.test.ts",
+    seconds: 360,
+    reason:
+      "real Chromium captures across redaction, viewport and port variants (225.5 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/probe-scrollbars-browser.test.ts",
+    seconds: 180,
+    reason:
+      "fixture pair through production capture and probing, before and after, at every width (107.4 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/replay-ledger-browser.test.ts",
+    seconds: 240,
+    reason:
+      "concurrent probe rounds replaying shared web steps across real browser states (151.3 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/baseline-resume.test.ts",
+    seconds: 180,
+    reason:
+      "interrupted and resumed real captures, each recording a full baseline (110.7 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/github-action.test.ts",
+    seconds: 480,
+    reason:
+      "runs the action helpers against the built npm CLI on real fixture projects (276-304 s beside a second suite, 100 s at load 7, 2026-12-06)",
+  },
+  {
+    test: "test/failure-replay-browser.test.ts",
+    seconds: 270,
+    reason: "real browser failure injection over repeated POST/XHR replays",
+  },
+  {
+    test: "test/toggle-combinations-benchmark.test.ts",
+    seconds: 120,
+    reason:
+      "benchmark of every control combination before and after repair (79.8 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/loading-replay-browser.test.ts",
+    seconds: 240,
+    reason:
+      "held-request loading replays that wait out real delays in Chromium",
+  },
+  {
+    test: "test/gate-verdict.test.ts",
+    seconds: 180,
+    reason:
+      "real gate verdicts against a committed baseline and a regressing build branch (105.1 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/system-learning.test.ts",
+    seconds: 120,
+    reason:
+      "discovery and learning over real Tailwind, CSS and design-system fixtures (72.1 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/blank-media-sweep.test.ts",
+    seconds: 180,
+    reason:
+      "precision sweep runs the real state collector, sampler and rules over every row",
+  },
+  {
+    test: "test/quick-probe-browser.test.ts",
+    seconds: 180,
+    reason:
+      "quick reviews that probe real third-party fixture pages in Chromium",
+  },
+  {
+    test: "test/capture-lanes-browser.test.ts",
+    seconds: 150,
+    reason:
+      "capture lanes run the full benchmark capture to compare evidence across lanes (81.1 s beside a second suite, 2026-12-06)",
+  },
+  {
+    test: "test/mcp-browser.test.ts",
+    seconds: 150,
+    reason:
+      "MCP live checks over the real benchmark, from capture to fix handoff",
+  },
+  {
+    test: "test/faster-checks.test.ts",
+    seconds: 150,
+    reason:
+      "scoped and production CLI checks that build, serve and capture real flows",
+  },
+  {
+    test: "test/flow-generation-browser.test.ts",
+    seconds: 150,
+    reason: "generated flows captured across the full viewport and scheme grid",
+  },
+  {
+    test: "test/dead-control-browser.test.ts",
+    seconds: 150,
+    reason:
+      "dead-control probing of real controls, pickers and drag handles in Chromium",
+  },
+  {
+    test: "test/toggle-combinations-review.test.ts",
+    seconds: 120,
+    reason:
+      "offline review of every captured control combination, with verify reruns",
+  },
+  {
+    test: "test/mcp-output-schemas-browser.test.ts",
+    seconds: 120,
+    reason:
+      "every capturing MCP tool runs a real capture to validate its schema",
+  },
+  {
+    test: "test/page-review.test.ts",
+    seconds: 120,
+    reason: "page reviews that capture and analyse real fixture pages",
+  },
+  {
+    test: "test/interrupted-capture.test.ts",
+    seconds: 120,
+    reason:
+      "real captures interrupted by SIGINT, SIGTERM and hard kills, then resumed",
+  },
+  {
+    test: "test/design-image.test.ts",
+    seconds: 120,
+    reason:
+      "design-image comparisons over real captures in three image formats",
+  },
+  {
+    test: "test/states-benchmark.test.ts",
+    seconds: 120,
+    reason:
+      "benchmark of empty, loading and long-running states captured in Chromium",
+  },
+  {
+    test: "test/probe-flow-browser.test.ts",
+    seconds: 120,
+    reason:
+      "probe assignment across real browser states, with and without hand-off",
+  },
+  {
+    test: "test/probe-reuse-browser.test.ts",
+    seconds: 120,
+    reason:
+      "shared-control probing and replay reuse across real browser states",
+  },
+  {
+    test: "test/capture-gestures-browser.test.ts",
+    seconds: 120,
+    reason: "held drags and nudges captured across every viewport and scheme",
   },
 ];

@@ -32,19 +32,31 @@ async function freePort(): Promise<number> {
  * candidates, so they fall under the nested-menu cap; distinct classes keep
  * every control out of repeated-row sampling.
  */
-const page = `<!doctype html><html lang="en"><title>Many controls</title><body><main><button id="menu" aria-haspopup="menu" onclick="document.querySelector('#items').hidden=false">Tools</button><div id="items" role="menu" aria-label="Tools" hidden>${Array.from(
-  { length: 12 },
-  (_, index) =>
-    `<button class="tool-${index}" role="menuitemcheckbox" aria-checked="false" onclick="this.setAttribute('aria-checked',String(this.getAttribute('aria-checked')!=='true'))">Tool ${index + 1}</button>`,
-).join("")}</div>${Array.from(
-  { length: 4 },
-  (_, index) =>
-    `<button class="action-${index}" onclick="this.dataset.done='1'">Action ${index + 1}</button>`,
-).join("")}</main></body></html>`;
+const manyControls = (toolClick = "") =>
+  `<!doctype html><html lang="en"><title>Many controls</title><body><main><button id="menu" aria-haspopup="menu" onclick="document.querySelector('#items').hidden=false">Tools</button><div id="items" role="menu" aria-label="Tools" hidden>${Array.from(
+    { length: 12 },
+    (_, index) =>
+      `<button class="tool-${index}" role="menuitemcheckbox" aria-checked="false" onclick="this.setAttribute('aria-checked',String(this.getAttribute('aria-checked')!=='true'))${toolClick}">Tool ${index + 1}</button>`,
+  ).join("")}</div>${Array.from(
+    { length: 4 },
+    (_, index) =>
+      `<button class="action-${index}" onclick="this.dataset.done='1'">Action ${index + 1}</button>`,
+  ).join("")}</main></body></html>`;
+const page = manyControls();
+
+/**
+ * After a click the probe keeps waiting, up to its 2s late-content window,
+ * for requests the click started. A tool whose request the fixture server
+ * answers only after TOOL_RESPONSE_MS holds every nested attempt open at least
+ * that long, however fast the host is.
+ */
+const TOOL_RESPONSE_MS = 1200;
+const busyToolPage = manyControls(";fetch('/tool')");
 
 async function capturedFixture(
   probe: Record<string, unknown>,
   probeBudgetMs?: number,
+  html = page,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "idiom-probe-coverage-"));
   const port = await freePort();
@@ -52,7 +64,7 @@ async function capturedFixture(
   const script = join(directory, "server.mjs");
   await writeFile(
     script,
-    `import { createServer } from 'node:http'; createServer((req,res)=>{res.writeHead(200,{'content-type':'text/html'});res.end(${JSON.stringify(page)})}).listen(Number(process.env.PORT),'127.0.0.1');`,
+    `import { createServer } from 'node:http'; createServer((req,res)=>{if(req.url==='/tool')return setTimeout(()=>res.end('ok'),${TOOL_RESPONSE_MS});res.writeHead(200,{'content-type':'text/html'});res.end(${JSON.stringify(html)})}).listen(Number(process.env.PORT),'127.0.0.1');`,
   );
   const project = projectSchema.parse({
     version: 1,
@@ -117,10 +129,17 @@ async function capturedFixture(
 
 test("a budget-limited run reports not-reached probe work on every surface", async () => {
   // A target below the 20s reserve leaves only round 1's stateTimeoutMs floor.
-  const fixture = await capturedFixture({
-    stateTimeoutMs: 8000,
-    flowBudgetMs: 1,
-  });
+  // The nested menu gets a quarter of it (7.5s), and the 12 tools cost at
+  // least 12 x TOOL_RESPONSE_MS = 14.4s, so the nested cut follows from the
+  // fixture's fixed response delay, not host speed. The rest keeps the menu
+  // and the actions inside the state share on a busy host: with an 8s state
+  // (2026-12-06, load 20 on 11 cores) the host spent the share before the
+  // nested budget, and the tools reported "flow budget share" instead.
+  const fixture = await capturedFixture(
+    { stateTimeoutMs: 30_000, flowBudgetMs: 1 },
+    undefined,
+    busyToolPage,
+  );
   try {
     expect(fixture.record.probe.flowBudgetMs).toBe(1);
     const notReached = fixture.results.filter(
@@ -159,8 +178,13 @@ test("a budget-limited run reports not-reached probe work on every surface", asy
     );
     expect(text).toContain("top not-reached reason:");
     expect(text).toContain(`Warning: ${probe?.warning}`);
-    // Probe lines end the summary, before any trailing Full report line.
-    const lines = text.trimEnd().split("\n");
+    // Probe lines end the summary, before any trailing Full report and review lines.
+    const lines = text
+      .trimEnd()
+      .split("\n")
+      .filter(
+        (line) => !line.startsWith("Review findings next to the evidence: "),
+      );
     expect(
       lines.at(-1)?.startsWith("Full report: ") ? lines.at(-2) : lines.at(-1),
     ).toBe(`Warning: ${probe?.warning}`);
@@ -182,7 +206,9 @@ test("a budget-limited run reports not-reached probe work on every surface", asy
   } finally {
     await rm(fixture.directory, { recursive: true, force: true });
   }
-}, 90000);
+  // 23-26s alone at load 20 on 11 cores (2026-12-06); the 30s state share
+  // is the bound that grows under load.
+}, 120_000);
 
 test("with no flow target every candidate completes or names a non-budget reason", async () => {
   // stateTimeoutMs is far below the work: it no longer binds without a target.

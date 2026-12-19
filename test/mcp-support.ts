@@ -60,8 +60,23 @@ export function validateToolResult(
 
 export async function mcpClient(
   options: Parameters<typeof createIdiomMcpServer>[0],
+  { requestTimeoutMs }: { requestTimeoutMs?: number } = {},
 ) {
-  const handler = createMcpHandler(() => createIdiomMcpServer(options));
+  // The handler closes a cancelled request's server without awaiting it, so
+  // keep every server and make its close one shared promise: close() below
+  // then waits for a tool call the client gave up on to unwind.
+  const servers: Array<{ close(): Promise<void> }> = [];
+  const handler = createMcpHandler(() => {
+    const server = createIdiomMcpServer(options);
+    const close = server.close.bind(server);
+    let closing: Promise<void> | undefined;
+    server.close = () => {
+      closing ??= close();
+      return closing;
+    };
+    servers.push(server);
+    return server;
+  });
   const client = new Client({ name: "idiom-test", version: "1" });
   await client.connect(
     new StreamableHTTPClientTransport(new URL("http://mcp.test/mcp"), {
@@ -74,8 +89,14 @@ export async function mcpClient(
   // advertised outputSchema, the way a strict client would check it.
   const callTool = client.callTool.bind(client);
   client.callTool = (async (...args: Parameters<typeof callTool>) => {
-    const response = await callTool(...args);
-    validateToolResult(validators, args[0].name, response);
+    const [params, callOptions] = args;
+    const response = await callTool(
+      params,
+      requestTimeoutMs === undefined
+        ? callOptions
+        : { timeout: requestTimeoutMs, ...callOptions },
+    );
+    validateToolResult(validators, params.name, response);
     return response;
   }) as typeof client.callTool;
   return {
@@ -85,6 +106,9 @@ export async function mcpClient(
     close: async () => {
       await client.close();
       await handler.close();
+      await Promise.all(
+        servers.map((server) => server.close().catch(() => undefined)),
+      );
     },
   };
 }

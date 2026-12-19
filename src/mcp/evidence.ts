@@ -24,6 +24,13 @@ import { FILMSTRIP_LIMITS } from "../checks/filmstrip-schema.js";
 import type { ActionTimeline } from "../checks/types.js";
 import { IdiomError } from "../errors.js";
 import { INTERFACE_VERSION } from "../interface/version.js";
+import {
+  type KeptRun,
+  keptRunFor,
+  keptRunsRoot,
+  listKeptRuns,
+} from "../report/kept-runs.js";
+import { resolveRun } from "../report/stored-run.js";
 import { loadRunTuples } from "../review/artifacts.js";
 import {
   type CatalogFinding,
@@ -176,6 +183,22 @@ type RunEvidence = {
 export class EvidenceStore {
   private ids = new Map<string, RunEvidence>();
   constructor(readonly root: string) {}
+  /** Remember a stored run's findings and groups for later lookups by id. */
+  async rememberRun(runDirectory: string) {
+    const findings = findingSchema
+      .array()
+      .parse(
+        JSON.parse(await readFile(join(runDirectory, "findings.json"), "utf8")),
+      );
+    const groups = (await readGroups(runDirectory)) ?? [];
+    this.remember({
+      runDirectory,
+      findings,
+      groups,
+      issues: storedRunIssues(groups, findings),
+      quick: false,
+    });
+  }
   remember(run: RunEvidence) {
     const qualify = (id: string) =>
       run.quick ? `quick:${basename(run.runDirectory)}:${id}` : id;
@@ -249,9 +272,21 @@ export class EvidenceStore {
           );
         }
       }
+      // A run this session planned from but the catalog doesn't hold (kept).
+      if (cached !== undefined) return this.resolve(cached, id);
+      const kept = await this.fromKeptRun(catalog.projectDirectory, id);
+      if (kept !== undefined) return kept;
       throw new IdiomError(`Unknown issue/group ${id}; run idiom_check first.`);
     }
-    const record = findCatalogFinding(catalog, id);
+    let record: CatalogFinding;
+    try {
+      record = findCatalogFinding(catalog, id);
+    } catch (error) {
+      if (cached !== undefined) return this.resolve(cached, id);
+      const kept = await this.fromKeptRun(catalog.projectDirectory, id);
+      if (kept !== undefined) return kept;
+      throw error;
+    }
     if (cached?.runDirectory === record.runDirectory)
       return this.resolve(cached, record.finding.id);
     const groups = (await readGroups(record.runDirectory)) ?? [];
@@ -268,6 +303,59 @@ export class EvidenceStore {
       },
       record.finding.id,
     );
+  }
+  /** A finding or group id held only by a run kept from a build worktree. */
+  private async fromKeptRun(projectDirectory: string, id: string) {
+    for (const run of await listKeptRuns(
+      await keptRunsRoot(projectDirectory),
+    )) {
+      try {
+        const findings = findingSchema
+          .array()
+          .parse(
+            JSON.parse(
+              await readFile(join(run.runDirectory, "findings.json"), "utf8"),
+            ),
+          );
+        const groups = (await readGroups(run.runDirectory)) ?? [];
+        if (
+          !findings.some((finding) => finding.id === id) &&
+          !groups.some((group) => group.id === id)
+        )
+          continue;
+        const evidence = {
+          runDirectory: run.runDirectory,
+          findings,
+          groups,
+          issues: storedRunIssues(groups, findings),
+          quick: false,
+        };
+        this.remember(evidence);
+        return this.resolve(evidence, id);
+      } catch (error) {
+        if (error instanceof IdiomError) throw error;
+        // An unreadable kept run is skipped.
+      }
+    }
+    return undefined;
+  }
+  /** The kept run a run directory belongs to, when it is one. */
+  async keptOrigin(runDirectory: string): Promise<KeptRun | undefined> {
+    const real = (path: string) => realpath(path).catch(() => resolve(path));
+    const kept = await keptRunFor(this.root, basename(runDirectory));
+    if (kept === undefined) return undefined;
+    return (await real(kept.runDirectory)) === (await real(runDirectory))
+      ? kept
+      : undefined;
+  }
+  /** Re-read a run (after a rename) and resolve an id within it alone. */
+  async reread(runDirectory: string, id: string) {
+    for (const [cachedId, run] of this.ids)
+      if (run.runDirectory === runDirectory) this.ids.delete(cachedId);
+    await this.rememberRun(runDirectory);
+    const run = this.ids.get(id);
+    if (run === undefined) throw new IdiomError(`Unknown finding ${id}.`);
+    return this.resolve(run, id);
   }
   private resolve(run: RunEvidence, id: string) {
     const group = run.groups.find(
@@ -413,8 +501,11 @@ export class EvidenceStore {
     const configuredFlow = validated.flows[0]?.flow;
     if (!configuredFlow || configuredFlow.id !== flow)
       throw new IdiomError(`Unknown flow ${flow}.`);
-    const reports = join(validated.projectDirectory, ".idiom", "reports");
-    const runDirectory = join(reports, runId);
+    const stored = await resolveRun(validated.projectDirectory, runId);
+    const reports =
+      stored.kept?.container ??
+      join(validated.projectDirectory, ".idiom", "reports");
+    const { runDirectory } = stored;
     await assertCompleteRun(runDirectory);
     await evidencePath(reports, `${runId}/findings.json`);
     const loaded = await loadRunTuples(validated, configuredFlow, runDirectory);

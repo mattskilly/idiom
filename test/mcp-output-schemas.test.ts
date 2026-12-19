@@ -261,6 +261,12 @@ describe("MCP tool output schemas", () => {
         reason: "Figma is the source of truth",
       }),
     );
+    expect(
+      siteOutputs.valid(
+        "idiom_approved",
+        await call(site, "idiom_approved", {}),
+      ),
+    ).toMatchObject({ approvals: [] });
     for (let repeat = 0; repeat < 2; repeat += 1)
       siteOutputs.valid(
         "idiom_learn",

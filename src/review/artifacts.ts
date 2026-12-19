@@ -33,7 +33,11 @@ import type {
 } from "../capture/types.js";
 import { screenshotGeometrySchema } from "../checks/artifact-schema.js";
 import { filmstripManifestSchema } from "../checks/filmstrip-schema.js";
-import { type CheckTuple, ERRORED_STAGE } from "../checks/types.js";
+import {
+  type CheckTuple,
+  ERRORED_STAGE,
+  type TextSetting,
+} from "../checks/types.js";
 import { loadDesignArtifacts } from "../design/artifacts.js";
 import { IdiomError } from "../errors.js";
 import { annotateDeclaredExpectations } from "../findings/settings.js";
@@ -909,6 +913,30 @@ export async function loadCaptureRun(options: {
               present[frame.path] = path;
             }
       }
+      // Pending-phase screenshots: evidence for pending findings only, so
+      // kept out of artifactPaths (every finding's artifact list).
+      // Rest screenshots are the pending phases' before-evidence.
+      const pendingScreenshots: Record<string, string> = {};
+      const pendingRestScreenshots: Record<string, string> = {};
+      for (const name of await readdir(directory).catch(() => [] as string[])) {
+        const match = /^pending-(\d+)(-rest)?\.png$/.exec(name);
+        const step = match?.[1];
+        if (step === undefined) continue;
+        const path = reportPath(runDirectory, join(directory, name));
+        await assertEvidencePaths(runDirectory, [path]);
+        (match?.[2] === undefined
+          ? pendingScreenshots
+          : pendingRestScreenshots)[String(Number(step))] = path;
+      }
+      // Text-setting screenshots: evidence for text-setting findings only.
+      const textSettingScreenshots: Partial<Record<TextSetting, string>> = {};
+      for (const setting of ["spacing", "resize"] as const) {
+        const file = join(directory, `text-${setting}.png`);
+        if (!(await exists(file))) continue;
+        const path = reportPath(runDirectory, file);
+        await assertEvidencePaths(runDirectory, [path]);
+        textSettingScreenshots[setting] = path;
+      }
       const consolePath = present["console.jsonl"];
       const axePath = present["axe.json"];
       const observationsPath = present["observations.json"];
@@ -994,6 +1022,15 @@ export async function loadCaptureRun(options: {
                 present["screenshot.png"],
               ),
             }),
+        ...(Object.keys(pendingScreenshots).length === 0
+          ? {}
+          : { pendingScreenshots }),
+        ...(Object.keys(pendingRestScreenshots).length === 0
+          ? {}
+          : { pendingRestScreenshots }),
+        ...(Object.keys(textSettingScreenshots).length === 0
+          ? {}
+          : { textSettingScreenshots }),
         artifactPaths: Object.values(present)
           .map((path) => reportPath(runDirectory, path))
           .sort(),

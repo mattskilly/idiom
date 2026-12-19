@@ -1841,3 +1841,93 @@ The change renames the button; a copy change on a non-empty name is not reported
 ```html
 <main><button type="button">Save changes</button></main>
 ```
+
+### `keyboard-trap`
+
+#### Fails
+
+A colour picker wraps Tab and Shift+Tab among its swatches and ignores Escape, with page controls before and after it.
+
+```text
+Tab 2 times: focus enters Red. Tab and Shift+Tab, 10 presses each: Red → Green → Blue → Red. Escape: no effect.
+```
+
+#### Passes
+
+The same widget lets Escape go, or holds a visible Close button.
+
+```text
+Escape, then Tab: focus moves to After.
+```
+
+### `focus-obscured`
+
+#### Fails
+
+A fixed 80px header covers a control that focus lands on near the top of the viewport.
+
+```text
+Tab to Buy: all 9 sample points under header.site (fixed).
+```
+
+#### Passes
+
+`scroll-padding-top: 96px` keeps the focused control below the header.
+
+```text
+Tab to Buy: control at y=96, header ends at 80; no sample point covered.
+```
+
+### `row-align`
+
+#### Fails
+
+Six colour rows (label, swatch strip, hex field); two rows push their hex field 24px right.
+
+```text
+section.colours: rows 1, 2, 4, 6 hex field at 152px; rows 3 and 5 at 176px (+24px).
+```
+
+#### Passes
+
+Every row gives the label and the strip fixed widths, so the hex field starts at the same edge.
+
+```text
+section.colours: rows 1–6 hex field at 152px.
+```
+
+### `oversized-control`
+
+#### Fails
+
+One notification switch is drawn as a 44px circle among 36×20px switches.
+
+```text
+button[role=switch] "Push": drawn 44×44px; cap 28px; siblings' median 20px.
+```
+
+#### Passes
+
+The switch keeps a 44px touch area by padding around a 36×20px track.
+
+```text
+button[role=switch] "Push": hit area 44×44px; drawn track 36×20px.
+```
+
+### `approved-look`
+
+#### Fails
+
+A behaviour ticket restyles an approved layout tile: its label moves into a new bordered card and turns bold.
+
+```text
+Approved look of "Two rows" changed: parts image, text → frame, image, text; label "Two rows" font-weight 400 → 700; border-width 0px → 1px; border-radius 0px → 12px.
+```
+
+#### Passes
+
+The ticket changes what the tile does and leaves its look alone, or the director re-approves the new tile.
+
+```text
+button#two "Two rows": parts image, text; label weight 400; no border — matches its approval.
+```

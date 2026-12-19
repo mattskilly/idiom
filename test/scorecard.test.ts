@@ -537,6 +537,41 @@ test("the fixture scorecard matches the hand count", async () => {
   expect(json.acceptance.weeks[2]).toMatchObject({ n: 0, rate: null });
 });
 
+test("a run kept from a build worktree is an Idiom find at its own time, once with its ticket", async () => {
+  const { project, git } = await fixtureProject();
+  // file-201's run, kept from its build worktree: found a week before filing.
+  const runId = "2026-11-04T10-00-00-000Z";
+  const container = join(project, ".idiom", "reports", ".builds", runId);
+  const gone = occurrence({
+    fingerprint: "fp-gone",
+    category: "contrast",
+    problem: "Gone text is too faint.",
+  });
+  await writeRun(container, digest(runId, "2026-11-04T10:00:00.000Z", [gone]));
+  await writeFile(join(container, runId, "report.html"), "<html></html>");
+  await writeFile(
+    join(container, "build.json"),
+    JSON.stringify({
+      version: 1,
+      runId,
+      commit: "abc123",
+      worktree: "/gone",
+      keptAt: "2026-11-04T10:01:00.000Z",
+    }),
+  );
+  const inputs = await loadScorecardInputs({ projectDirectory: project, git });
+  expect(inputs.buildRuns).toBe(1);
+  const card = buildScorecard({ ...inputs, window: weekWindow({ now: NOW }) });
+  const idiom = Object.fromEntries(
+    card.weeks.map((week) => [week.week, week.idiom]),
+  );
+  expect(idiom["2026-W45"]).toBe(1);
+  expect(idiom["2026-W46"]).toBe(0);
+  expect(card.overall.total).toBe(HAND_COUNT.overall.total);
+  expect(card.sources).toMatchObject({ runs: 4, buildRuns: 1 });
+  expect(renderScorecard(card).join("\n")).toContain("; 1 build run)");
+});
+
 test("an empty project reports every week as empty, never 0%", async () => {
   const card = buildScorecard({
     runs: [],

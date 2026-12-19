@@ -40,6 +40,10 @@ import {
   NODE_UPGRADE_HINT,
   nodeVersionProblem,
 } from "../node-version.js";
+import {
+  type LiveRunRecovery,
+  recoverOrphanedLiveRuns,
+} from "../playwright/recover.js";
 import { validateForRun } from "../preflight.js";
 import { preflightFindingNameRegistry } from "../review/names.js";
 import { isWebFlow } from "../schemas/flow.js";
@@ -97,6 +101,11 @@ export type DoctorReport = {
   steps: DoctorStep[];
   /** Flows whose newest run was interrupted; advisory, never affects `ok`. */
   interruptedRuns?: InterruptedRun[] | undefined;
+  /**
+   * Live test runs a killed runner left unfinished, finalized now; present
+   * only when any were found. Informational, never affects `ok`.
+   */
+  liveRunRecovery?: LiveRunRecovery | undefined;
   /** Servers an earlier, killed run left behind; present only when any were found. */
   leftovers?: LeftoverServer[] | undefined;
   failure?: RunFailureJson | undefined;
@@ -193,6 +202,7 @@ export async function runDoctor(options: {
   let figmaDrift: FigmaDriftCheck[] | undefined;
   let leftovers: LeftoverServer[] = [];
   let interruptedRuns: InterruptedRun[] = [];
+  let liveRunRecovery: LiveRunRecovery | undefined;
   let failure: RunFailure | undefined;
   const inherited = options.dependencies?.inheritedEnvironment ?? process.env;
   const processDependencies = options.dependencies?.process;
@@ -230,6 +240,11 @@ export async function runDoctor(options: {
       steps: ordered,
       ...(leftovers.length === 0 ? {} : { leftovers }),
       ...(interruptedRuns.length === 0 ? {} : { interruptedRuns }),
+      ...(liveRunRecovery === undefined ||
+      (liveRunRecovery.recovered.length === 0 &&
+        liveRunRecovery.failed.length === 0)
+        ? {}
+        : { liveRunRecovery }),
       ...(failure === undefined ? {} : { failure: failure.failureJson() }),
       ...(surfaces === undefined ? {} : { surfaces }),
       ...(conditions.length === 0 ? {} : { conditions }),
@@ -310,6 +325,17 @@ export async function runDoctor(options: {
     ),
     validated.flows.map((entry) => entry.flow.id),
   );
+  liveRunRecovery = await recoverOrphanedLiveRuns({
+    projectDirectory: validated.projectDirectory,
+  }).catch((error: unknown) => ({
+    recovered: [],
+    failed: [
+      {
+        step: "recovery" as const,
+        message: error instanceof Error ? error.message : String(error),
+      },
+    ],
+  }));
 
   // A server an earlier, killed run left on the port is stopped before the
   // port step probes it.

@@ -3,8 +3,8 @@ import {
   type DecisionViews,
   decisionViews,
   isFingerprintSuppressed,
-  readDecisionLog,
 } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { loadFlowRecords } from "./build.js";
 import type { DigestCoverageProblem, DigestRecord } from "./record.js";
 
@@ -117,7 +117,7 @@ export async function loadTrends(options: {
   const records = await loadFlowRecords(
     options.reports ?? join(options.projectDirectory, ".idiom", "reports"),
   );
-  const views = await readDecisionLog(options.projectDirectory)
+  const views = await readNamedDecisionLog(options.projectDirectory)
     .then(decisionViews)
     .catch(emptyViews);
   const flows = options.flows ?? [...records.keys()].sort();

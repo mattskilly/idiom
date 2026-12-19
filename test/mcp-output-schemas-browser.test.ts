@@ -11,6 +11,11 @@ import { BROWSER_TOOLS, validOutput } from "./mcp-output-support.js";
 import { mcpClient } from "./mcp-support.js";
 import { fixtureCommand } from "./support/fixture-server.js";
 
+// A capture outlasts the MCP client's 60 s default request timeout on a busy
+// host (77 s for the whole test alone, 2026-12-06). Cleanup closes each session
+// before removing its directory, and close() waits for the run to unwind.
+const CAPTURE_REQUEST_TIMEOUT_MS = 180_000;
+
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -53,7 +58,10 @@ createServer(async (req,res)=>{res.setHeader('content-type','text/html');res.end
   }
   await writeFile(flowPath, JSON.stringify(flow));
   await commit(setup.project, "MCP application");
-  const session = await mcpClient({ project: setup.project });
+  const session = await mcpClient(
+    { project: setup.project },
+    { requestTimeoutMs: CAPTURE_REQUEST_TIMEOUT_MS },
+  );
   cleanups.push(session.close);
   return session;
 }
@@ -74,7 +82,10 @@ test("every capturing tool returns structuredContent its schema accepts", async 
   if (!address || typeof address === "string") throw new Error("No address");
   const directory = await mkdtemp(join(tmpdir(), "idiom-output-browser-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  const quick = await mcpClient({ cwd: directory });
+  const quick = await mcpClient(
+    { cwd: directory },
+    { requestTimeoutMs: CAPTURE_REQUEST_TIMEOUT_MS },
+  );
   cleanups.push(quick.close);
   validOutput(
     called,
@@ -174,5 +185,18 @@ test("every capturing tool returns structuredContent its schema accepts", async 
     }),
   );
 
+  valid(
+    "idiom_approve",
+    await session.client.callTool({
+      name: "idiom_approve",
+      arguments: {
+        flow: "studio",
+        state: "editor",
+        target: "#target",
+        reason: "Approved by the person in review",
+      },
+    }),
+  );
+
   expect([...called].sort()).toEqual([...BROWSER_TOOLS].sort());
-}, 240_000);
+}, 480_000);

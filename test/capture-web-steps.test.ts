@@ -12,6 +12,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Browser, chromium, type Page, type Request } from "playwright";
+import { PNG } from "pngjs";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { writeTupleArtifacts } from "../src/capture/artifacts.js";
 import { createBrowserLauncher } from "../src/capture/browser.js";
@@ -19,10 +20,15 @@ import { runCapture, sanitizeDerivedResult } from "../src/capture/run.js";
 import type { CaptureScope } from "../src/capture/scope.js";
 import type { BrowserSession } from "../src/capture/types.js";
 import {
+  PENDING_OBSERVE_FAILED,
+  PENDING_OBSERVE_TIMEOUT,
+  PENDING_UNSETTLED,
+  pendingSteps,
   resolveWebHealth,
   WebStepFailure,
   WebStepRunner,
 } from "../src/capture/web-steps.js";
+import { observePage } from "../src/checks/observe.js";
 import {
   checksConfigFrom,
   runDeterministicChecks,
@@ -41,6 +47,7 @@ import {
   fixtureCommand,
   spawnFixtureServer,
 } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 const fixture = join(import.meta.dirname, "fixtures/web-flow-steps");
 let temporary: string;
@@ -556,6 +563,161 @@ test("caps pending body completion, exempts allowed background requests, and rem
   }
 });
 
+/** A mock page with a CDP session stub, for the drain's body watch. */
+function cdpPage(action: () => void) {
+  const session = Object.assign(new EventEmitter(), {
+    send: vi.fn(async () => undefined),
+    detach: vi.fn(async () => undefined),
+  });
+  const page = Object.assign(
+    mockPage(async () => action()),
+    {
+      context: () => ({ newCDPSession: async () => session }),
+      evaluate: vi.fn(async () => undefined),
+    },
+  );
+  let id = 0;
+  /** A request the page sends and CDP sees under a new id. */
+  const send = (url: string) => {
+    id += 1;
+    const requestId = String(id);
+    const request = { url: () => url, method: () => "POST" } as Request;
+    session.emit("Network.requestWillBeSent", {
+      requestId,
+      request: { url, method: "POST" },
+    });
+    page.emit("request", request);
+    return {
+      request,
+      respond: () =>
+        page.emit("response", {
+          request: () => request,
+          status: () => 200,
+          url: () => url,
+        }),
+      data: () =>
+        session.emit("Network.dataReceived", { requestId, dataLength: 11 }),
+    };
+  };
+  return { page, session, send };
+}
+
+test("an answered request whose body has gone quiet settles; one still arriving or without bytes keeps blocking", async () => {
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "performance",
+    ],
+  });
+  const url = "http://fixture/api/note";
+  try {
+    for (const shape of [
+      "idle",
+      "streaming",
+      "headers-only",
+      "headers-only-cap",
+      "same-url",
+      "unanswered",
+    ] as const) {
+      let sent: ReturnType<ReturnType<typeof cdpPage>["send"]> | undefined;
+      let stream: ReturnType<typeof setInterval> | undefined;
+      const { page, session, send } = cdpPage(() => {
+        sent = send(url);
+        if (shape === "unanswered") return;
+        sent.respond();
+        if (shape === "same-url") {
+          const other = send(url);
+          other.respond();
+          other.data();
+          sent = other;
+          return;
+        }
+        if (shape.startsWith("headers-only")) return;
+        sent.data();
+        if (shape === "streaming")
+          stream = setInterval(() => sent?.data(), 400);
+      });
+      const runner = new WebStepRunner(
+        page as unknown as Page,
+        { allow: emptyAllow },
+        {},
+      );
+      let settled = false;
+      const result = runner
+        .reach("http://fixture/", clickStep)
+        .catch((error) => error)
+        .finally(() => {
+          settled = true;
+        });
+      if (shape === "idle") {
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(await result).toBe(200);
+        expect(page.evaluate).toHaveBeenCalledTimes(1);
+      } else if (shape === "streaming" || shape === "headers-only") {
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(settled, shape).toBe(false);
+        expect(page.evaluate, shape).not.toHaveBeenCalled();
+        clearInterval(stream);
+        page.emit("requestfinished", sent?.request);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(await result).toBe(200);
+      } else {
+        await vi.advanceTimersByTimeAsync(5_100);
+        expect(await result, shape).toMatchObject({
+          message: expect.stringContaining(`pending URLs: ${url}`),
+        });
+      }
+      await runner.dispose();
+      expect(session.detach).toHaveBeenCalled();
+      expect(page.eventNames()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a request started while body tracking attaches is not owned by step 1", async () => {
+  const page = await browser.newPage();
+  await page.route("https://attach.test/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><button>Go</button>",
+    }),
+  );
+  await page.route("https://attach.test/boom", (route) =>
+    route.fulfill({ status: 500, body: "no" }),
+  );
+  const context = page.context();
+  const attach = context.newCDPSession.bind(context);
+  // The request event lands during the attach, before ownership can begin.
+  const spy = vi
+    .spyOn(context, "newCDPSession")
+    .mockImplementation(async (target) => {
+      await Promise.all([
+        page.waitForRequest("**/boom"),
+        page.evaluate(() => {
+          void fetch("/boom");
+        }),
+      ]);
+      return attach(target);
+    });
+  const runner = new WebStepRunner(page, { allow: emptyAllow }, {});
+  try {
+    await expect(runner.reach("https://attach.test/", clickStep)).resolves.toBe(
+      200,
+    );
+    expect(spy).toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+    await runner.dispose();
+    await page.close();
+  }
+});
+
 test("health failure beats an action timeout and preserves diagnostics if screenshot fails", async () => {
   const page = mockPage(async () => {
     page.emit("pageerror", new Error("first diagnostic"));
@@ -1039,7 +1201,10 @@ function chainedFlow(states: unknown[]) {
     title: "Chained states",
     intent: [],
     setup: [],
-    states,
+    states: states.map((state) => ({
+      loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+      ...(state as object),
+    })),
   });
   if (!isWebFlow(flow)) throw Error("expected web flow");
   return flow;
@@ -1380,11 +1545,18 @@ test("shell and overlay evidence survives a multi-tuple capture with chained and
     intent: [],
     shell: ".ed-shell",
     states: [
-      { id: "editor", description: "Editor", url: "/shell-before", expect: {} },
+      {
+        id: "editor",
+        description: "Editor",
+        url: "/shell-before",
+        expect: {},
+        loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+      },
       {
         id: "selected",
         description: "Selected",
         from: "editor",
+        loadingSettleMs: STATIC_LOADING_SETTLE_MS,
         steps: [
           {
             action: "click",
@@ -1522,6 +1694,462 @@ test("expectVisible follows a click's delayed document navigation without an int
     expect(page.url()).toBe(`${baseUrl}/shell-after`);
   } finally {
     await runner.dispose();
+    await page.close();
+  }
+});
+
+/**
+ * A page at http://pending.test/ whose #save button labels itself
+ * "Saving…" and POSTs `path`; the fixture route answers at once unless the
+ * path is /never. With `chatter`, it also loads a fresh image every 100 ms
+ * until the POST resolves, so the page is never quiet while it is held.
+ */
+async function pendingPage(path: string, chatter = false) {
+  const page = await browser.newPage();
+  await page.route("http://pending.test/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/never") return; // Never answered.
+    if (url.pathname === "/")
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: `<button id="save">Save</button><script>
+          save.onclick = () => {
+            save.textContent = "Saving…";
+            let done = false;
+            ${chatter ? `const tick = () => { if (done) return; new Image().src = "/pixel?" + Math.random(); setTimeout(tick, 100); }; tick();` : ""}
+            fetch(${JSON.stringify(path)}, { method: "POST" }).then(() => {
+              done = true;
+              save.textContent = "Saved";
+            });
+          };
+        </script>`,
+      });
+    return route.fulfill({ status: 200, body: "" });
+  });
+  const unroute = vi.spyOn(page, "unroute");
+  return { page, unroute };
+}
+const saveStep: WebStep[] = [{ action: "click", selector: "#save" }];
+
+test("a step's held request shows the pending phase, then releases and continues", async () => {
+  // `rest`: the pass also screenshots the rest page (a state without from).
+  for (const [sends, rest] of [
+    [true, false],
+    [true, true],
+    [false, true],
+  ] as const) {
+    const { page, unroute } = await pendingPage("/api/save");
+    if (!sends)
+      await page.addInitScript(() => {
+        window.fetch = () => Promise.resolve(new Response(""));
+      });
+    const runner = new WebStepRunner(page, { allow: emptyAllow }, {});
+    let seen: string | null = null;
+    const observe = vi.fn(async (active: Page) => {
+      seen = await active.textContent("#save");
+      return { version: 2 } as never;
+    });
+    const started = performance.now();
+    try {
+      await runner.reach("http://pending.test/", saveStep, {
+        state: "saved",
+        pendingPhase: {
+          steps: [1],
+          primary: 1,
+          observe,
+          ...(rest ? { restScreenshot: true } : {}),
+        },
+      });
+      if (!sends) {
+        // Only the rest observation before the step; nothing was held, so
+        // no rest screenshot is kept either.
+        expect(observe).toHaveBeenCalledTimes(1);
+        expect(runner.pendingPhases).toEqual([]);
+        expect(runner.pendingScreenshots).toEqual([]);
+        // A step that sends nothing adds no wait beyond its own drain.
+        expect(performance.now() - started).toBeLessThan(1500);
+        continue;
+      }
+      // The server answers at once: only the hold makes the phase visible.
+      expect(seen).toBe("Saving…");
+      expect(runner.pendingPhases).toMatchObject([
+        {
+          status: "observed",
+          stepIndex: 1,
+          action: "click",
+          selector: "#save",
+          primary: true,
+          requests: [{ method: "POST", path: "/api/save" }],
+          screenshot: "pending-1.png",
+          observation: { screenshot: { strategy: expect.any(String) } },
+        },
+      ]);
+      expect(runner.pendingPhases[0]).toMatchObject(
+        rest ? { restScreenshot: "pending-1-rest.png" } : {},
+      );
+      if (!rest)
+        expect(runner.pendingPhases[0]).not.toHaveProperty("restScreenshot");
+      expect(runner.pendingScreenshots.map((entry) => entry.kind)).toEqual(
+        rest ? ["rest", undefined] : [undefined],
+      );
+      const shot = runner.pendingScreenshots.at(-1);
+      expect(shot?.stepIndex).toBe(1);
+      expect(PNG.sync.read(shot?.screenshot as Buffer).width).toBeGreaterThan(
+        0,
+      );
+      expect(await page.textContent("#save")).toBe("Saved");
+      expect(unroute).toHaveBeenCalledWith("**/*", expect.any(Function));
+    } finally {
+      await runner.dispose();
+      await page.close();
+    }
+  }
+});
+
+test("every request-sending step of a state gets its own pending phase, up to the cap", async () => {
+  const page = await browser.newPage();
+  await page.route("http://pending.test/**", async (route) => {
+    if (new URL(route.request().url()).pathname === "/")
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: `<select id="kind"><option>a</option><option>b</option></select>
+          <input id="a"><input id="b"><input id="c"><button id="save">Save</button>
+          <script>
+            for (const id of ["a", "b", "c"])
+              document.getElementById(id).oninput = () => fetch("/api/" + id, { method: "POST" });
+            save.onclick = () => fetch("/api/save", { method: "POST" });
+          </script>`,
+      });
+    return route.fulfill({ status: 200, body: "" });
+  });
+  const runner = new WebStepRunner(page, { allow: emptyAllow }, {});
+  const steps: WebStep[] = [
+    { action: "select", selector: "#kind", value: "b" },
+    { action: "fill", selector: "#a", value: "1" },
+    { action: "fill", selector: "#b", value: "2" },
+    { action: "fill", selector: "#c", value: "3" },
+    { action: "click", selector: "#save" },
+  ];
+  try {
+    await runner.reach("http://pending.test/", steps, {
+      state: "saved",
+      pendingPhase: {
+        steps: [1, 2, 3, 4, 5],
+        primary: 5,
+        observe: async () => ({ version: 2 }) as never,
+      },
+    });
+    // The select sent nothing; the third fill is past the cap; the submit
+    // is always held. Each phase lists only its own step's requests.
+    expect(
+      runner.pendingPhases.map(({ stepIndex, action, primary, requests }) => ({
+        stepIndex,
+        action,
+        primary,
+        requests,
+      })),
+    ).toEqual([
+      {
+        stepIndex: 2,
+        action: "fill",
+        primary: undefined,
+        requests: [{ method: "POST", path: "/api/a" }],
+      },
+      {
+        stepIndex: 3,
+        action: "fill",
+        primary: undefined,
+        requests: [{ method: "POST", path: "/api/b" }],
+      },
+      {
+        stepIndex: 5,
+        action: "click",
+        primary: true,
+        requests: [{ method: "POST", path: "/api/save" }],
+      },
+    ]);
+    expect(runner.pendingScreenshots.map((shot) => shot.stepIndex)).toEqual([
+      2, 3, 5,
+    ]);
+  } finally {
+    await runner.dispose();
+    await page.close();
+  }
+});
+
+test("a held step ends with a named reason, never a hang", async () => {
+  const quiet = 1500;
+  const timeouts = { navigation: 10_000, readiness: 5_000, quiet };
+  const run = async (
+    path: string,
+    observe: (page: Page, signal: AbortSignal) => Promise<never>,
+    chatter = false,
+  ) => {
+    const { page, unroute } = await pendingPage(path, chatter);
+    const runner = new WebStepRunner(
+      page,
+      { allow: emptyAllow },
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      timeouts,
+    );
+    const started = performance.now();
+    // The rest observation before the step succeeds; `observe` is the
+    // pending one.
+    let calls = 0;
+    const observeHeld = (active: Page, signal: AbortSignal) =>
+      calls++ === 0
+        ? Promise.resolve({ version: 2 } as never)
+        : observe(active, signal);
+    try {
+      const result = await runner
+        .reach("http://pending.test/", saveStep, {
+          state: "saved",
+          pendingPhase: {
+            steps: [1],
+            primary: 1,
+            observe: observeHeld,
+            observeMs: 300,
+          },
+        })
+        .catch((error: unknown) => error);
+      return {
+        page,
+        result,
+        record: runner.pendingPhases[0],
+        elapsed: performance.now() - started,
+        unrouted: unroute.mock.calls.some(([url]) => url === "**/*"),
+        alive: await page.evaluate(() => 1).catch(() => 0),
+      };
+    } finally {
+      await runner.dispose();
+      await page.close();
+    }
+  };
+  const observed = async () => ({ version: 2 }) as never;
+  // The page never settles while its request is held.
+  const unsettled = await run("/api/save", observed, true);
+  expect(unsettled.result).toBe(200);
+  expect(unsettled.record).toMatchObject({
+    status: "unavailable",
+    reason: PENDING_UNSETTLED(quiet),
+  });
+  expect(unsettled.unrouted).toBe(true);
+  expect(unsettled.elapsed).toBeLessThan(quiet * 2 + 2000);
+  // The request never answers after release: the step's own drain names it.
+  const never = await run("/never", observed);
+  expect(String(never.result)).toMatch(
+    /step-health timeout.*pending URLs: http:\/\/pending\.test\/never/,
+  );
+  expect(never.unrouted).toBe(true);
+  expect(never.elapsed).toBeLessThan(quiet * 2 + 2000);
+  // The observation throws.
+  const failed = await run("/api/save", async () => {
+    throw new Error("boom");
+  });
+  expect(failed.record).toMatchObject({
+    status: "unavailable",
+    reason: PENDING_OBSERVE_FAILED("boom"),
+  });
+  // A busy in-page observation is terminated before the request goes out,
+  // and the page keeps working.
+  const order: string[] = [];
+  const busy = await run("/api/save", async (page, signal) => {
+    signal.addEventListener("abort", () => order.push("aborted"));
+    page.on("response", (response) => {
+      if (response.url().endsWith("/api/save")) order.push("answered");
+    });
+    await page
+      .evaluate(() => {
+        const end = Date.now() + 8000;
+        while (Date.now() < end) {}
+      })
+      .catch(() => order.push("terminated"));
+    signal.throwIfAborted();
+    return { version: 2 } as never;
+  });
+  expect(busy.result).toBe(200);
+  expect(busy.record).toMatchObject({ status: "unavailable" });
+  expect(busy.record?.status === "unavailable" && busy.record.reason).toMatch(
+    /^pending-phase observation did not finish within 300 ms \(allowance for a page of \d+ elements\); cancelled before its request was released$/,
+  );
+  expect(order).toEqual(["aborted", "terminated", "answered"]);
+  expect(busy.elapsed).toBeLessThan(5000);
+  expect(busy.alive).toBe(1);
+  expect(busy.unrouted).toBe(true);
+  // An observation that ignores the cancel is given up after the grace.
+  const stuck = await run("/api/save", () => new Promise<never>(() => {}));
+  expect(stuck.result).toBe(200);
+  expect(stuck.record).toMatchObject({ status: "unavailable" });
+  expect(stuck.record?.status === "unavailable" && stuck.record.reason).toMatch(
+    /could not be cancelled within 1000 ms$/,
+  );
+  expect(stuck.unrouted).toBe(true);
+}, 40_000);
+
+test("a cancelled observation's termination is absorbed before the request is released", async () => {
+  const { page } = await pendingPage("/api/save");
+  const order: string[] = [];
+  const context = page.context();
+  const open = context.newCDPSession.bind(context);
+  vi.spyOn(context, "newCDPSession").mockImplementation(async (target) => {
+    const session = await open(target);
+    const send = session.send.bind(session) as (
+      method: string,
+      params?: object,
+    ) => Promise<unknown>;
+    (session as unknown as { send: typeof send }).send = (method, params) => {
+      if (method.startsWith("Runtime.")) order.push(method);
+      return send(method, params);
+    };
+    return session;
+  });
+  page.on("response", (response) => {
+    if (response.url().endsWith("/api/save")) order.push("answered");
+  });
+  const runner = new WebStepRunner(page, { allow: emptyAllow }, {});
+  let calls = 0;
+  try {
+    await runner.reach("http://pending.test/", saveStep, {
+      state: "saved",
+      pendingPhase: {
+        steps: [1],
+        primary: 1,
+        // The rest observation succeeds; the pending one never settles.
+        observe: () =>
+          calls++ === 0
+            ? Promise.resolve({ version: 2 } as never)
+            : new Promise<never>(() => {}),
+        observeMs: 300,
+      },
+    });
+    expect(order).toEqual([
+      "Runtime.terminateExecution",
+      "Runtime.evaluate",
+      "answered",
+    ]);
+    // The app's response handler ran: the termination killed none of it.
+    expect(await page.textContent("#save")).toBe("Saved");
+  } finally {
+    await runner.dispose();
+    await page.close();
+  }
+});
+
+test("a held step's phase carries the page as it was just before that step", async () => {
+  const page = await browser.newPage();
+  await page.route("http://pending.test/**", async (route) => {
+    if (new URL(route.request().url()).pathname === "/")
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: `<button id="open">Open</button><input id="name"><button id="close">Close</button>
+          <script>
+            document.getElementById("open").onclick = () => document.body.insertAdjacentHTML("afterbegin", '<div id="panel">Panel</div>');
+            document.getElementById("close").onclick = () => document.querySelector("#panel")?.remove();
+            document.getElementById("name").oninput = () => fetch("/api/name", { method: "POST" });
+          </script>`,
+      });
+    return route.fulfill({ status: 200, body: "" });
+  });
+  const steps: WebStep[] = [
+    { action: "click", selector: "#open" },
+    { action: "fill", selector: "#name", value: "x" },
+    { action: "click", selector: "#close" },
+  ];
+  const panel = (active: Page) =>
+    active.evaluate(() => document.querySelector("#panel") !== null);
+  try {
+    for (const blockRest of [false, true]) {
+      const runner = new WebStepRunner(page, { allow: emptyAllow }, {});
+      let calls = 0;
+      try {
+        await runner.reach("http://pending.test/", steps, {
+          state: "closed",
+          pendingPhase: {
+            steps: [1, 2, 3],
+            primary: 3,
+            observe: async (active) =>
+              // Calls: rest 1, rest 2, pending 2, rest 3.
+              blockRest && calls++ === 1
+                ? new Promise<never>(() => {})
+                : ({ version: 2, open: await panel(active) } as never),
+            observeMs: 300,
+          },
+        });
+        // Steps 1 and 3 sent nothing: their rest observations are dropped.
+        expect(runner.pendingPhases).toHaveLength(1);
+        const [phase] = runner.pendingPhases;
+        expect(phase).toMatchObject({
+          status: "observed",
+          stepIndex: 2,
+          observation: { open: true },
+        });
+        if (blockRest)
+          expect(phase).toMatchObject({
+            restReason: expect.stringMatching(
+              /^rest observation did not finish within 300 ms/,
+            ),
+          });
+        else expect(phase).toMatchObject({ rest: { open: true } });
+      } finally {
+        await runner.dispose();
+      }
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test("pending steps are the state's own request-sending steps; the submit is the last click or press", () => {
+  const steps: WebStep[] = [
+    { action: "click", selector: "#open" },
+    { action: "fill", selector: "#name", value: "x" },
+    { action: "select", selector: "#kind", value: "b" },
+    { action: "click", selector: "#save" },
+    { action: "hover", selector: "#save" },
+    { action: "fill", selector: "#note", value: "y" },
+  ];
+  expect(pendingSteps(steps, "saved")).toEqual({
+    indexes: [1, 2, 3, 4, 6],
+    primary: 4,
+  });
+  // Inherited steps (from the `from` source) are not the state's own.
+  const reachedFrom = {
+    stepStates: ["form", "saved", "saved", "saved", "saved", "saved"],
+  } as never;
+  expect(pendingSteps(steps, "saved", reachedFrom)).toEqual({
+    indexes: [2, 3, 4, 6],
+    primary: 4,
+  });
+  // A long-running submit is the progress watch's; no primary.
+  expect(
+    pendingSteps(
+      [
+        { action: "fill", selector: "#name", value: "x" },
+        { action: "click", selector: "#save", longRunning: true },
+      ],
+      "saved",
+    ),
+  ).toEqual({ indexes: [1], primary: undefined });
+});
+
+test("an aborted signal stops observePage before its main evaluation", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent("<p>hello</p>");
+    const evaluate = vi.spyOn(page, "evaluate");
+    await expect(
+      observePage(page, { status: "not-configured" }, undefined, [], {
+        signal: AbortSignal.abort(new Error("cancelled")),
+      }),
+    ).rejects.toThrow("cancelled");
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  } finally {
     await page.close();
   }
 });

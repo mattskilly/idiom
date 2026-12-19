@@ -288,6 +288,15 @@ function targetEvidence(
     return obs?.layoutShift?.status === "ran"
       ? undefined
       : "Page-load shift observation is unavailable.";
+  if (action.source === "focus-trial" && contract.check === "keyboard-trap")
+    return obs?.keyboardTrap?.status === "ran"
+      ? undefined
+      : "Keyboard trap test did not complete in the current capture.";
+  if (action.source === "focus-trial" && contract.check === "focus-obscured")
+    return obs?.focusObscured?.status === "ran" ||
+      obs?.focusObscured?.records.some((r) => r.selector === selector)
+      ? undefined
+      : "Focus cover test did not complete in the current capture.";
   if (action.source === "focus-trial")
     return only(
       obs?.focusVisible?.records.filter((r) => r.selector === selector) ?? [],

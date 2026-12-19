@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Filters</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  input { min-height: 44px; }
+  label { display: flex; align-items: center; gap: 8px; }
+  fieldset { border: 0; padding: 0; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Filters</h1>
+  <fieldset>
+    <legend>Show</legend>
+    <label><input type="checkbox" checked> Archived</label>
+    <label><input type="checkbox"> Drafts</label>
+    <label><input type="checkbox"> Compact rows</label>
+    <label><input type="checkbox" style="appearance: auto"> Shared with me</label>
+  </fieldset>
+  <fieldset>
+    <legend>Sort</legend>
+    <label><input type="radio" name="sort" checked> Newest</label>
+    <label><input type="radio" name="sort"> Oldest</label>
+    <label><input type="radio" name="sort"> Name</label>
+  </fieldset>
+</main>
+</body>
+</html>

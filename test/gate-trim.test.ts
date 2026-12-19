@@ -196,3 +196,38 @@ test("axis trimming pops the least likely viewport first", () => {
   ]);
   expect(result.states[0]?.viewports).toEqual(["desktop", "mobile"]);
 });
+
+test("a state whose approved controls' source changed is trimmed last and never dropped as absent", () => {
+  const trimmed = (budgetMs: number) =>
+    trimToBudget({
+      states: [
+        state({
+          state: "approved",
+          rank: "import",
+          order: 1,
+          surface: surface("absent"),
+          approvedChanged: true,
+        }),
+        state({ state: "plain", rank: "import", order: 0 }),
+      ],
+      model,
+      server,
+      concurrency: 1,
+      budgetMs,
+      probeTargetMs: 400_000,
+    });
+  // Over budget: the plain state goes, though it ranks equal and comes first.
+  const result = trimmed(10_000);
+  expect(
+    result.skippedWork
+      .filter((skip) => skip.kind === "state")
+      .map((skip) => skip.state),
+  ).toEqual(["plain"]);
+  expect(result.states.map((entry) => entry.state)).toEqual(["approved"]);
+  // Step 0 drops absent states only; the approved one is not among them.
+  expect(
+    trimmed(2 * 4 * 20_000).skippedWork.some(
+      (skip) => skip.kind === "state" && skip.state === "approved",
+    ),
+  ).toBe(false);
+});

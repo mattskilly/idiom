@@ -2,11 +2,12 @@ import { access } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type GitRead, readGit } from "../changed/git.js";
 import type { IdentifiedDecision } from "../decisions/attribution.js";
-import { readIdentifiedDecisions } from "../decisions/log.js";
+import { readNamedIdentifiedDecisions } from "../decisions/named.js";
 import { type DigestRecord, readDigestRecord } from "../digest/record.js";
 import { readLearnedLog } from "../learn/misses.js";
 import { type LedgerEntry, ledgerPath, readLedger } from "../nightly/ledger.js";
 import { readRatings } from "../rate/store.js";
+import { keptRunsRoot, listKeptRuns } from "../report/kept-runs.js";
 import { storedRunsNewestFirst } from "../review/artifacts.js";
 import type { LearnedEntry } from "../schemas/learned.js";
 import type { Rating } from "../schemas/rating.js";
@@ -21,6 +22,8 @@ export type ScorecardInputs = {
   runs: DigestRecord[];
   /** Every report root read, the project's own first. */
   runRoots: string[];
+  /** Runs kept from build worktrees that were read (not in `runRoots`). */
+  buildRuns: number;
   ledger: LedgerEntry[];
   learned: LearnedEntry[];
   decisions: IdentifiedDecision[];
@@ -90,7 +93,8 @@ async function flowSurfaces(
 
 /**
  * What the scorecard reads, all of it already on disk: stored digest records
- * (the project's and the watch tree's), the filing ledger, the learned log and
+ * (the project's, the watch tree's and runs kept from build worktrees), the
+ * filing ledger, the learned log and
  * the decision log and person ratings. Reads only; never writes.
  */
 export async function loadScorecardInputs(options: {
@@ -111,6 +115,20 @@ export async function loadScorecardInputs(options: {
       seen.add(record.runId);
       runs.push(record);
     }
+  // Gate runs kept from build worktrees: Idiom finds the director's checkout
+  // otherwise sees only through the tickets they filed.
+  let buildRuns = 0;
+  for (const kept of await listKeptRuns(
+    await keptRunsRoot(projectDirectory),
+  ).catch(() => [])) {
+    if (seen.has(kept.runId)) continue;
+    const record = await readDigestRecord(kept.runDirectory);
+    if (record === undefined || seen.has(record.runId)) continue;
+    seen.add(kept.runId);
+    seen.add(record.runId);
+    runs.push(record);
+    buildRuns += 1;
+  }
   let ledger: LedgerEntry[] = [];
   try {
     ledger = (await readLedger(ledgerPath(projectDirectory))).entries;
@@ -122,9 +140,10 @@ export async function loadScorecardInputs(options: {
   return {
     runs,
     runRoots,
+    buildRuns,
     ledger,
     learned: await readLearnedLog(projectDirectory),
-    decisions: await readIdentifiedDecisions(projectDirectory),
+    decisions: await readNamedIdentifiedDecisions(projectDirectory),
     ratings: (
       await readRatings(projectDirectory).catch(() => ({ ratings: [] }))
     ).ratings,

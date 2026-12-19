@@ -26,6 +26,7 @@ import {
 import type { RunRecord } from "./run-record.js";
 import { axeJson, isSpilled, payloadBytes, writePayload } from "./spill.js";
 import { stagingDirectoryPrefix } from "./staging.js";
+import { TEXT_SETTING_SCREENSHOT } from "./text-settings.js";
 import type {
   MetadataUrl,
   ParkedResult,
@@ -36,6 +37,7 @@ import type {
   SourceIdentity,
   TupleResult,
 } from "./types.js";
+import { pendingShotFile } from "./web-steps.js";
 
 /**
  * One captured tuple. Capture retains tuples whose evidence may be parked
@@ -271,6 +273,18 @@ export async function writeTupleArtifacts(options: {
     ) {
       await writePayload(join(directory, "screenshot.png"), result.screenshot);
     }
+    // The tuple's own pending phases, even when its rest shot is shared.
+    for (const shot of result.pendingScreenshots ?? [])
+      await writePayload(
+        join(directory, pendingShotFile(shot)),
+        shot.screenshot,
+      );
+    if (result.ok)
+      for (const shot of result.textSettingScreenshots ?? [])
+        await writePayload(
+          join(directory, TEXT_SETTING_SCREENSHOT[shot.setting]),
+          shot.screenshot,
+        );
     if (result.dom !== undefined) {
       await writePayload(join(directory, "dom.html"), result.dom);
     }
@@ -500,6 +514,12 @@ export async function writeTupleArtifacts(options: {
   await writeFile(join(directory, "metadata.json"), json(metadata));
 }
 
+/** Sort key of a pending file: by step, the rest shot before the pending one. */
+function pendingStep(name: string): number {
+  const match = /^pending-(\d+)(-rest)?\.png$/.exec(name);
+  return Number(match?.[1] ?? 0) * 2 + (match?.[2] === undefined ? 1 : 0);
+}
+
 async function existingArtifactLinks(
   stagingDirectory: string,
   tuple: ArtifactTuple<ParkedResult>,
@@ -507,6 +527,8 @@ async function existingArtifactLinks(
   const base = tupleRelativeDirectory(tuple);
   const names = [
     "screenshot.png",
+    TEXT_SETTING_SCREENSHOT.spacing,
+    TEXT_SETTING_SCREENSHOT.resize,
     "dom.html",
     "console.jsonl",
     "axe.json",
@@ -533,6 +555,15 @@ async function existingArtifactLinks(
     } catch {
       // A typed tuple failure can occur before all browser artifacts exist.
     }
+  }
+  const pending = await readdir(join(stagingDirectory, base)).catch(
+    () => [] as string[],
+  );
+  for (const name of pending
+    .filter((entry) => /^pending-\d+(-rest)?\.png$/.test(entry))
+    .sort((a, b) => pendingStep(a) - pendingStep(b))) {
+    const path = join(base, name);
+    links.push(`[${name}](${path.split("\\").join("/")})`);
   }
   return links;
 }

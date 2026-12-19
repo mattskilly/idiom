@@ -126,3 +126,31 @@ test("the By surface kind table equals the severity table in code", async () => 
     if (id in own)
       expect(/^- \*\*Severity:\*\* (\w+)/m.exec(section)?.[1]).toBe(own[id]);
 });
+
+test("state-jump names its pending baseline and the pending phase without from", async () => {
+  const section = (await sections()).find(({ id }) => id === "state-jump");
+  expect(section?.body).toContain(
+    "the page just before step 2 (click on #save)",
+  );
+  expect(section?.body).toContain(
+    "States without `from` get the pending phase",
+  );
+  expect(section?.body).toContain(
+    "States without `from` or toggles are compared only in their pending phases",
+  );
+  expect(section?.body).toContain(
+    "every pending finding attaches that screenshot",
+  );
+  expect(section?.body).toContain(
+    "A state without `from` has no such comparison, so its lasting change is reported once",
+  );
+});
+
+test("focus-visible says an open modal's background is not unreached", async () => {
+  const section = (await sections()).find(({ id }) => id === "focus-visible");
+  expect(section?.body).toContain(
+    "the controls behind it are not counted as unreached",
+  );
+  expect(section?.body).toContain('aria-modal="true"');
+  expect(section?.body).toContain("showModal()");
+});

@@ -46,7 +46,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 | --- | --- | --- |
 | `start` | experimental | new; the interview, document rendering and intent records may change |
 | `record` | experimental | new; the recorder toolbar, selector choice and replay report may still change |
-| `init` | stable | — |
+| `init` | stable | `--from-playwright` is experimental: new, and the proposed flow shape may still change |
 | `upgrade` | stable | — |
 | `mcp` | stable | — |
 | `quick` | stable | — |
@@ -101,6 +101,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 | `hook post-tool-use` | stable | — |
 | `design` | stable | — |
 | `design add` | stable | — |
+| `approve` | experimental | new; the approved-look fingerprint and store format may still change |
 | `reference` | stable | — |
 | `reference add` | stable | — |
 | `reference list` | stable | — |
@@ -160,6 +161,9 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `bisect` | `bisect` | experimental |
 | `decide --pending` | `decide` | stable-additive |
 | `decide --list` | `decide` | experimental |
+| `approve` | `approve` | experimental |
+| `approve --list` | `approve` | experimental |
+| `approve --remove` | `approve` | experimental |
 | `learn` | `learn` | experimental |
 | `learn list` | `learn` | experimental |
 | `learn harvest` | `learn` | experimental |
@@ -257,6 +261,8 @@ The stable output fields:
 | `idiom_baseline` | stable | experimental | It mirrors `baseline record` and `baseline advance --json`, which are experimental |
 | `idiom_design_add` | experimental | experimental | The tool itself is experimental |
 | `idiom_choose` | experimental | experimental | The tool itself is experimental |
+| `idiom_approve` | experimental | experimental | The tool itself is experimental |
+| `idiom_approved` | experimental | experimental | The tool itself is experimental |
 | `idiom_learn` | experimental | experimental | The tool itself is experimental |
 | `idiom_tickets` | experimental | experimental | The tool itself is experimental |
 | `idiom_sweep` | experimental | experimental | The tool itself is experimental |
@@ -285,13 +291,14 @@ Field-by-field definitions are in [record schemas](schemas.md).
 | `.idiom/baselines/<flow>.json` (or the configured `baselines.directory`) | input | stable-additive |
 | `.idiom/rules.json` (rule overrides) | input | stable-additive |
 | `.idiom/finding-names.json` (the finding-name registry) | input | stable-additive |
+| `.idiom/finding-renames.jsonl` (finding names renamed in kept build runs) | output | stable-additive |
 | `findings.json` in a run directory | output | stable-additive |
 | The names `report.md`, `report.html` and `findings.json` in a run directory | output | stable |
 | Decision briefs under `.idiom/briefs/` | output | experimental |
 | Rulings that `idiom ruling` writes to `DESIGN.md` | output | experimental |
 | Every other capture artifact in a run directory (`dom.html`, `axe.json`, `observations.json`, timelines, crops, …) and the layout of `.idiom/reports/` beyond the three names | output | experimental |
 
-Commit `.idiom/project.json`, the flow manifests, `decisions.jsonl`, `ratings.jsonl`, baselines, rule overrides and the finding-name registry. A newer Idiom with the same interface version keeps reading what an older one wrote.
+Commit `.idiom/project.json`, the flow manifests, `decisions.jsonl`, `ratings.jsonl`, baselines, rule overrides, the finding-name registry and `finding-renames.jsonl`. A newer Idiom with the same interface version keeps reading what an older one wrote.
 
 ### Decision actor attribution
 
@@ -349,7 +356,7 @@ How upgrade treats each file:
 
 `idiom upgrade --dry-run` lists the migrations it would make without writing anything, and `upgrade --json` reports every file under `projectFiles` ([upgrade](commands.md#upgrade)).
 
-These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), `.idiom/ratings.jsonl` (each record carries its own `version`), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
+These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), `.idiom/ratings.jsonl` (each record carries its own `version`), `.idiom/finding-renames.jsonl` (append-only; one rename per line), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
 
 ## Package entry points
 
@@ -358,6 +365,7 @@ Beside the `idiom` command, the package exports these entry points (`package.jso
 | Entry | Status | Notes |
 | --- | --- | --- |
 | `@mattskilly/idiom/playwright` | experimental | new; the `toPassIdiom` matcher, its options and the run-per-invocation fixture may still change |
+| `@mattskilly/idiom/playwright/reporter` | experimental | new; the reporter `init --from-playwright` and `idiom check` attach to the `playwright test` runs they start |
 
 ## Ids
 

@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "vitest";
 import { baselineRecordCommand } from "../src/commands/baseline.js";
 import { checkWithReview } from "../src/commands/check.js";
 import { nightlyCommand, renderNightly } from "../src/commands/nightly.js";
+import { digestFlow } from "../src/digest/build.js";
 import { parseFindingBlocks } from "../src/verify/spec.js";
 import {
   baselineProject,
@@ -144,6 +145,38 @@ else if (argv[1] === "create") {
   expect(body).toContain("Done when `idiom check studio --since-baseline`");
   // A stored --from run carries no run record, so it digests as partial.
   expect(result.digest).toEqual([]);
+  const digest = digestFlow("studio", [
+    {
+      version: 1,
+      flow: "studio",
+      runId: "nightly-run",
+      completedAt: "2026-12-01T00:00:00Z",
+      commit: "abc123",
+      dirty: false,
+      configHash: "hash",
+      scope: "full",
+      reportPath: ".idiom/reports/nightly-run/report.md",
+      coverage: { selected: 1, captured: ["ready/mobile"], problems: [] },
+      occurrences: [
+        {
+          id: "finding-1",
+          fingerprint: "fingerprint",
+          where: "ready/mobile",
+          state: "ready",
+          viewport: "mobile",
+          category: "target-size",
+          severity: "major",
+          problem: "The target is small.",
+          disposition: "open",
+          score: 1,
+          impactReasons: [],
+        },
+      ],
+    },
+  ]);
+  expect(renderNightly({ ...result, digest: [digest] })).toContain(
+    "Review findings next to the evidence: idiom report --review nightly-run",
+  );
 
   // A tracker that cannot discover states: the same checks, the same
   // unchecked entries and digest, and proposals instead of tickets.

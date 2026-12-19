@@ -1,4 +1,5 @@
-import type { Page, Request } from "playwright";
+import type { Page, Request, Response } from "playwright";
+import { BodyWatch, RESPONDED_BODY_IDLE_MS } from "./body-watch.js";
 import { analyticsRequest, ignoredRequest } from "./request-policy.js";
 
 /**
@@ -27,6 +28,8 @@ type QuietWindow = {
  * to `pendingMs` in total, so late content lands inside the window.
  * Ignored requests, navigations, streams (EventSource, WebSocket), analytics
  * and beacon requests, and keepalive fetches nothing awaits never extend it.
+ * An answered request whose body has gone idle (the page never reads it)
+ * counts as settled.
  */
 export async function beginEffectWindow(
   page: Page,
@@ -38,9 +41,18 @@ export async function beginEffectWindow(
   } = {},
 ) {
   const token = `${Date.now()}:${Math.random()}`;
+  // Attached before the request listener, so every request the window sees
+  // has CDP coverage. A window that cannot outlast the idle threshold could
+  // never release a request on it, so it skips the CDP round trips.
+  const watch =
+    Math.max(maximumMs, options.pendingMs ?? 0) > RESPONDED_BODY_IDLE_MS
+      ? await BodyWatch.attach(page)
+      : undefined;
   let networkAt = performance.now();
   const pending = new Set<Request>();
   const awaited = new Set<Request>();
+  /** Pending requests whose response has arrived. */
+  const responded = new Set<Request>();
   const request = (value: Request) => {
     pending.add(value);
     networkAt = performance.now();
@@ -51,13 +63,32 @@ export async function beginEffectWindow(
     )
       awaited.add(value);
   };
+  const response = (value: Response) => {
+    if (pending.has(value.request())) responded.add(value.request());
+  };
   const finished = (value: Request) => {
     pending.delete(value);
     awaited.delete(value);
+    responded.delete(value);
     networkAt = performance.now();
+  };
+  /** Settles answered requests whose unread bodies went idle; true when any did. */
+  const sweep = () => {
+    if (watch === undefined) return false;
+    const now = performance.now();
+    let released = false;
+    for (const value of [...pending]) {
+      if (!watch.stalled(value, responded.has(value), now)) continue;
+      pending.delete(value);
+      awaited.delete(value);
+      responded.delete(value);
+      released = true;
+    }
+    return released;
   };
   const dispose = async () => {
     page.off("request", request);
+    page.off("response", response);
     page.off("requestfinished", finished);
     page.off("requestfailed", finished);
     await (options.cleanupPage ?? page)
@@ -72,11 +103,15 @@ export async function beginEffectWindow(
         delete scope.__idiomQuiet;
       }, token)
       .catch(() => undefined);
+    await watch?.detach();
   };
-  page.on("request", request);
-  page.on("requestfinished", finished);
-  page.on("requestfailed", finished);
   try {
+    // Inside the try: through a deadline proxy `on` can throw, and the
+    // watch's CDP session must still be detached.
+    page.on("request", request);
+    page.on("response", response);
+    page.on("requestfinished", finished);
+    page.on("requestfailed", finished);
     await page.evaluate((token) => {
       const state = {
         token,
@@ -185,6 +220,14 @@ export async function beginEffectWindow(
         return extended && elapsed < pendingMs;
       };
       while (await open()) {
+        if (sweep()) {
+          // One main-thread round trip: the page's continuation after its
+          // fetch resolved runs inside the window before quiet is judged.
+          await page
+            .evaluate(() => new Promise((accept) => setTimeout(accept, 0)))
+            .catch(() => undefined);
+          continue;
+        }
         const quiet = await page
           .evaluate((token) => {
             const state = (window as QuietWindow).__idiomQuiet;

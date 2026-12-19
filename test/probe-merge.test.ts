@@ -372,3 +372,15 @@ test("a later round's selection trials join the earlier round's", () => {
     ).selectionTrials,
   ).toBe(merged.selectionTrials);
 });
+
+test("a merged round keeps the larger slowdown factor, or the one recorded", () => {
+  const round = (slowdown?: number): ProbeArtifact => ({
+    status: "ran",
+    results: [],
+    ...(slowdown === undefined ? {} : { slowdown }),
+  });
+  expect(accumulateProbeRound(round(2), round(3.5)).slowdown).toBe(3.5);
+  expect(accumulateProbeRound(round(), round(2.5)).slowdown).toBe(2.5);
+  expect(accumulateProbeRound(round(2.5), round()).slowdown).toBe(2.5);
+  expect(accumulateProbeRound(round(), round())).not.toHaveProperty("slowdown");
+});

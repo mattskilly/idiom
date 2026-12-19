@@ -582,6 +582,8 @@ test("captures a deterministic Electron fixture with full artifact parity", asyn
   }
 }, 120_000);
 
+// The fixture holds its fade until capture waits for it, so the result depends
+// only on the bound, not on host speed.
 test.each([0, 1000])(
   "Electron launcher threads animationSettleMs=%i to shared evidence",
   async (bound) => {

@@ -8,6 +8,7 @@ import {
   findOptionalProjectDirectory,
   resolveProjectArgument,
 } from "../project.js";
+import { resolveRun } from "../report/stored-run.js";
 import { isSimpleRunId } from "../review/artifacts.js";
 import { type Finding, findingSchema } from "../schemas/finding.js";
 import type { RatingAnswer } from "../schemas/rating.js";
@@ -87,8 +88,15 @@ export async function resolveRateRun(options: {
       ? join(home, "idiom-quick-reports")
       : join(home, ".idiom", "reports");
   if (options.runId !== undefined) {
+    const simple = isSimpleRunId(options.runId);
+    // A run kept from a build worktree comes after this checkout's own.
+    const stored =
+      simple && project !== undefined
+        ? await resolveRun(project, options.runId)
+        : undefined;
     const candidates = [
-      ...(isSimpleRunId(options.runId) ? [join(root, options.runId)] : []),
+      ...(simple ? [join(root, options.runId)] : []),
+      ...(stored?.kept === undefined ? [] : [stored.kept.runDirectory]),
       resolve(options.cwd, options.runId),
     ];
     for (const runDirectory of candidates) {

@@ -5,16 +5,21 @@ import {
   readFile,
   realpath,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
+import { run as runCli } from "../src/cli.js";
 import type { ClusterInputs } from "../src/commands/check.js";
 import { initProject } from "../src/commands/init.js";
 import { fileNightly } from "../src/nightly/file.js";
 import { ledgerPath, readLedger } from "../src/nightly/ledger.js";
+import { hostIdentity } from "../src/process-identity.js";
+import { resolveHtmlReport } from "../src/report/open.js";
+import { reviewHint } from "../src/report/review-hint.js";
 import { type Finding, findingSchema } from "../src/schemas/finding.js";
 import {
   renderWatchEvent,
@@ -404,6 +409,52 @@ test("a second watcher fails fast on the lock; aborting the first releases it", 
   ).resolves.toMatchObject({ stopped: false });
 });
 
+test("a watcher in another pid namespace holds watch.lock while it beats, and loses it 10 minutes after it stops", async () => {
+  const repo = await repository();
+  const lock = join(await watchDirectory(repo.directory), "watch.lock");
+  await mkdir(dirname(lock), { recursive: true });
+  const holder = async (
+    silentMs: number,
+    host = `${hostname()}/pid:[other]`,
+  ) => {
+    await writeFile(
+      lock,
+      JSON.stringify({
+        token: "other",
+        pid: 4242,
+        hostname: hostname(),
+        host,
+        startedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+        heartbeatMs: 30_000,
+      }),
+    );
+    const at = new Date(Date.now() - silentMs);
+    await utimes(lock, at, at);
+  };
+  const notices: string[] = [];
+  const start = () =>
+    watch(repo.directory, {
+      steps: fakeSteps([]),
+      onNotice: (line) => notices.push(line),
+      dependencies: { lock: { isAlive: () => false } },
+    });
+  // A dead watcher on this host is replaced at once, quietly, as before.
+  await holder(1_000, hostIdentity());
+  await expect(start()).resolves.toMatchObject({ stopped: false });
+  await holder(60_000);
+  await expect(start()).rejects.toThrow(
+    /another idiom watch holds .*watch\.lock/,
+  );
+  expect(notices).toEqual([]);
+  await holder(11 * 60_000);
+  await expect(start()).resolves.toMatchObject({ stopped: false });
+  expect(notices).toEqual([
+    expect.stringMatching(
+      /^idiom watch: took over watch\.lock from pid 4242 on .*: no heartbeat for 10 minutes$/,
+    ),
+  ]);
+});
+
 test("one log line per finished merge, and the JSON form parses", async () => {
   const repo = await repository();
   await watch(repo.directory, { steps: fakeSteps([]) });
@@ -681,4 +732,237 @@ test("escalations: a failing pass is logged once per streak and never stops watc
   expect(renderWatchEvent(failures[0] as WatchEvent)).toMatch(
     /escalations not answered: ab exploded/,
   );
+});
+
+test("watch text points at each actual report project once; JSON retains only watch events", async () => {
+  for (const json of [false, true]) {
+    const repo = await repository();
+    await repo.commit("review navigation");
+    const treeProject = join(repo.directory, "watch tree's app");
+    await mkdir(treeProject, { recursive: true });
+    await initProject({ project: treeProject, yes: true, write: () => {} });
+    const first = await storedInputs(treeProject, "run-1", [
+      finding(1),
+      finding(2),
+    ]);
+    const second = await storedInputs(treeProject, "run-2", [finding(3)]);
+    for (const runId of ["run-1", "run-2"])
+      await writeFile(
+        join(treeProject, ".idiom", "reports", runId, "report.html"),
+        "<html>evidence</html>",
+      );
+    const output: string[] = [];
+    const errors: string[] = [];
+    expect(
+      await runCli(
+        [
+          "node",
+          "idiom",
+          "watch",
+          "--project",
+          repo.directory,
+          "--once",
+          "--since",
+          repo.initial,
+          "--tracker",
+          "directory",
+          ...(json ? ["--json"] : []),
+        ],
+        {
+          cwd: repo.directory,
+          stdout: (line) => output.push(line.trimEnd()),
+          stderr: (line) => errors.push(line),
+          watch: {
+            environment: { ...process.env, PATH: "/usr/bin:/bin" },
+            steps: fakeSteps([], {
+              // The input records own the report location, even if the prepared project differs.
+              gate: async () => ({
+                gate: { status: "findings", newFindings: 3, eligible: 3 },
+                inputs: [first, first, second],
+              }),
+            }),
+          },
+        },
+      ),
+    ).toBe(0);
+    expect(errors).toEqual([]);
+    if (json) {
+      expect(output.join("\n")).not.toContain("idiom report --review");
+      const events = output.map((line) => JSON.parse(line));
+      const merge = events.find((event) => event.event === "merge");
+      expect(Object.keys(merge).sort()).toEqual(
+        [
+          "event",
+          "commit",
+          "parent",
+          "subject",
+          "startedAt",
+          "finishedAt",
+          "ms",
+          "gate",
+          "tickets",
+          "baseline",
+          "harvest",
+        ].sort(),
+      );
+    } else {
+      expect(
+        output.filter((line) =>
+          line.startsWith("Review findings next to the evidence:"),
+        ),
+      ).toEqual([
+        reviewHint("run-1", { project: treeProject }),
+        reviewHint("run-2", { project: treeProject }),
+      ]);
+      // Resolve the printed arguments without opening a browser or deciding anything.
+      for (const runId of ["run-1", "run-2"])
+        expect(
+          (await resolveHtmlReport({ project: treeProject, runId })).reportPath,
+        ).toBe(join(treeProject, ".idiom", "reports", runId, "report.html"));
+    }
+    expect(JSON.stringify(await state(repo.directory))).not.toContain(
+      "Review findings",
+    );
+  }
+});
+
+test("watch clean and coverage-only gates have no review navigation", async () => {
+  const repo = await repository();
+  await watch(repo.directory, { steps: fakeSteps([]) });
+  await repo.commit("coverage failed");
+  await repo.commit("clean again");
+  const hints: string[] = [];
+  let count = 0;
+  await watch(repo.directory, {
+    onReviewHint: (line) => hints.push(line),
+    steps: fakeSteps([], {
+      gate: async () =>
+        ++count === 1
+          ? {
+              gate: {
+                status: "failed",
+                newFindings: 0,
+                eligible: 0,
+                reason: "coverage incomplete",
+              },
+              inputs: [],
+            }
+          : clean(),
+    }),
+  });
+  expect(count).toBe(3); // The failed coverage gate retries once before the next merge.
+  expect(hints).toEqual([]);
+});
+
+test("a watcher paused past the takeover window stops with one stderr line naming the new holder", async () => {
+  const repo = await repository();
+  await watch(repo.directory, { steps: fakeSteps([]) });
+  await repo.commit("m1");
+  const lock = join(await watchDirectory(repo.directory), "watch.lock");
+  const statePath = watchStatePath(await watchDirectory(repo.directory));
+  const foreign = JSON.stringify({
+    token: "other",
+    pid: 4242,
+    hostname: "elsewhere",
+    host: "elsewhere/pid:[other]",
+    startedAt: new Date().toISOString(),
+    heartbeatMs: 30_000,
+  });
+  const calls: Call[] = [];
+  const paused = (
+    onPause: () => Promise<void>,
+    beats: Array<() => Promise<void>>,
+    gated: () => Promise<GateStepResult> = async () => clean(),
+  ) => {
+    const notices: string[] = [];
+    let atPause = "";
+    const result = watch(repo.directory, {
+      once: false,
+      onNotice: (line) => notices.push(line),
+      steps: fakeSteps(calls, {
+        gate: async () => {
+          atPause = await readFile(statePath, "utf8");
+          await onPause();
+          return gated();
+        },
+      }),
+      dependencies: {
+        lock: {
+          schedule: (beat) => {
+            beats.push(beat);
+            return () => {};
+          },
+        },
+      },
+    });
+    return { notices, result, atPause: () => atPause };
+  };
+  const expectStopped = async (watcher: ReturnType<typeof paused>) => {
+    await expect(watcher.result).resolves.toMatchObject({ stopped: true });
+    expect(watcher.notices).toEqual([
+      expect.stringMatching(
+        /^idiom watch: watch\.lock was taken over by pid 4242 on elsewhere.*; stopping/,
+      ),
+    ]);
+    // The cursor stays behind the paused merge, and the new holder keeps its lock.
+    expect(await readFile(statePath, "utf8")).toBe(watcher.atPause());
+    expect(await readFile(lock, "utf8")).toBe(foreign);
+    await rm(lock);
+  };
+
+  // Paused mid-merge, taken over, then a heartbeat on resume.
+  const beats: Array<() => Promise<void>> = [];
+  await expectStopped(
+    paused(async () => {
+      await writeFile(lock, foreign);
+      await (beats[0] as () => Promise<void>)();
+    }, beats),
+  );
+  // Taken over with no heartbeat since: the next writing step finds it, so
+  // nothing is filed, advanced or harvested beside the new holder.
+  await expectStopped(
+    paused(async () => {
+      await writeFile(lock, foreign);
+    }, []),
+  );
+  await expectStopped(
+    paused(
+      async () => {
+        await writeFile(lock, foreign);
+      },
+      [],
+      async () => ({
+        gate: { status: "findings", newFindings: 1, eligible: 1 },
+        inputs: [await storedInputs(repo.directory, "run-1", [finding(1)])],
+      }),
+    ),
+  );
+  expect(calls.map((call) => call.step)).toEqual([
+    "prepare",
+    "prepare",
+    "prepare",
+  ]);
+});
+
+test("a clean exit never reports a takeover, even from a beat that lands after release", async () => {
+  const repo = await repository();
+  await repo.commit("m1");
+  const notices: string[] = [];
+  const beats: Array<() => Promise<void>> = [];
+  await expect(
+    watch(repo.directory, {
+      onNotice: (line) => notices.push(line),
+      steps: fakeSteps([]),
+      dependencies: {
+        lock: {
+          schedule: (beat) => {
+            beats.push(beat);
+            return () => {};
+          },
+        },
+      },
+    }),
+  ).resolves.toMatchObject({ stopped: false });
+  await (beats[0] as () => Promise<void>)();
+  expect(notices).toEqual([]);
 });

@@ -107,7 +107,9 @@ test("nothing new: identical complete runs give a quiet verdict", async () => {
   const lines = renderDigest([flow]);
   expect(lines[0]).toBe(flow.text);
   expect(lines).toContain("Also: 1 open unchanged.");
-  expect(lines.at(-1)).toBe(`Report: .idiom/reports/${run(2)}/report.md`);
+  expect(lines.at(-1)).toBe(
+    `Report: .idiom/reports/${run(2)}/report.md; Review findings next to the evidence: idiom report --review ${run(2)}`,
+  );
 });
 
 test("new and fixed: majors get a line, minors are counted, fixed findings are listed", async () => {
@@ -155,7 +157,7 @@ test("new and fixed: majors get a line, minors are counted, fixed findings are l
     "- id-gone [minor] idiom:token-drift — cart — fixed",
     "Also: 1 new minor, 1 open unchanged.",
     "Decisions: attribution unavailable (legacy snapshot).",
-    `Report: .idiom/reports/${run(2)}/report.md`,
+    `Report: .idiom/reports/${run(2)}/report.md; Review findings next to the evidence: idiom report --review ${run(2)}`,
   ]);
 });
 
@@ -471,7 +473,10 @@ test("human-found metric shares the 25-line budget across eight busy flows", () 
     record(run(1), []),
   ];
   const flows = Array.from({ length: 8 }, (_, index) =>
-    digestFlow(`flow-${index}`, records),
+    digestFlow(
+      `flow-${index}`,
+      records.map((entry) => ({ ...entry, runId: `${entry.runId}-${index}` })),
+    ),
   );
   const humanFound = {
     logged: 4,
@@ -487,6 +492,10 @@ test("human-found metric shares the 25-line budget across eight busy flows", () 
     now: new Date("2026-11-06T12:00:00.000Z"),
   });
   expect(lines.length).toBeLessThanOrEqual(DIGEST_LINE_BUDGET);
+  for (const flow of flows)
+    expect(lines).toContain(
+      `Report (${flow.flow}): ${flow.run.reportPath}; Review findings next to the evidence: idiom report --review ${flow.run.id}`,
+    );
   expect(
     lines.filter((line) => line.startsWith("Human-found misses:")),
   ).toEqual([
@@ -545,4 +554,29 @@ test("digest decision partitions retain mixed actors, deduplicate sources, and d
   expect(unrelated.decisions.human.accept).toBe(0);
   const legacy = digestFlow("shop", [record(run(2), [])]);
   expect(legacy.decisions.available).toBe(false);
+});
+
+test("digest review hints cover unchanged, minor and uncompared work but omit closed or empty runs", () => {
+  const open = occurrence({ fingerprint: "open" });
+  const closed = [
+    occurrence({ fingerprint: "rejected", disposition: "rejected" }),
+    occurrence({ fingerprint: "tracked", disposition: "acknowledged" }),
+  ];
+  for (const [occurrences, previous, advertised] of [
+    [[open], [], true],
+    [[open], [open], true],
+    [[{ ...open, severity: "minor" }], [], true],
+    [closed, [], false],
+    [[], [], false],
+  ] as const) {
+    const current = record("current", [...occurrences]);
+    const flow = digestFlow("shop", [current, record("base", [...previous])]);
+    const text = renderDigest([flow]).join("\n");
+    expect(text.includes("idiom report --review current")).toBe(advertised);
+    expect(text).toContain(current.reportPath);
+  }
+  const uncompared = digestFlow("shop", [record("first", [open])]);
+  expect(renderDigest([uncompared]).join("\n")).toContain(
+    "idiom report --review first",
+  );
 });

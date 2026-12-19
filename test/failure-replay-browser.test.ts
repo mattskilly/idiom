@@ -363,7 +363,12 @@ test.each([
   },
 );
 
-test("failure filmstrip owns the recovery frame beyond 800ms", async () => {
+// A saturated host can starve the screencast, so no compositor frame lands
+// close enough to the settle point and the slot is honestly unavailable.
+// Each attempt builds its own capture, directory and page.
+test("failure filmstrip owns the recovery frame beyond 800ms", {
+  retry: 2,
+}, async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -407,7 +412,13 @@ test("failure filmstrip owns the recovery frame beyond 800ms", async () => {
   }
 });
 
-test("six failure replays per state, with completed identities carried into later rounds", async () => {
+// The seventh step reaches the cap only once its held replay re-establishes
+// response gating; on a saturated host the clock skew described above can
+// decline that first. Each attempt records its own steps on fresh pages.
+test("six failure replays per state, with completed identities carried into later rounds", {
+  retry: 2,
+  timeout: 90000,
+}, async () => {
   const { TimelineCollector, withTimelineIds } = await import(
     "../src/capture/timeline.js"
   );
@@ -427,8 +438,20 @@ test("six failure replays per state, with completed identities carried into late
         name: "click",
         stepIndex: i + 1,
       });
+      // Finish once the collector has the response and the page has
+      // rendered it, not after a fixed delay: under host load 70 ms could
+      // close the timeline with the fetch still pending, and a step past the
+      // held-replay cap then has no response-gating evidence. Registered
+      // after start(), this listener runs after the collector's own.
+      const finished = page.waitForEvent("requestfinished", (r) =>
+        r.url().endsWith("/api/items"),
+      );
       await page.locator(selector).click();
-      await page.waitForTimeout(70);
+      await finished;
+      await page
+        .locator("#result")
+        .filter({ hasText: `Loaded load-${i}` })
+        .waitFor();
       await h.finish();
       const original = normal.lastAction();
       if (!original) throw new Error("missing original");
@@ -457,6 +480,7 @@ test("six failure replays per state, with completed identities carried into late
     expect(first.artifact.failureReplay?.completed).toHaveLength(6);
     expect(
       first.artifact.failureReplay?.notes.some((n) => n.includes("cap of 6")),
+      JSON.stringify(first.artifact.failureReplay?.notes),
     ).toBe(true);
     const actions = withTimelineIds(first.timelines)?.actions.filter(
       (a) => a.failure,
@@ -476,4 +500,4 @@ test("six failure replays per state, with completed identities carried into late
   } finally {
     await page.close();
   }
-}, 90000);
+});

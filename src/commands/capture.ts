@@ -20,6 +20,10 @@ export async function captureCommand(options: {
   port?: number | undefined;
   /** Refetch pinned Figma frames. */
   refreshDesign?: boolean | undefined;
+  /** Extra approved-control targets to measure (`idiom approve`). */
+  approveTargets?: Array<{ state: string; target: string }> | undefined;
+  /** States whose every approvable control is discovered (`idiom approve --all`). */
+  approveAll?: string[] | undefined;
   dependencies?: CaptureDependencies | undefined;
 }): Promise<CaptureRunResult> {
   const cwd = options.cwd ?? process.cwd();
@@ -60,6 +64,8 @@ export async function captureCommand(options: {
     scope: options.scope,
     port: options.port,
     refreshDesign: options.refreshDesign,
+    approveTargets: options.approveTargets,
+    approveAll: options.approveAll,
     dependencies: options.dependencies,
   });
 }

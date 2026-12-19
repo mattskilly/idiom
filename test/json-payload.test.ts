@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,36 +36,36 @@ async function idiom(...args: string[]) {
   return { code, stdout, stderr };
 }
 
-/** Top-level `JSON.stringify(` calls in a source file, as balanced text. */
-function stringifyCalls(source: string): string[] {
-  const calls: string[] = [];
-  let from = 0;
-  for (;;) {
-    const start = source.indexOf("JSON.stringify(", from);
-    if (start < 0) return calls;
-    const open = start + "JSON.stringify".length;
-    let depth = 0;
-    let quote: string | undefined;
-    for (let index = open; index < source.length; index++) {
-      const char = source[index];
-      if (quote) {
-        if (char === "\\") index++;
-        else if (char === quote) quote = undefined;
-        continue;
-      }
-      if (char === '"' || char === "'") quote = char;
-      else if (char === "(" || char === "[" || char === "{") depth++;
-      else if (char === ")" || char === "]" || char === "}") {
-        depth--;
-        if (depth === 0) {
-          calls.push(source.slice(start, index + 1));
-          from = index + 1;
-          break;
-        }
-      }
-    }
-  }
-}
+// Every `--json` emitter lives in the CLI or a command module, so the guard
+// discovers them: a module added under src/commands/ is covered the day it
+// lands.
+const emitters = [
+  "src/cli.ts",
+  ...readdirSync(new URL("../src/commands/", import.meta.url))
+    .filter((name) => name.endsWith(".ts"))
+    .map((name) => `src/commands/${name}`),
+].sort();
+
+/** Modules that pretty-print into a file or template, never to stdout. */
+const prettyOutsideStdout: Record<string, { count: number; reason: string }> = {
+  "src/commands/design.ts": { count: 1, reason: "writes a design entry file" },
+  "src/commands/init.ts": {
+    count: 1,
+    reason: "seeds brief references into a template",
+  },
+  "src/commands/learn-feedback.ts": {
+    count: 1,
+    reason: "writes summary.json",
+  },
+  "src/commands/learn-misses.ts": {
+    count: 1,
+    reason: "writes a fixture expectation file",
+  },
+  "src/commands/review.ts": {
+    count: 1,
+    reason: "writes baseline-comparison.json",
+  },
+};
 
 describe("jsonPayload", () => {
   it("puts interfaceVersion first and keeps every key", () => {
@@ -79,17 +80,28 @@ describe("jsonPayload", () => {
 });
 
 describe("--json emitters", () => {
-  it.each(["src/cli.ts", "src/commands/brief.ts"])(
+  it("discovers every command module, and every allowance names one", () => {
+    expect(emitters).toEqual(
+      expect.arrayContaining([
+        "src/commands/check-cli.ts",
+        "src/commands/check-cli-changed.ts",
+        "src/commands/check-cli-flow.ts",
+        "src/commands/check-cli-gate.ts",
+      ]),
+    );
+    for (const file of Object.keys(prettyOutsideStdout))
+      expect(emitters, file).toContain(file);
+  });
+
+  it.each(emitters)(
     "%s pretty-prints stdout JSON only through jsonPayload",
     async (file) => {
       const source = await readFile(
         new URL(`../${file}`, import.meta.url),
         "utf8",
       );
-      const pretty = stringifyCalls(source).filter((call) =>
-        /,\s*null,\s*2,?\s*\)$/.test(call),
-      );
-      expect(pretty).toEqual([]);
+      const pretty = source.match(/,\s*null,\s*2,?\s*\)/g) ?? [];
+      expect(pretty).toHaveLength(prettyOutsideStdout[file]?.count ?? 0);
     },
   );
 

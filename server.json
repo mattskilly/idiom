@@ -3,7 +3,7 @@
   "name": "io.github.mattskilly/idiom",
   "title": "Idiom",
   "description": "Design acceptance for UI: capture flows, inspect findings, plan repairs and verify fixes.",
-  "version": "0.27.1",
+  "version": "0.28.0",
   "websiteUrl": "https://idiom.build",
   "repository": {
     "url": "https://github.com/mattskilly/idiom",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@mattskilly/idiom",
-      "version": "0.27.1",
+      "version": "0.28.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -105,6 +105,14 @@
         {
           "name": "idiom_baseline",
           "description": "Show or record a deterministic flow baseline without changing Git."
+        },
+        {
+          "name": "idiom_approve",
+          "description": "Lock or remove an approved look for a state, with the person's reason recorded."
+        },
+        {
+          "name": "idiom_approved",
+          "description": "List the approved looks in the store and the reason each was approved."
         },
         {
           "name": "idiom_doctor",

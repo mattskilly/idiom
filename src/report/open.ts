@@ -5,18 +5,36 @@ import { join } from "node:path";
 import { assertCompleteRun, isCompleteRun } from "../capture/run-lifecycle.js";
 import { IdiomError } from "../errors.js";
 import { findProjectDirectory, resolveProjectArgument } from "../project.js";
+import type { KeptBuild } from "./kept-runs.js";
+import { resolveRun } from "./stored-run.js";
 
 export type LaunchProcess = (command: string, args: string[]) => Promise<void>;
 
 export type OpenReportDependencies = {
   platform?: NodeJS.Platform | undefined;
   launch?: LaunchProcess | undefined;
+  /** `report --review`: test seams for the session's lifetime and terminal. */
+  review?:
+    | {
+        signal?: AbortSignal | undefined;
+        idleMs?: number | undefined;
+        interactive?: boolean | undefined;
+        /** The per-user preference file; defaults to the user's Idiom config directory. */
+        preferencesFile?: string | undefined;
+        /** Called with the server once it listens. */
+        onListening?: ((server: { url: string }) => void) | undefined;
+      }
+    | undefined;
 };
 
 export type OpenReportResult = {
   projectDirectory: string;
   runId: string;
   reportPath: string;
+  /** Set for a run kept from a build worktree. */
+  build?: KeptBuild | undefined;
+  /** A kept run's container: a report root holding just that run. */
+  reportRoot?: string | undefined;
 };
 
 function validateRunId(runId: string): void {
@@ -51,6 +69,35 @@ async function regularReport(
   }
 }
 
+/**
+ * This project's own stored reports, newest first; `undefined` when the
+ * reports directory cannot be read. Runs kept from build worktrees are not
+ * among them.
+ */
+export async function ownReports(
+  reportsDirectory: string,
+): Promise<
+  { runId: string; reportPath: string; mtimeMs: number }[] | undefined
+> {
+  let entries: Dirent<string>[];
+  try {
+    entries = await readdir(reportsDirectory, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  const candidates = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => regularReport(reportsDirectory, entry.name)),
+    )
+  ).filter((candidate) => candidate !== undefined);
+  return candidates.sort(
+    (left, right) =>
+      right.mtimeMs - left.mtimeMs || right.runId.localeCompare(left.runId),
+  );
+}
+
 export async function resolveHtmlReport(options: {
   project?: string | undefined;
   cwd?: string | undefined;
@@ -64,10 +111,20 @@ export async function resolveHtmlReport(options: {
     validateRunId(options.runId);
     await assertCompleteRun(join(reportsDirectory, options.runId));
     const selected = await regularReport(reportsDirectory, options.runId);
-    if (selected === undefined)
+    if (selected === undefined) {
+      const { kept } = await resolveRun(projectDirectory, options.runId);
+      if (kept !== undefined)
+        return {
+          projectDirectory,
+          runId: kept.runId,
+          reportPath: kept.reportPath,
+          build: kept.build,
+          reportRoot: kept.container,
+        };
       throw new IdiomError(
         `HTML report does not exist for run ${options.runId}: ${join(reportsDirectory, options.runId, "report.html")}`,
       );
+    }
     return {
       projectDirectory,
       runId: selected.runId,
@@ -75,26 +132,8 @@ export async function resolveHtmlReport(options: {
     };
   }
 
-  let entries: Dirent<string>[];
-  try {
-    entries = await readdir(reportsDirectory, { withFileTypes: true });
-  } catch {
-    throw new IdiomError(
-      `no HTML reports found beneath ${reportsDirectory}; run idiom review or idiom verify first`,
-    );
-  }
-  const candidates = (
-    await Promise.all(
-      entries
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => regularReport(reportsDirectory, entry.name)),
-    )
-  ).filter((candidate) => candidate !== undefined);
-  candidates.sort(
-    (left, right) =>
-      right.mtimeMs - left.mtimeMs || right.runId.localeCompare(left.runId),
-  );
-  const selected = candidates[0];
+  const candidates = await ownReports(reportsDirectory);
+  const selected = candidates?.[0];
   if (selected === undefined)
     throw new IdiomError(
       `no HTML reports found beneath ${reportsDirectory}; run idiom review or idiom verify first`,

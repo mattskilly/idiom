@@ -27,7 +27,7 @@ Do not declare UI work complete while blocking measured or observed findings rem
 | `brief <request>`; before a UI ticket or spec | [references/brief.md](references/brief.md) |
 | New project: no PRODUCT.md or DESIGN.md; before building UI | [references/start.md](references/start.md) |
 | Before writing UI code | [references/build.md](references/build.md) |
-| `check <flow>`; repair rounds | [references/check.md](references/check.md) |
+| `check <flow>`; Playwright tests; repair rounds | [references/check.md](references/check.md) |
 | Turn-end check blocks; user says ship anyway | [references/fix.md](references/fix.md) |
 | `verify <flow> <ticket-or-spec>` | [references/verify.md](references/verify.md) |
 | Make it bolder, quieter, denser, airier, polished | [references/steer.md](references/steer.md) |

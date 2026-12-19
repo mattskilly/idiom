@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { renderDoctorReport, runDoctor } from "../src/commands/doctor.js";
 import type { FigmaVariables } from "../src/design/figma/types.js";
 import type { DoctorReport } from "../src/doctor/run.js";
 import { RUN_FAILURE_EXIT_CODE } from "../src/errors.js";
+import { openRun } from "../src/playwright/run.js";
 import {
   figmaTokenDigest,
   figmaVariableTokens,
@@ -37,7 +39,37 @@ const neverReady = () => neverReadyProject(directories);
 
 test("the fixture app passes every server step and releases its port", async () => {
   const { directory, port } = await passing();
+  // A live test run whose runner was killed: doctor finishes it.
+  const exited = spawnSync(process.execPath, ["-e", ""]).pid as number;
+  const orphan = await openRun({ cwd: directory, pid: exited });
   const report = await runDoctor({ flow: "home", cwd: directory });
+  expect(report.liveRunRecovery).toEqual({
+    recovered: [
+      {
+        runId: orphan.runId,
+        reason: "stopped",
+        findingCount: 0,
+        unfinished: [],
+        reportPath: join(orphan.runDirectory, "report.html"),
+      },
+    ],
+    failed: [],
+  });
+  expect(renderDoctorReport(report)).toContain(
+    `Idiom recovered run ${orphan.runId}, left unfinished by a stopped test run: 0 findings`,
+  );
+  // A failure of recovery itself names no run.
+  const failed = renderDoctorReport({
+    ...report,
+    liveRunRecovery: {
+      recovered: [],
+      failed: [{ step: "recovery", message: "disk full" }],
+    },
+  });
+  expect(failed).toContain(
+    "idiom: could not recover unfinished runs: disk full",
+  );
+  expect(failed).not.toContain("could not recover run ");
   expect(report.ok).toBe(true);
   expect(report.failure).toBeUndefined();
   const status = Object.fromEntries(
@@ -209,7 +241,7 @@ test("the CLI exits 0 on a passing app and 2 on a failing one; --json parses", a
   const json = JSON.parse(stdout.join("")) as DoctorReport;
   expect(json.ok).toBe(true);
   expect(json.surfaces?.initialized).toBe(true);
-  expect(json.surfaces?.entries).toHaveLength(14);
+  expect(json.surfaces?.entries).toHaveLength(18);
   for (const id of [
     "autobuild-plan",
     "autobuild-implement",

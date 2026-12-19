@@ -22,7 +22,8 @@ import {
   stateKey,
 } from "../changed/select.js";
 import { IdiomError } from "../errors.js";
-import { loadRunTuples, resolveStoredRun } from "../review/artifacts.js";
+import { resolveRun } from "../report/stored-run.js";
+import { loadRunTuples } from "../review/artifacts.js";
 import type { ReviewRunResult } from "../review/run.js";
 import { type Flow, isStorybookFlow, isWebFlow } from "../schemas/flow.js";
 import {
@@ -211,7 +212,8 @@ export async function checkChanged(
       await loadRunTuples(
         validated,
         flow,
-        resolveStoredRun(validated.projectDirectory, options.baseline),
+        (await resolveRun(validated.projectDirectory, options.baseline))
+          .runDirectory,
         { lazyEvidence: true },
       );
     }

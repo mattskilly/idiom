@@ -26,13 +26,15 @@ const surfaceOf = (state: GateStatePlan): SurfaceStatus =>
   state.surface?.status ?? "unknown";
 
 /**
- * Lowest priority first: states whose last capture did not render the
- * changed surface, then unknown, then those that show it; within each,
- * fallback before import before route, later states first.
+ * Lowest priority first: states without an approved control whose source
+ * changed before those with one; then states whose last capture did not
+ * render the changed surface, then unknown, then those that show it; within
+ * each, fallback before import before route, later states first.
  */
 export function lowestFirst(states: GateStatePlan[]): GateStatePlan[] {
   return [...states].sort(
     (a, b) =>
+      Number(a.approvedChanged === true) - Number(b.approvedChanged === true) ||
       surfaceValue[surfaceOf(a)] - surfaceValue[surfaceOf(b)] ||
       rankValue[a.rank] - rankValue[b.rank] ||
       b.order - a.order,
@@ -53,7 +55,9 @@ export type TrimResult = {
  * the changed surface; then the cheapest coverage of the rest: ordinary probe
  * controls, widened viewports, widened schemes (least likely to show the
  * change first), the probe, then whole states in `lowestFirst` order. A
- * `shows` state is never dropped while an `unknown` or `absent` one remains.
+ * `shows` state is never dropped while an `unknown` or `absent` one remains,
+ * and a state whose approved controls' source changed is never dropped as
+ * absent and goes after every state without one.
  * Never below one tuple of the highest-ranked state; every cut is a skip.
  */
 export function trimToBudget(options: {
@@ -89,7 +93,7 @@ export function trimToBudget(options: {
   // states that do.
   for (const state of lowestFirst(states)) {
     if (!over() || states.length <= 1) break;
-    if (state.surface?.status !== "absent") break;
+    if (state.surface?.status !== "absent" || state.approvedChanged) break;
     const before = current.totalMs;
     states = states.filter((candidate) => candidate !== state);
     current = estimate();

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { readGit } from "../changed/git.js";
@@ -23,8 +24,8 @@ import {
   appendRulingDecision,
   decisionLogPath,
   judgments,
-  readDecisionLogEntries,
 } from "../decisions/log.js";
+import { readNamedDecisionLogEntries } from "../decisions/named.js";
 import { pendingDecisions, readRepeatedChanges } from "../decisions/pending.js";
 import { decisionQuestion } from "../decisions/question.js";
 import { MIN_ACCEPT_REASON, requireWaiverReason } from "../decisions/reason.js";
@@ -45,9 +46,11 @@ import {
   newestOpenFindings,
   persistCatalogFindingNames,
 } from "../review/catalog.js";
+import { resolveGroupMember } from "../review/group-member.js";
 import { type FindingGroup, readGroups } from "../review/groups.js";
 import {
   type FindingLifecycle,
+  lineageDecision,
   reduceLifecycles,
   renderLifecycleList,
 } from "../review/lifecycle.js";
@@ -255,6 +258,20 @@ async function findGroup(
   throw new IdiomError(`unknown group id ${JSON.stringify(id)}`);
 }
 
+/** The lineage's occurrence in `runDirectory`, else `fallback`. */
+async function servedOccurrence<T extends { runDirectory: string }>(
+  lineage: { occurrences: readonly T[] },
+  fallback: T,
+  runDirectory: string | undefined,
+): Promise<T> {
+  if (runDirectory === undefined) return fallback;
+  const real = (path: string) => realpath(path).catch(() => resolve(path));
+  const served = await real(runDirectory);
+  for (const occurrence of lineage.occurrences)
+    if ((await real(occurrence.runDirectory)) === served) return occurrence;
+  return fallback;
+}
+
 export async function decideCommand(
   options: RulingAnswer & {
     actor?: Actor | undefined;
@@ -269,6 +286,20 @@ export async function decideCommand(
     finding?: string | undefined;
     /** A finding group (#52): one decision per member. */
     group?: string | undefined;
+    /** Internal review adapter: select only this catalog run, never the newest. */
+    groupRunDirectory?: string | undefined;
+    /** Internal review adapter: a kept build run's container, read as one more report root. */
+    additionalReportRoots?: readonly string[] | undefined;
+    /**
+     * Internal review adapter: record a single finding's occurrence in this
+     * run (its commit) rather than the lineage's newest, so a decision made on
+     * a kept build run names that run.
+     */
+    occurrenceRunDirectory?: string | undefined;
+    /** Internal review adapter: decide only this canonical member of the selected group. */
+    groupMember?: string | undefined;
+    /** Internal review adapter: identical effective member decisions are no-ops. */
+    skipIdenticalGroupDecisions?: boolean | undefined;
     accept?: boolean | undefined;
     reject?: boolean | undefined;
     /** A design decision's chosen reference; recorded as an accept with designChoice. */
@@ -431,7 +462,7 @@ export async function decideCommand(
     const at = (options.dependencies?.now?.() ?? new Date()).toISOString();
     const resolution = rulingAnswer(decision, options, at);
     const law = await readEffectiveLaw(designPath, context.projectDirectory);
-    const entries = await readDecisionLogEntries(context.projectDirectory);
+    const entries = await readNamedDecisionLogEntries(context.projectDirectory);
     const retry =
       provenance?.escalation &&
       entries.some(
@@ -488,7 +519,10 @@ export async function decideCommand(
     );
   const catalog = await loadReviewCatalog(options);
   const attribution = await attributionFor(catalog.projectDirectory);
-  const entries = await readDecisionLogEntries(catalog.projectDirectory);
+  const entries = await readNamedDecisionLogEntries(
+    catalog.projectDirectory,
+    catalog.names,
+  );
   const decisions = judgments(entries);
   const acknowledgementMode =
     options.ack !== undefined ||
@@ -595,7 +629,13 @@ export async function decideCommand(
     const until =
       options.until === undefined ? undefined : parseUntil(options.until, now);
     const lineage = findCatalogLineage(catalog, options.finding);
-    const latest = lineage.latest.finding;
+    const latest = (
+      await servedOccurrence(
+        lineage,
+        lineage.latest,
+        options.occurrenceRunDirectory,
+      )
+    ).finding;
     if (reference === undefined) {
       const current = latestAcknowledgement(
         lineage,
@@ -686,26 +726,87 @@ export async function decideCommand(
     const normalizedReason = trimmedReason(options.reason);
     const reason = options.preserveReason ? options.reason : normalizedReason;
     if (options.group !== undefined) {
-      const group = await findGroup(catalog.runs, options.group);
-      await persistCatalogFindingNames(catalog);
-      for (const member of group.members) {
-        const lineage = catalog.lineages.find((candidate) =>
-          candidate.ids.includes(member.id),
+      if (
+        options.groupMember !== undefined &&
+        options.groupRunDirectory === undefined
+      )
+        throw new IdiomError("a group member decision requires a selected run");
+      let group: FindingGroup;
+      if (options.groupRunDirectory === undefined) {
+        group = await findGroup(catalog.runs, options.group);
+      } else {
+        const selected = await realpath(options.groupRunDirectory);
+        let run: (typeof catalog.runs)[number] | undefined;
+        for (const candidate of catalog.runs)
+          if ((await realpath(candidate.runDirectory)) === selected) {
+            run = candidate;
+            break;
+          }
+        const scoped =
+          run === undefined
+            ? undefined
+            : (await readGroups(run.runDirectory))?.find(
+                (item) => item.id === options.group,
+              );
+        if (scoped === undefined)
+          throw new IdiomError(
+            `unknown group ${JSON.stringify(options.group)} in selected run`,
+          );
+        group = scoped;
+      }
+      const members = group.members
+        .map((member) => ({
+          member,
+          selected: resolveGroupMember(catalog, member),
+        }))
+        .filter(
+          ({ selected }) =>
+            options.groupMember === undefined ||
+            selected.finding.id === options.groupMember,
         );
-        // Members past the review cap are in no findings.json; their
-        // registry id and fingerprint are what suppression matches on.
+      if (members.length === 0)
+        throw new IdiomError("unknown member in selected group");
+      const previous = options.skipIdenticalGroupDecisions
+        ? judgments(
+            await readNamedDecisionLogEntries(
+              catalog.projectDirectory,
+              catalog.names,
+            ),
+          )
+        : [];
+      const decision = options.accept ? "accept" : "reject";
+      const scope = options.accept ? "instance" : (options.scope ?? "instance");
+      await persistCatalogFindingNames(catalog);
+      for (const { member, selected } of members) {
+        const finding =
+          options.groupRunDirectory === undefined
+            ? catalog.lineages.some((candidate) =>
+                candidate.ids.includes(member.id),
+              )
+              ? {
+                  ...findCatalogLineage(catalog, member.id).latest.finding,
+                  id: selected.finding.id,
+                }
+              : member
+            : selected.finding;
+        const effective = lineageDecision(selected.lineage, previous, {
+          finding,
+        });
+        if (
+          options.skipIdenticalGroupDecisions &&
+          effective?.decision === decision &&
+          effective.scope === scope &&
+          effective.reason?.trim() === normalizedReason
+        ) {
+          skipped += 1;
+          continue;
+        }
         const result = await appendDecision({
           attribution,
           projectDirectory: catalog.projectDirectory,
-          finding:
-            lineage === undefined
-              ? member
-              : {
-                  ...findCatalogLineage(catalog, member.id).latest.finding,
-                  id: lineage.id,
-                },
-          decision: options.accept ? "accept" : "reject",
-          scope: options.accept ? "instance" : (options.scope ?? "instance"),
+          finding,
+          decision,
+          scope,
           ...(reason === undefined ? {} : { reason }),
           now: options.dependencies?.now,
         });
@@ -723,8 +824,12 @@ export async function decideCommand(
     }
     if (options.finding === undefined)
       throw new IdiomError("non-interactive decisions require --finding <id>");
-    const record = findCatalogFinding(catalog, options.finding);
     const lineage = findCatalogLineage(catalog, options.finding);
+    const record = await servedOccurrence(
+      lineage,
+      findCatalogFinding(catalog, options.finding),
+      options.occurrenceRunDirectory,
+    );
     const designChoice =
       options.choose === undefined
         ? undefined
@@ -1027,7 +1132,7 @@ export async function repeatedChangeCommand(options: {
   const choiceKey = `repeated-change: ${change.container.selector}`;
   const fingerprint = rulingFingerprint(choiceKey);
   const law = await readEffectiveLaw(designPath, state);
-  const entries = await readDecisionLogEntries(state);
+  const entries = await readNamedDecisionLogEntries(state);
   const retry =
     provenance?.escalation &&
     entries.some(

@@ -3,6 +3,7 @@ import { type Loosened, loosenedLine } from "../integrity/config.js";
 import { interactionContractLines } from "../interaction-contract/report.js";
 import type { InteractionContract } from "../interaction-contract/schema.js";
 import { loosenedFix } from "../unattended/condition.js";
+import { coverageGapFix } from "./coverage-gap-text.js";
 import type {
   GateComparisonPlan,
   GateCoverageGap,
@@ -211,7 +212,7 @@ export function gateVerdict(options: {
     return {
       kind: "not-covered",
       reason,
-      line: `${VERDICT_PREFIX}not covered: ${reason} — fix: add a state that shows it, or capture the states without one`,
+      line: `${VERDICT_PREFIX}not covered: ${reason} — fix: ${coverageGapFix(gap)}`,
       files: [...gap.files],
       unjudgedFlows,
       ...(loosened.length ? { loosened } : {}),

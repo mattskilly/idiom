@@ -22,6 +22,7 @@ Every top-level area of `.idiom/project.json`, its purpose and the default to kn
 | `coverage` | Routes `idiom coverage` leaves out | None excluded | [Coverage](#coverage) |
 | `brief` | Reference products and brief template | No references | [Briefs](#briefs) |
 | `findingNames` | Whether a worktree consults the primary's names | Shared with the primary checkout | [Finding names](#finding-names) |
+| `buildRuns` | How many check runs from linked worktrees the primary checkout keeps | Newest 30, last 14 days | [Build runs](#build-runs) |
 | `attribution` | Ticket-id pattern for a new finding's likely cause | `[A-Z]+-\d+` or `file-\d+` | [Attribution](#attribution) |
 | `nightly` | What `idiom nightly` files: severity, labels, proposal directory, triage state; the base its checkout must match, and whether a stale checkout is checked | `major`, `["idiom"]`, `.idiom/reports/nightly`; base the remote HEAD; a stale checkout is checked but files nothing | [Nightly](#nightly) |
 | `learn` | Whether `idiom learn --corrections` learns from your edits of verified agent UI changes, and extra agent authors | Off | [Learning from corrections](#learning-from-corrections) |
@@ -75,7 +76,9 @@ unchanged and flows need no `surface` field.
 
 `capture.maxFullPageHeight` is an optional positive integer in **CSS px**, default **16000**. Full-page screenshots capture at most this height, including tiled captures at device scale 2. The document is not resized; reports name cropped states and record original height as `croppedFromHeight`. Elements beyond the image have no screenshot crop. Viewport-only screenshots are unchanged.
 
-Each web or Electron state may set `screenshotTimeoutMs`, an optional positive integer in **milliseconds**, default **30000**. It controls the tuple screenshot and diagnostic full-page screenshot, with one allowance shared across tiles. A screenshot starts only with at least 10000 ms of the allowance left (or the whole allowance when it is smaller). Once a tiled screenshot has started, each later tile is attempted while at least 1000 ms is left. A shot or tile that runs out is recorded as a failed capture, `screenshot out of time`, and the run continues. Navigation retries do not double it. Operational pressure/deadline settings do not change successful finding identities; explicitly changing the height cap changes image evidence identity.
+Each web or Electron state may set `screenshotTimeoutMs`, an optional positive integer in **milliseconds**. When omitted, the default shared screenshot allowance is **`min(120000, 30000 + 30000 × (tileCount − 1))` ms**: 30000 ms for one shot, 120000 ms for four tiles, and still 120000 ms for larger captures (for example, 100 tiles). The count is the actual number of screenshots after the full-page height cap and device scale are applied, not the uncropped document height. Viewport, component-root and untiled full-page captures (including the oversized-memory fallback) count as one shot. Quick review uses the same default.
+
+An explicit `screenshotTimeoutMs` sets one **fixed allowance shared across all tiles**, even when it is 30000 or exceeds the default 120000 ms ceiling; it is neither scaled nor capped. The policy applies to both the tuple screenshot and diagnostic full-page screenshots. Measurement happens before the screenshot deadline starts. A screenshot starts only with at least 10000 ms of the allowance left (or the whole allowance when it is smaller). Once a tiled screenshot has started, each later tile is attempted while at least 1000 ms is left. A shot or tile that runs out is recorded as a failed capture, `screenshot out of time`, and the run continues. Navigation retries do not double it. Operational pressure/deadline settings, including the computed allowance, do not change settings, baseline or successful finding identities; explicitly changing the height cap changes image evidence identity.
 
 Web capture records filmstrips by default. Configure them under `capture`:
 
@@ -100,11 +103,13 @@ The probe has hard wall-clock budgets. `checks.probe.controlTimeoutMs` defaults 
 
 `checks.probe.stateTimeoutMs` defaults to **60000ms**. Web capture sizes one aggregate flow allowance from the wall clock. The run aims to finish within the flow target, `checks.probe.flowBudgetMs` (default **400000ms**, 400 seconds), keeping 20 seconds for merging, artifacts and checks. `idiom check --probe-budget <ms>` overrides it for one run. Probing may use the time left before that target on every capture lane, measured when each probe round starts. A round gives each state at most this duration, and the first round always gets at least this duration per lane. Later rounds run while unfinished work and wall time remain. Each round divides its allowance in proportion to assigned control counts, with one unit for a state's enumeration bookkeeping when it has no assigned controls. No state's share runs past the target. A finished state returns unused time to unfinished states, extending running deadlines as well as queued shares. Ordinary nested menu, panel and tab items have an additional cap of a quarter of their state's current share; they still count toward the flow allowance. In a planned flow, nested check candidates (the ranks below) are bounded only by the state deadline. This cap prevents nested work from consuming the whole share. Discovery follows at most three reveal steps and 20 controls per revealed surface. Standalone library probes without a flow allocation retain a per-state deadline. Expired attempts retain their selector and partial effects with `status: "timed-out"`, `timeoutScope` and a `skipped` reason. Their incomplete evidence cannot establish dead controls or duplicate entries. A timed-out page is retired; later assigned controls replay on a replacement. Native dialogs, print, file choosers, downloads and popups are suppressed throughout probing, and the mutation guard covers both the page and its context, including a popup's first request. Only declared state replay may send mutating requests.
 
+When a fresh capture's probe reaches none of its in-scope candidates and the run recorded host pressure, `idiom check` waits for the host's 1-minute load per core to fall to `capture.hostPressureThreshold` (default 1.5), polling every 5 seconds for at most `checks.probe.idleWaitMs` (default **60000ms**), then captures the flow once more and reports that run. It says it waited and retried, with the load before and after. If the probe still reaches nothing, or there was no pressure to wait out, the flow is unjudged (exit 3, like a deferral; `--deferred warn` passes it with a warning) and the probe-dependent rules are listed as not judged. `checks.probe.idleWaitMs: 0` turns off the wait and retry; the flow still reads unjudged. Like `flowBudgetMs`, it is scheduling and excluded from the captured-settings identity.
+
 `checks.probe.flowBudgetMs: 0` (or `--probe-budget 0`) sets no flow target. Each state probes until its controls are done, including nested menu items and held replays: `stateTimeoutMs`, the nested-menu cap and the held-replay reserve no longer apply. Per-control timeouts, `maxControls`, repeated-row sampling, intent and destructive skips, and `capture.maxMinutes` still do. A state that is still probing near the end of the capture lifetime stops there, and its remaining controls are reported `not reached: capture.maxMinutes`. For very large apps, raise `capture.maxMinutes` with it.
 
 Probe coverage is always reported. `idiom check` prints one line per probed state: completed, timed out and not-reached counts, skipped controls when there are any, and the most common not-reached reason. It adds a warning when more than 10% of the run's probe candidates were not reached. `report.md` and `report.html` carry the same counts under **Interaction probe**, and `--json` and MCP `idiom_check` include them as `coverage.probeCoverage`, with the target that applied (`flowBudgetMs`, also recorded in `run.json`).
 
-After the clicks, the probe runs a **held replay** of every probe click and web step whose action sent fetch, XHR or document requests (web steps first, at most six per state). Each replay restores a fresh copy, repeats the action and holds its same-site fetch/XHR requests (and a full-page navigation) for `checks.loading.delayMs` (default **1500ms**; it must exceed `checks.progressWithinMs`) to see what a user on a slow network sees. Held requests then go through the same mutation guard as any probe click, so the replay never sends a request the probe would not; for a pending non-safe request it activates the trigger once more and records any duplicate, which is aborted. Each replay costs about one restore plus `delayMs` and its settle, counted against the state's probe budget. Once an action qualifies, the clicks stop when less than the smaller of 30% of the state budget and two replays' worth remains; the controls left are reported `not reached: held replay reserve`. A replay that still does not fit is noted in coverage, never timed out. The replays feed `loading-state-missing` and `double-submit`.
+After the clicks, the probe runs a **held replay** of every probe click and web step whose action sent fetch, XHR or document requests (web steps first, at most six per state). Each replay restores a fresh copy, repeats the action and holds its same-site fetch/XHR requests (and a full-page navigation) for `checks.loading.delayMs` (default **1500ms**; it must exceed `checks.progressWithinMs`) to see what a user on a slow network sees. Held requests then go through the same mutation guard as any probe click, so the replay never sends a request the probe would not; for a pending non-safe request it activates the trigger once more and records any duplicate, which is aborted. Each replay costs about one restore plus `delayMs` and its settle, counted against the state's probe budget. While a replay that will run is pending, the clicks stop when less than the smaller of 30% of the state budget and two replays' worth remains, and never less than one replay's start (3 × `checks.loading.delayMs` + `controlTimeoutMs` + its restore, as measured in the state, else the time the state took to reach) plus one slowest click (`controlTimeoutMs` + `waitMs`); the controls left are reported `not reached: held replay reserve`. The state budget is the time the state has left after setup. A budget too small to start a replay at all keeps no reserve, so its clicks use the whole budget, and the reserve is dropped once a replay can no longer start. A web step whose replay the flow already holds, or another state runs, keeps no reserve. While a full restore is pending before the next click, the reserve grows by that restore's measured cost (before one is measured, the time the state took to reach). A replay that still does not fit is noted in coverage, never timed out. The replays feed `loading-state-missing` and `double-submit`.
 
 Restoring between controls is cheap when it can be. The probe moves the pointer off the page and compares a state fingerprint (URL, scroll, revealed regions, element count, text, state attributes including `class` and `data-*`, form values, and which elements render; hover tooltips excluded) with the baseline. Equal means the next control runs without a reload. Otherwise it tries blur, Escape and a visible close control in a newly revealed region, and gives transient classes another moment to revert. It fully replays the state when the ladder cannot recover the baseline. Navigation, popups and retired pages always require replay. Escape and close clicks keep the mutation guard active.
 
@@ -375,7 +380,7 @@ The assertion retries document navigation within its 10-second budget and waits 
 
 `health.serverLog` is a flow-level, project-relative file path. Old bytes are ignored; newly appended content is monitored continuously, including across steps, truncation, and rotation. A log may first appear during the first step but must exist by that step's completion; missing or unreadable logs fail explicitly. Defaults match whole-word `ERROR`/`FATAL` and uncaught exception/error markers case insensitively. Set flow-level `health.serverErrorPatterns`, for example `["Failed to create page"]`, to replace those defaults with ordinary case-sensitive JavaScript regexp sources. Console allowances do not exempt server-log errors.
 
-After each action, Idiom waits for its nonallowed requests to finish and for 250 ms of continuous quiet. Browser diagnostic activity, request starts/completions, and new log bytes reset that interval. The drain fails after 5 seconds with pending URLs or persistent activity; URL-allowed requests do not block it. Logs are polled at least every 50 ms during actions and drains. Requests keep their originating step identity; events without request ownership belong to the active step, and the final step remains monitored through settle and evidence collection. This bounded interval cannot predict arbitrary future timers: a timer that fires after quiet has completed may belong to the next active step.
+After each action, Idiom waits for its nonallowed requests to finish and for 250 ms of continuous quiet. Browser diagnostic activity, request starts/completions, and new log bytes reset that interval. A request that has been answered, has delivered part or all of its body, and has received no further body bytes for 1 second no longer blocks: the page is not reading it (Chromium never finishes a `no-store` response whose body the page ignores). A request that is unanswered, or answered with no body bytes yet, still blocks. The drain fails after 5 seconds with pending URLs or persistent activity; URL-allowed requests do not block it. Logs are polled at least every 50 ms during actions and drains. Requests keep their originating step identity; events without request ownership belong to the active step, and the final step remains monitored through settle and evidence collection. This bounded interval cannot predict arbitrary future timers: a timer that fires after quiet has completed may belong to the next active step.
 
 Failures stop the sequence, name the one-based step index/action and diagnostic at stage `step`, and attach a best-effort failure screenshot through the usual baseline and review artifacts. Only the final reached state is captured. URL-only states and Electron's existing `click`/`fill`/`press` contract retain their behavior; `hover`, `dblclick`, `drag`, `modifiers` and `count` are web-only. With the optional interaction probe enabled, restoration navigates and replays the steps; use replayable actions because restoring can repeat application side effects.
 
@@ -432,6 +437,27 @@ Many screens are one interaction away from a state you already capture. A web st
 Exactly one of `url`, `urlFrom` and `from` is required. Chains may be several hops long (`named` from `versions` from `empty`) and may be declared in any order; an unknown id or a cycle fails `idiom validate` at `states[i].from`. A chained state inherits the root's URL source, every ancestor's `steps` (root first) and their `health.allow` rules; it does not inherit `expect`, `mask`, `settleMs`, `loading`, `loadingSettleMs`, `viewports`, `focus`, `probe`, `fresh`, `intentionallyEmpty`, `intentionallyHidden`, `intendedChanges`, `data` or `invariants`, so each state is judged on its own declaration. Every tuple still starts from a fresh browser context, and the probe's restoration replays the whole chain. A failing step names the state that declared it and the chain, for example `Step 1 (click) of "empty" reaching versions from empty: …`; steps of states without `from` keep the plain `Step 1 (click): …` form. Report coverage and `idiom coverage` show chained states as `versions from empty`, and capture metadata records `state.from` (the ancestors, nearest first). Toggles and `toggleStates` accept chained states as bases.
 
 States that should share persistent chrome, such as the panels behind each rail button, can declare siblings for `sibling-chrome`. `siblingGroup: "<name>"` groups states across the whole run, including other flows; `group: "<label>"` groups states within the same flow. A state declares one or the other, not both (`idiom validate` reports `states[i].group`); Electron states accept both fields too. Toggle combinations inherit their base's declaration, while a state reached with `from` keeps only its own. Declarations are recorded in capture metadata (`state.siblingGroup` / `state.group`), so recapture after adding them. Groups are never inferred.
+
+### Playwright-sourced states
+
+A state can be reached by your own Playwright test instead of by steps. [`idiom init --from-playwright`](commands.md#propose-flows-from-your-playwright-tests) writes these for checkpoints the test reached only after acting on the page:
+
+```json
+{
+  "id": "profile",
+  "description": "account › profile",
+  "url": "/home",
+  "expect": { "selectorPresent": ["main"] },
+  "source": { "playwright": "tests/account.spec.ts:12", "test": "tests/account.spec.ts:8", "testId": "<Playwright test ID>" }
+}
+```
+
+- `source.playwright` is `"<file>:<line>"`: the checkpoint's `test.step`, `toHaveScreenshot` or `toPassIdiom` call (including its actual location inside a shared helper), with the file relative to the Playwright config and POSIX separators. `source.project` names the Playwright project to run it in; it is written only when the config has more than one project.
+- `source.test` records the owning test declaration as `"<file>:<line>"`, using the same relative paths. Discovery writes it so checkpoints in hooks replay the test that produced them, even when the hook appears before all tests or after an unrelated test. `source.testId` records Playwright's test ID to distinguish generated cases sharing that declaration line. Keep both fields from discovery; if the test moves, its title changes or its ID no longer resolves, rerun discovery. Older states without `source.test` use the last test declaration at or before the checkpoint line; an ambiguous owner fails with a rerun-discovery hint.
+- `idiom check` runs the owning test (`playwright test <file>:<test line> --grep=<escaped owning title> --workers=1 --retries=0 --repeat-each=1`) with Idiom's reporter. Only the requested test ID can supply the capture when `source.testId` is present. When the test reaches the checkpoint, Idiom captures the test's page exactly as `toPassIdiom` does at each of the state's viewports and color schemes in turn, and stops the test there. A test that fails first, or finishes without reaching the line, fails each of the state's tuples with the test's error. The test must import `test` and `expect` from `@mattskilly/idiom/playwright`.
+- `url` is still required: it names the state and is what coverage reports. It is not navigated.
+- A sourced state cannot declare `steps`, `from` or `urlFrom`, and no state may load `from` one. It is not probed, toggle combinations cannot use it as a base, and `idiom check --stress` fails its tuples.
+- A sourced state costs one `playwright test` run per check, however many viewports and color schemes it is captured at. If the test is cut off partway through those captures (a checkpoint inside `expect(...).toPass({ timeout })` whose own deadline expires), the captures it missed are taken from runs of their own, so the results are the same either way.
 
 ### Signed-in flows (Playwright storage state)
 
@@ -739,6 +765,9 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `type-legibility` | on by default (`checks.typeLegibility`): body text under 12px or interface text under 11px, line height under 1.2 on multi-line body text, justified body text, capitals runs over 30 characters, letter-spacing beyond ±0.1em; one finding per problem and value per state |
 | `numeric-align` | on by default (`checks.numericAlign`): a mostly numeric table or list column set left-aligned or without tabular figures, once per column |
 | `ragged-row` | on by default (`checks.raggedRow`): cards in one visual row of a repeated collection whose bottoms differ by more than 8px, once per row |
+| `row-align` | on by default (`checks.rowAlign`; `tolerance` in CSS px, default 1): among at least 3 stacked sibling rows, the same control (the j-th text input, select, switch, checkbox, button or swatch) starting off the edge most rows share, once per row group; or a row whose controls wrap onto a second line |
+| `oversized-control` | on by default (`checks.oversizedControl`; `maxHeight` in CSS px, default 28): a switch, checkbox or radio drawn taller than `maxHeight`, or at least 1.5× the median of the same kind around it, measured by the part it draws, not a touch-padded hit area |
+| `approved-look` | opt-in: runs once a control is approved with `idiom approve` (`checks.approvedLook`; `enabled`, and `tolerances` in CSS px for `size`, `fontSize`, `padding`, `gap`, `radius`, `border` and `position`, default 1, plus `fontWeight`, default 0): an approved control whose parts, fonts, spacing, radius, border, fill or size changed, or that can no longer be found; a state that links a design is skipped |
 | `text-occlusion` | on by default (`checks.textOcclusion`): text more than 30% covered, by hit test, by an opaque element painted above it in the same layer |
 | `state-jump` | an element present in two linked states (a `from` state and its source, or toggle combinations of one base) that moves or changes size by more than 1px; a state's `intendedChanges` exempt elements |
 | `control-gap` | on by default (`checks.controlGap`): text runs, icons and nested controls side by side inside one button, chip, pill or toolbar item whose ink sits closer than `min` (default 4px, at most 12), or a stricter `scopes[].min` inside a named surface; segmented and joined groups, keycaps and symbol affixes are exempt |
@@ -747,6 +776,8 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `invented-content` | on by default (`checks.inventedContent`), minor: stock names, companies, addresses, 555 phone numbers and example.com emails; unsourced social proof and ratings; all-round or repeated stat strips; leftover `lorem`, `TODO`, `TBD` and `{{…}}`. `copy.properNouns` and glossary terms are exempt; `data-assumed` elements are listed as assumed content instead |
 | `component-content` | off until `checks.componentContent.scopes` names a component (major): an item showing, at rest, a kind of content (`text`, `icon`, `image`, `control`, `media`) its law does not allow there or keeps to hover and focus; `image` covers `media`; kinds are measured at capture |
 | `a11y-tree-change` | on by default (`checks.a11yTree`): against the baseline's accessibility tree, a control whose name became empty or icon-only and a removed landmark or dialog (major); a heading level change, a field that lost its label, or a control that changed role (minor); a changed non-empty name is never reported; skipped with a reason when there is no baseline tree |
+| `keyboard-trap` | on by default (`checks.keyboardTrap`, needs the probe): a Tab cycle smaller than the page that Tab, Shift+Tab, Escape and any visible close control never leave |
+| `focus-obscured` | on by default (`checks.focusObscured`, needs the probe): a focused control entirely covered by fixed, sticky or absolutely positioned painted content; partial cover is never reported |
 | `spacing-target` | ordered border-box gaps outside declared spacing targets |
 
 Every rule, with why it matters, its severity, its source and how to configure or decide it, is listed in [rules.md](rules.md).
@@ -803,6 +834,8 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
       "ignore": ["/logout"]
     },
     "focusVisible": { "enabled": true, "ignore": [".map-canvas"] },
+    "keyboardTrap": { "enabled": true, "ignore": [] },
+    "focusObscured": { "enabled": true, "ignore": [] },
     "lineLength": { "enabled": true, "max": 90 },
     "orphanWord": { "enabled": true, "maxChars": 7 },
     "nestedBorder": { "enabled": true },
@@ -820,6 +853,9 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
     "typeLegibility": { "enabled": true },
     "numericAlign": { "enabled": true },
     "raggedRow": { "enabled": true },
+    "rowAlign": { "enabled": true, "tolerance": 1 },
+    "oversizedControl": { "enabled": true, "maxHeight": 28 },
+    "approvedLook": { "enabled": true, "tolerances": { "size": 1, "fontSize": 1, "padding": 1, "gap": 1, "radius": 1, "border": 1, "position": 1, "fontWeight": 0 } },
     "textOcclusion": { "enabled": true },
     "a11yTree": { "enabled": true, "ignore": [] },
     "controlGap": { "enabled": true, "min": 4 },
@@ -1141,7 +1177,7 @@ Both checks use solid paint only: backgrounds composited through alpha and opaci
 
 ```json
 { "id": "plans", "description": "Plans, nothing chosen yet", "url": "/plans", "expect": {}, "intentionallyHidden": ["#plan-details"] }
-`state-jump` compares a state with the states the flow links it to: the state it is reached `from`, or, for a toggle combination, its base and the combinations one toggle away. An element present in both that moves or changes size by more than 1px is reported, including the control that was clicked. When a state moves or resizes something on purpose, such as a sidebar that collapses to a rail, list it in that state's `intendedChanges` selectors; the element and everything inside it are skipped for that state's pairs:
+`state-jump` compares a state with the states the flow links it to: the state it is reached `from`, or, for a toggle combination, its base and the combinations one toggle away. An element present in both that moves or changes size by more than 1px is reported, including the control that was clicked. A state reached by a step that sends a request is observed after the response has rendered, so a button that wraps once its done message appears is reported against the state before the submit. When a state moves or resizes something on purpose, such as a sidebar that collapses to a rail, list it in that state's `intendedChanges` selectors; the element and everything inside it are skipped for that state's pairs:
 
 ```json
 { "id": "rail", "description": "Sidebar collapsed to a rail", "from": "editor", "steps": [{ "action": "click", "selector": "#collapse" }], "expect": {}, "intendedChanges": ["#sidebar"] }
@@ -1392,6 +1428,7 @@ Configure a project-relative or absolute local directory in `.idiom/project.json
 A baseline is recorded only from a clean tree. `check` (when it would record the first baseline) and `baseline record|accept` check this before they start the server. These paths never make the tree dirty, because Idiom writes them during a run:
 
 - `.idiom/finding-names.json`
+- `.idiom/finding-renames.jsonl`
 - `.idiom/ruling-names.json`
 - `.idiom/reports/`
 - `.idiom/cache/`
@@ -1439,7 +1476,22 @@ In a linked Git worktree, finding names union `.idiom/finding-names.json` with t
 }
 ```
 
-The `--isolated-registry` flag on `check`, `review` and `baseline record|accept` does the same for one run and overrides the key.
+The `--isolated-registry` flag on `check`, `review` and `baseline record|accept` does the same for one run and overrides the key. An isolated worktree still reads the primary checkout's `.idiom/finding-renames.jsonl`: it only maps names a [kept build run](commands.md#where-gate-runs-are-kept) was renamed from, and never refuses a run.
+
+## Build runs
+
+A finished `idiom check` in a linked Git worktree (an Autobuild build, say) is also kept in the primary checkout's `.idiom/reports/.builds/`, so its findings can be listed, reviewed and counted after the worktree is gone ([where gate runs are kept](commands.md#where-gate-runs-are-kept)). Set `buildRuns` in `.idiom/project.json` to change how many are kept; the checked project's file (in a build, the branch's copy) decides:
+
+```json
+{
+  "buildRuns": { "keep": 30, "days": 14 }
+}
+```
+
+- `keep`: the newest kept runs to retain (default 30). `0` keeps none: build runs are then seen only through the tickets they file.
+- `days`: kept runs older than this are pruned (default 14, at least 1).
+
+Pruning happens on each new keep. A run with a decision recorded on its findings is never pruned; remove it by hand from `.idiom/reports/.builds/` when you no longer need it. A full run can be large, so the directory can reach several GB at the default.
 
 ## Attribution
 

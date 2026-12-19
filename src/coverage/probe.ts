@@ -1,4 +1,6 @@
+import type { IdleWait } from "../capture/idle-wait.js";
 import { isProbeLossReason } from "../capture/probe-budget.js";
+import { formatSlowdown } from "../capture/probe-slowdown.js";
 import type { CheckTuple, ProbeArtifact } from "../checks/types.js";
 
 /**
@@ -14,6 +16,8 @@ export type ProbeReach = {
   routesProbed: number;
   /** Distinct states with in-scope candidates, or that timed out with none. */
   routes: number;
+  /** The largest factor any state's per-control waits were scaled by; absent = 1. */
+  slowdown?: number | undefined;
 };
 
 /** Below this share of candidates reached, the coverage line warns. */
@@ -24,6 +28,8 @@ export type ProbeStateCoverage = {
   viewport: string;
   colorScheme?: CheckTuple["colorScheme"];
   status: ProbeArtifact["status"];
+  /** The factor this state's per-control waits were scaled by; absent = 1. */
+  slowdown?: number | undefined;
   completed: number;
   stateTimedOut?: boolean | undefined;
   /** Deliberately not probed: destructive names, probe.skip, intent. */
@@ -127,6 +133,7 @@ export function computeProbeCoverage(options: {
       viewport: tuple.viewport,
       colorScheme: tuple.colorScheme,
       status: probe.status,
+      ...(probe.slowdown === undefined ? {} : { slowdown: probe.slowdown }),
       ...(probe.status === "timed-out" ||
       probe.stateReachTimeout !== undefined ||
       tuple.failure?.timeout !== undefined
@@ -217,6 +224,7 @@ export function computeProbeCoverage(options: {
     : totals;
   const notReachedShare =
     totals.candidates === 0 ? 0 : totals.notReached / totals.candidates;
+  const slowdown = maxSlowdown(states.map((entry) => entry.slowdown));
   const coverage: ProbeCoverage = {
     flowBudgetMs: options.flowBudgetMs,
     states,
@@ -226,6 +234,7 @@ export function computeProbeCoverage(options: {
       ...reach,
       routesProbed: [...routes.values()].filter(Boolean).length,
       routes: routes.size,
+      ...(slowdown === undefined ? {} : { slowdown }),
     },
   };
   const budgetStates = states.filter((entry) => !noStateEvidence(entry));
@@ -267,12 +276,30 @@ export function sumProbeReach(
     (reach): reach is ProbeReach => reach !== undefined,
   );
   if (present.length === 0) return undefined;
-  return present.reduce((sum, reach) => ({
-    reached: sum.reached + reach.reached,
-    candidates: sum.candidates + reach.candidates,
-    routesProbed: sum.routesProbed + reach.routesProbed,
-    routes: sum.routes + reach.routes,
-  }));
+  const slowdown = maxSlowdown(present.map((reach) => reach.slowdown));
+  const sum: ProbeReach = {
+    reached: 0,
+    candidates: 0,
+    routesProbed: 0,
+    routes: 0,
+  };
+  for (const reach of present) {
+    sum.reached += reach.reached;
+    sum.candidates += reach.candidates;
+    sum.routesProbed += reach.routesProbed;
+    sum.routes += reach.routes;
+  }
+  return slowdown === undefined ? sum : { ...sum, slowdown };
+}
+
+/** The largest recorded factor, or undefined when none was recorded. */
+function maxSlowdown(
+  factors: ReadonlyArray<number | undefined>,
+): number | undefined {
+  const recorded = factors.filter(
+    (factor): factor is number => factor !== undefined,
+  );
+  return recorded.length === 0 ? undefined : Math.max(...recorded);
 }
 
 /** Whether reach is low enough to warn (and, unattended, record). */
@@ -302,7 +329,7 @@ export function probeReachLine(reach: ProbeReach): {
         Math.floor((reach.reached * 100) / reach.candidates);
   const warning = probeReachLow(reach);
   return {
-    line: `${warning ? "warning: " : ""}probe coverage: ${percent}% of candidates reached (${reach.routesProbed} of ${reach.routes} routes probed at least once)`,
+    line: `${warning ? "warning: " : ""}probe coverage: ${percent}% of candidates reached (${reach.routesProbed} of ${reach.routes} routes probed at least once${reach.slowdown === undefined ? "" : `; slowdown ${formatSlowdown(reach.slowdown)}`})`,
     warning,
   };
 }
@@ -339,7 +366,7 @@ export function probeCoverageLines(
       if (noStateEvidence(entry))
         return `Probe produced no evidence for ${label}: the state timed out. Re-run on an idle host.`;
       const top = entry.topNotReached;
-      return `${label}: ${entry.completed} completed, ${entry.timedOut} timed out, ${entry.notReached} not reached${entry.skipped > 0 ? `, ${entry.skipped} skipped` : ""}${top === undefined ? "" : ` — top not-reached reason: "${top.reason}" (×${top.count})`}${entry.dismissal === undefined ? "" : dismissalPhrase(entry.dismissal.tested, entry.dismissal.notReached, entry.dismissal.topNotReached)}`;
+      return `${label}: ${entry.completed} completed, ${entry.timedOut} timed out, ${entry.notReached} not reached${entry.skipped > 0 ? `, ${entry.skipped} skipped` : ""}${entry.slowdown === undefined ? "" : `, slowdown ${formatSlowdown(entry.slowdown)}`}${top === undefined ? "" : ` — top not-reached reason: "${top.reason}" (×${top.count})`}${entry.dismissal === undefined ? "" : dismissalPhrase(entry.dismissal.tested, entry.dismissal.notReached, entry.dismissal.topNotReached)}`;
     }),
     warning: coverage.warning,
   };
@@ -351,4 +378,72 @@ function noStateEvidence(entry: ProbeStateCoverage): boolean {
     entry.stateTimedOut === true &&
     !(entry.skipped > 0 && entry.timedOut === 0 && entry.notReached === 0)
   );
+}
+
+/** The probe reached none of more than zero in-scope candidates. */
+export function probeReachZero(
+  reach: ProbeReach | undefined,
+): reach is ProbeReach {
+  return reach !== undefined && reach.candidates > 0 && reach.reached === 0;
+}
+
+/**
+ * Rules whose evidence comes only from the interaction probe: with zero
+ * reach they have nothing to judge. Keep in step with the checks that read
+ * `observations.probe` (a test asserts each id is registered). Revealed
+ * states are opened by the probe too, so every rule on them goes unjudged.
+ */
+export const PROBE_DEPENDENT_RULES: readonly string[] = [
+  "dead-control",
+  "popover-dismissal",
+  "focus-return",
+  "opener-cannot-close",
+  "loading-state-missing",
+  "double-submit",
+  "error-state-missing",
+  "retry-blocked",
+  "disclosure-affordance",
+  "detached-flyout",
+  "duplicate-entry",
+  "parent-selection",
+  "disabled-highlight",
+];
+
+/** `not judged: the interaction probe reached none of N controls`. */
+export function probeNotJudgedLine(candidates: number): string {
+  return `not judged: the interaction probe reached none of ${candidates} controls`;
+}
+
+/** The probe's idle-host wait and retry, as recorded on the retried run. */
+export type ProbeRetry = IdleWait & {
+  /** The first run's reach: zero of its candidates. */
+  firstReach: ProbeReach;
+  /** 1-minute load average the first run recorded under pressure. */
+  firstLoad: number | null;
+  firstRunDirectory: string;
+};
+
+const BUDGET_FIX = "raise checks.probe.flowBudgetMs (or --probe-budget <ms>)";
+
+/** The one fix line for a flow whose probe reached nothing. */
+export function probeNotJudgedFix(
+  retry?: ProbeRetry | undefined,
+  options: { waitDisabled?: boolean | undefined } = {},
+): string {
+  if (retry !== undefined)
+    return `waited ${seconds(retry.waitedMs)} for an idle host and retried; re-run when the host is idle, or ${BUDGET_FIX}`;
+  return `re-run on an idle host, or ${BUDGET_FIX}${options.waitDisabled === true ? " (checks.probe.idleWaitMs is 0, so the probe did not wait and retry)" : ""}`;
+}
+
+function seconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(1))}s`;
+}
+
+function load(value: number | null): string {
+  return value === null ? "unknown" : String(Number(value.toFixed(2)));
+}
+
+/** `probe reached 0 of N candidates under host load (…); waited Ws … and retried`. */
+export function probeRetryLine(retry: ProbeRetry): string {
+  return `Probe reached 0 of ${retry.firstReach.candidates} candidates under host load (load ${load(retry.firstLoad ?? retry.loadBefore)} on ${retry.coreCount} cores); waited ${seconds(retry.waitedMs)} for load under ${retry.threshold} per core and retried (${retry.idle ? "load now" : "still busy: load"} ${load(retry.loadAfter)}).`;
 }

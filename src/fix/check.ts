@@ -7,7 +7,7 @@ import {
 } from "../capture/resolve.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import { type CheckSummary, checkWithReview } from "../commands/check.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { loadRunTuples } from "../review/artifacts.js";
 import {
@@ -19,6 +19,7 @@ import {
 import { lineageDecision } from "../review/lifecycle.js";
 import type { RootCause } from "../review/root-causes.js";
 import type { ReviewDependencies } from "../review/run.js";
+import type { Decision } from "../schemas/decision.js";
 import { type Finding, findingSchema } from "../schemas/finding.js";
 import { validateProject } from "../validation.js";
 import { deterministicCandidateRecords } from "../verify/evaluate.js";
@@ -41,7 +42,10 @@ export type FixSnapshot = {
 export async function eligibleRecords(
   snapshot: FixSnapshot,
 ): Promise<CatalogFinding[]> {
-  const decisions = await readDecisionLog(snapshot.projectDirectory);
+  const decisions = await readNamedDecisionLog(
+    snapshot.projectDirectory,
+    snapshot.catalog.names,
+  );
   return snapshot.records.filter((record) =>
     repairEligible(snapshot.catalog, decisions, record),
   );
@@ -50,7 +54,7 @@ export async function eligibleRecords(
 /** Match check's open-work statuses for both assignment and remaining counts. */
 export function repairEligible(
   catalog: ReviewCatalog,
-  decisions: Awaited<ReturnType<typeof readDecisionLog>>,
+  decisions: readonly Decision[],
   record: CatalogFinding,
 ): boolean {
   return (
@@ -65,7 +69,10 @@ export function repairEligible(
 }
 
 export async function refreshEligibility(snapshot: FixSnapshot): Promise<void> {
-  const decisions = await readDecisionLog(snapshot.projectDirectory);
+  const decisions = await readNamedDecisionLog(
+    snapshot.projectDirectory,
+    snapshot.catalog.names,
+  );
   snapshot.eligible = snapshot.raw.filter((candidate) =>
     snapshot.occurrences.some(
       (finding) =>

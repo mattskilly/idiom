@@ -22,6 +22,7 @@ import {
   legibilityOptions,
 } from "../src/schemas/project.js";
 import type { Rules } from "../src/schemas/rules.js";
+import { keepInPlace } from "./kept-run-support.js";
 import { storedRun, studioProject } from "./stored-run-support.js";
 
 const directories: string[] = [];
@@ -126,6 +127,16 @@ test("the dogfood case: text-centering caught the off-centre panel label", async
   const recorded = learnedEntrySchema.parse(JSON.parse(lines.at(-1) ?? ""));
   expect(recorded.silence).toEqual(result.silence);
   expect(written.join("\n")).toContain('"silence"');
+});
+
+test("learn --from a kept build run places and explains it as a local run", async () => {
+  const { project } = await silenceProject();
+  await keepInPlace(project, runId);
+  const { result } = await learn(project);
+  expect(result.silence).toMatchObject({
+    rule: "text-centering",
+    reason: "reported",
+  });
 });
 
 test("a learned centring law's looser tolerance keeps the label within tolerance", async () => {

@@ -178,6 +178,17 @@ export const doctorGateJsonContract = z.looseObject({
         }),
       ),
       notCovered: z.array(z.string()),
+      coverageSuggestions: z
+        .array(
+          z.looseObject({
+            flow: z.string(),
+            kind: z.string(),
+            label: z.string(),
+            draft: z.looseObject({ id: z.string() }),
+            note: z.string().optional(),
+          }),
+        )
+        .optional(),
       estimateMs: z.number().optional(),
       budgetMs: z.number().optional(),
       noHistory: z.boolean().optional(),

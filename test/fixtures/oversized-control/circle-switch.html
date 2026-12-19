@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notifications</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  .row { display: flex; align-items: center; justify-content: space-between; width: 320px; padding: 6px 0; }
+  .switch { width: 36px; height: 20px; border: 0; padding: 0; border-radius: 10px; background: #2563eb; }
+  .switch.circle { width: 44px; height: 44px; border-radius: 50%; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Notifications</h1>
+  <section aria-label="Channels">
+    <div class="row"><span>Email</span><button class="switch" role="switch" aria-checked="true" aria-label="Email"></button></div>
+    <div class="row"><span>Push</span><button class="switch circle" role="switch" aria-checked="true" aria-label="Push"></button></div>
+    <div class="row"><span>SMS</span><button class="switch" role="switch" aria-checked="true" aria-label="SMS"></button></div>
+    <div class="row"><span>Slack</span><button class="switch" role="switch" aria-checked="true" aria-label="Slack"></button></div>
+  </section>
+</main>
+</body>
+</html>

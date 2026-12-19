@@ -2,6 +2,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   utimes,
   writeFile,
@@ -41,9 +42,36 @@ vi.mock("../plugins/claude/hooks/lib.mjs", async (importOriginal) => {
   };
 });
 
+// The lock test releases a held lock at a point the test controls: just before
+// the waiter's second open attempt. Releasing on a timer could unlink the lock
+// between the waiter's failed open and its lstat, which drops the completion.
+const gate = vi.hoisted(
+  () =>
+    ({ path: undefined, attempts: 0 }) as {
+      path: string | undefined;
+      attempts: number;
+    },
+);
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const open = (async (path: unknown, flags: unknown, ...rest: unknown[]) => {
+    if (gate.path !== undefined && path === gate.path && flags === "wx") {
+      gate.attempts += 1;
+      if (gate.attempts >= 2) {
+        await real.unlink(gate.path);
+        gate.path = undefined;
+      }
+    }
+    return (real.open as (...args: unknown[]) => unknown)(path, flags, ...rest);
+  }) as typeof real.open;
+  return { ...real, default: { ...real, open }, open };
+});
+
 const roots: string[] = [];
 afterEach(async () => {
   slow.ms = 0;
+  gate.path = undefined;
+  gate.attempts = 0;
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -103,12 +131,15 @@ test("check completion waits for a briefly held state lock", async () => {
   const first = await check(project);
   const recording = await beginCheckRecording({ project, flow: "studio" });
   await writeFile(lockPath(project), "held");
-  const release = setTimeout(() => void rm(lockPath(project)), 200);
+  // The hooks open the lock under the project's realpath (/private/var on macOS).
+  gate.path = join(await realpath(project), ".idiom/agent-hooks/lock");
   try {
     await completeCheckRecording(recording, coverage);
   } finally {
-    clearTimeout(release);
+    gate.path = undefined;
   }
+  // It contended on the held lock at least once before the release.
+  expect(gate.attempts).toBeGreaterThanOrEqual(2);
   const second = (await state(project)).check;
   expect(second.id).not.toBe(first.id);
 });

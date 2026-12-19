@@ -15,6 +15,7 @@ import { parse } from "yaml";
 import {
   FULL_CHECK,
   githubWriter,
+  INSTALL_CHROMIUM,
   NIGHTLY_COMMAND,
 } from "../src/wiring/github.js";
 import type { WiringDetection } from "../src/wiring/types.js";
@@ -295,4 +296,53 @@ test("the full check runs every flow, fails on any, and rejects injected ids", a
   expect(refused.status).not.toBe(0);
   expect(refused.stderr).toContain("Invalid or empty flow");
   await expect(readFile(join(injected, "calls.log"))).rejects.toThrow();
+});
+
+// A fake Playwright whose cli.js records the arguments it was run with.
+async function fakePlaywright(directory: string, label: string) {
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    join(directory, "package.json"),
+    JSON.stringify({ name: "playwright", version: "0.0.0" }),
+  );
+  await writeFile(
+    join(directory, "cli.js"),
+    `require("node:fs").writeFileSync(process.env.CALLS, ${JSON.stringify(label)} + " " + process.argv.slice(2).join(" "));\n`,
+  );
+}
+
+test.each([
+  ["nested under Idiom (npm-shrinkwrap.json, 0.26.1 and later)", "nested"],
+  ["hoisted next to Idiom (before 0.26.1)", "hoisted"],
+])("the Chromium install finds Playwright %s", async (_name, layout) => {
+  const parsed = workflow(githubWriter("", detection(), true).candidate);
+  const installs = Object.values(parsed.jobs)
+    .flatMap((job) => job.steps)
+    .filter((step) => step.run?.includes("--with-deps chromium"));
+  expect(installs.length).toBeGreaterThan(0);
+  for (const step of installs) expect(step.run).toContain(INSTALL_CHROMIUM);
+  const runner = await temporary();
+  const modules = join(runner, "idiom-cli", "node_modules");
+  const idiom = join(modules, "@mattskilly", "idiom");
+  await mkdir(idiom, { recursive: true });
+  await writeFile(
+    join(idiom, "package.json"),
+    JSON.stringify({ name: "@mattskilly/idiom", version: "0.0.0" }),
+  );
+  await fakePlaywright(
+    layout === "nested"
+      ? join(idiom, "node_modules", "playwright")
+      : join(modules, "playwright"),
+    layout,
+  );
+  const calls = join(runner, "calls");
+  const result = spawnSync("bash", ["-c", INSTALL_CHROMIUM], {
+    encoding: "utf8",
+    env: { ...process.env, RUNNER_TEMP: runner, CALLS: calls },
+  });
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  expect(await readFile(calls, "utf8")).toBe(
+    `${layout} install --with-deps chromium`,
+  );
 });

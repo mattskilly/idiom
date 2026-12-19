@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { safeIdentifier } from "../artifact-path.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { isPreExisting, readLiveBaseline } from "../playwright/baseline.js";
 import { LEDGER_FILE, readLedger } from "../playwright/run.js";
@@ -10,6 +10,8 @@ import {
   findOptionalProjectDirectory,
   resolveProjectArgument,
 } from "../project.js";
+import { claimKeptRun } from "../report/kept-runs.js";
+import { resolveRun } from "../report/stored-run.js";
 import { loadCaptureRun } from "../review/artifacts.js";
 import {
   type CatalogFinding,
@@ -33,6 +35,8 @@ export type SourceRun = {
   runDirectory: string;
   /** The configured project, or the quick run's own directory. */
   projectDirectory: string;
+  /** Set for a run kept from a build worktree: its `.builds/<runId>` root. */
+  reportRoot?: string | undefined;
 };
 
 export type FromRunNext = {
@@ -77,26 +81,37 @@ export async function resolveSourceRun(options: {
   const directory = resolveProjectArgument(options.project, options.cwd);
   const configured = await findOptionalProjectDirectory(directory);
   if (configured !== undefined) {
-    const runDirectory = join(configured, ".idiom", "reports", runId);
-    if (await exists(join(runDirectory, LEDGER_FILE))) {
-      if (!(await exists(join(runDirectory, "findings.json"))))
-        throw new IdiomError(
-          `live run ${runId} is not finalized; its findings are written when the test run ends (finalizeRun)`,
-        );
-      return {
-        kind: "live",
-        runId,
-        runDirectory,
-        projectDirectory: configured,
-      };
-    }
-    if (await exists(join(runDirectory, "findings.json")))
-      return {
-        kind: "review",
-        runId,
-        runDirectory,
-        projectDirectory: configured,
-      };
+    const classify = async (
+      runDirectory: string,
+      reportRoot?: string,
+    ): Promise<SourceRun | undefined> => {
+      const root = reportRoot === undefined ? {} : { reportRoot };
+      if (await exists(join(runDirectory, LEDGER_FILE))) {
+        if (!(await exists(join(runDirectory, "findings.json"))))
+          throw new IdiomError(
+            `live run ${runId} is not finalized; its findings are written when the test run ends (finalizeRun)`,
+          );
+        return {
+          kind: "live",
+          runId,
+          runDirectory,
+          projectDirectory: configured,
+          ...root,
+        };
+      }
+      if (await exists(join(runDirectory, "findings.json")))
+        return {
+          kind: "review",
+          runId,
+          runDirectory,
+          projectDirectory: configured,
+          ...root,
+        };
+      return undefined;
+    };
+    const stored = await resolveRun(configured, runId);
+    const found = await classify(stored.runDirectory, stored.kept?.container);
+    if (found !== undefined) return found;
   }
   const quickDirectory = join(directory, QUICK_REPORTS, runId);
   if (await exists(join(quickDirectory, "findings.json")))
@@ -107,7 +122,7 @@ export async function resolveSourceRun(options: {
       projectDirectory: directory,
     };
   throw new IdiomError(
-    `unknown run ${runId}: no .idiom/reports/${runId}/findings.json or ${QUICK_REPORTS}/${runId}/findings.json`,
+    `unknown run ${runId}: no .idiom/reports/${runId}/findings.json, .idiom/reports/.builds/${runId} or ${QUICK_REPORTS}/${runId}/findings.json`,
   );
 }
 
@@ -243,6 +258,18 @@ export async function planFromRun(options: {
     throw new IdiomError("--top must be a positive integer");
   const source = await resolveSourceRun(options);
   const { kind, runId, runDirectory, projectDirectory } = source;
+  // A kept run's names are made this checkout's before its findings are read.
+  if (source.reportRoot !== undefined) {
+    const { conflict } = await claimKeptRun({
+      projectDirectory,
+      runId,
+      runDirectory,
+    });
+    if (conflict !== undefined)
+      throw new IdiomError(
+        `run ${runId} uses finding names this checkout gives to other findings, so it cannot be planned from here${conflict.linked ? "; plan from the primary checkout" : ""}`,
+      );
+  }
   const findingsPath = join(runDirectory, "findings.json");
   const findings = findingSchema
     .array()
@@ -274,7 +301,12 @@ export async function planFromRun(options: {
       projectDirectory,
       context.project.design.specFile ?? "DESIGN.md",
     );
-    catalog = await loadReviewCatalog({ project: projectDirectory });
+    catalog = await loadReviewCatalog({
+      project: projectDirectory,
+      ...(source.reportRoot === undefined
+        ? {}
+        : { additionalReportRoots: [source.reportRoot] }),
+    });
     const stored = catalog.runs.find((run) => run.runId === runId);
     if (stored === undefined)
       throw new IdiomError(
@@ -285,7 +317,10 @@ export async function planFromRun(options: {
       record.runDirectory = stored.runDirectory;
       record.findingsPath = stored.findingsPath;
     }
-    const decisions = await readDecisionLog(projectDirectory);
+    const decisions = await readNamedDecisionLog(
+      projectDirectory,
+      catalog.names,
+    );
     let baselined: (record: CatalogFinding) => Promise<boolean> = async () =>
       false;
     if (kind === "live") {
@@ -422,8 +457,9 @@ export async function planFromRun(options: {
   );
   const markdown = join(runDirectory, "report.md");
   const html = join(runDirectory, "report.html");
+  const { reportRoot: _root, ...sourceFields } = source;
   return {
-    ...source,
+    ...sourceFields,
     flow,
     prompt,
     selected,

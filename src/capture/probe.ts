@@ -29,6 +29,7 @@ import type {
 } from "../checks/types.js";
 import { DESTRUCTIVE_ACTION_PATTERN } from "../copy-policy.js";
 import { settleAnimations } from "./animation-settle.js";
+import { CLICK_TASK_PREFIX, ClickInitiators } from "./click-initiator.js";
 import { probeCommandPalette } from "./command-palette.js";
 import { Deadline, DeadlineExpired, deadlinePage } from "./deadline.js";
 import {
@@ -69,8 +70,11 @@ import {
   FLOW_PROBE_EXHAUSTED,
   FLOW_SHARE_EXPIRED,
   HELD_REPLAY_RESERVE,
+  heldReplayStartMinMs,
+  heldReserveHolds,
   NESTED_MENU_BUDGET,
   PROBE_STOPPED_EARLY,
+  restoreEstimateMs,
   STATE_BUDGET_EXPIRED,
 } from "./probe-budget.js";
 import {
@@ -80,11 +84,14 @@ import {
   type ProbeLedgerEntry,
 } from "./probe-ledger.js";
 import {
+  attributeClickRequests,
   backgroundRequestLabels,
+  type ClickAttribution,
   clickNetworkEffect,
   type InitiatedRequest,
 } from "./probe-network.js";
 import { orderByValue, repeatedIn } from "./probe-order.js";
+import { scaledProbeTimings } from "./probe-slowdown.js";
 import { MAX_RECLICKS, reclickLimitReason, testReclick } from "./reclick.js";
 import { markNearSurface, type SurfaceMatchToken } from "./rendered-surface.js";
 import type { ReplayLedger } from "./replay-ledger.js";
@@ -121,10 +128,23 @@ export type ProbeOptions = CaptureHooks & {
   unbounded?: boolean | undefined;
   /** Replay on the supplied disposable page, including replacement pages. */
   restore: (page: Page) => Promise<void>;
+  /**
+   * How long reaching this state took (its steps plus settle), measured by
+   * the caller. Seeds the held-replay restore estimate until a restore is
+   * measured here; the first reach records evidence, so it may run a little
+   * slower than a restore. Absent → 0.
+   */
+  reachMs?: number | undefined;
   replacePage?: (() => Promise<Page>) | undefined;
   /** Prepare real pages before guarded replay; dispose after action recording. */
   preparePage?: ((page: Page) => Promise<() => Promise<void>>) | undefined;
   controlTimeoutMs?: number | undefined;
+  /**
+   * Measure how much slower than idle the page runs (1 = idle, at most 4);
+   * the state's per-control waits are scaled by it. Absent: factor 1, so
+   * library callers keep exact timings.
+   */
+  measureSlowdown?: ((page: Page) => Promise<number>) | undefined;
   stateTimeoutMs?: number | undefined;
   monotonicNow?: (() => number) | undefined;
   skip: string[];
@@ -457,11 +477,14 @@ export function crossOriginNavigation(
 async function installInstrumentation(
   page: Page,
   respectControlIntent: boolean,
+  /** The click's task name, when its requests are traced by initiator. */
+  tag?: string,
 ): Promise<void> {
   // Normally already installed before the document's scripts; this late
   // copy covers a document loaded without it.
-  await page.evaluate(recordClickRequests);
-  await page.evaluate((respectControlIntent) => {
+  await page.evaluate(recordClickRequests, true);
+  const armed: [boolean, string | undefined] = [respectControlIntent, tag];
+  await page.evaluate(([respectControlIntent, tag]) => {
     const scope = window as unknown as {
       __idiomProbe?: {
         mutations: number;
@@ -753,12 +776,14 @@ async function installInstrumentation(
     const requests = scope.__idiomRequests;
     if (requests) {
       requests.initiated = state.initiated;
+      requests.tag = tag;
       requests.armed = true;
       restore.push(() => {
         requests.armed = false;
+        requests.tag = undefined;
       });
     }
-  }, respectControlIntent);
+  }, armed);
 }
 
 async function cleanupInstrumentation(page: Page): Promise<void> {
@@ -790,6 +815,16 @@ async function readCounters(page: Page) {
         initiated: [],
       }),
       pickers: scope.__idiomPickerCount?.() ?? 0,
+      // A late recorder or one without console.createTask could not tag
+      // the click: an untagged chain proves nothing there.
+      untraced: (() => {
+        const requests = (
+          window as unknown as {
+            __idiomRequests?: { late: boolean; tagging: boolean };
+          }
+        ).__idiomRequests;
+        return requests === undefined || requests.late || !requests.tagging;
+      })(),
       ...(() => {
         const suppressed = (
           window as unknown as {
@@ -2262,9 +2297,25 @@ async function intentSkip(
         selectionOnly,
         { timeout: 1500 },
       )
-      // A control missing after restore falls through to clickAndObserve, which
-      // records it as not clickable instead of stalling the whole probe.
+      // A control missing after restore is recorded as not clickable right
+      // after the lookup (controlMissing) instead of stalling the whole probe.
       .catch(() => undefined)
+  );
+}
+
+/** The not-clickable reason for a control gone after the intent lookup. */
+const CONTROL_NOT_FOUND = "not clickable: control not found";
+
+/** Whether the control resolves to no element (after the lookup's wait). */
+async function controlMissing(
+  page: Page,
+  candidate: Candidate,
+): Promise<boolean> {
+  return (
+    (await page
+      .locator(candidate.path)
+      .count()
+      .catch(() => 1)) === 0
   );
 }
 
@@ -2363,6 +2414,14 @@ async function clickAndObserve(
   onBlocked?: (kind: "formSubmission" | "permission" | "windowOpen") => void,
   /** How long the click may wait for its own in-flight requests. */
   lateContentMs = LATE_CONTENT_WINDOW_MS,
+  /**
+   * The page's initiator session (attached once per page) and the counts
+   * of how the click's requests were attributed.
+   */
+  tracing?: {
+    initiators(page: Page): Promise<ClickInitiators | undefined>;
+    attribution: ClickAttribution;
+  },
 ): Promise<{
   effects: ProbeEffect[];
   signature?: string;
@@ -2429,8 +2488,22 @@ async function clickAndObserve(
   let recording: Awaited<ReturnType<TimelineCollector["start"]>> | undefined;
   let openedPicker = false;
   let effectWindow: Awaited<ReturnType<typeof beginEffectWindow>> | undefined;
+  let initiators: ClickInitiators | undefined;
   try {
-    await installInstrumentation(page, respectControlIntent);
+    // The click's requests are credited by their initiator chains where
+    // CDP gives them; the in-page window decides the rest.
+    const tag = `${CLICK_TASK_PREFIX}${Date.now()}:${Math.random()}`;
+    if (tracing) {
+      const attachStarted = clock();
+      initiators = await tracing.initiators(page);
+      if (timings) timings.clickMs += clock() - attachStarted;
+      initiators?.begin(tag);
+    }
+    await installInstrumentation(
+      page,
+      respectControlIntent,
+      initiators === undefined ? undefined : tag,
+    );
     recording = await timeline?.start({
       source: "probe-click",
       kind: "click",
@@ -2481,6 +2554,7 @@ async function clickAndObserve(
       await click.dispose();
       await recording?.dispose();
     }
+    const traced = await initiators?.end();
     page.off("request", onRequest);
     page.off("dialog", onDialog);
     page.off("popup", onPopup);
@@ -2501,7 +2575,17 @@ async function clickAndObserve(
       submits: 0,
       permissions: 0,
       initiated: [] as InitiatedRequest[],
+      untraced: true,
     }));
+    const { initiated, ...decided } = attributeClickRequests(
+      counters.initiated,
+      traced,
+      counters.untraced,
+    );
+    if (tracing) {
+      tracing.attribution.byInitiator += decided.byInitiator;
+      tracing.attribution.byWindow += decided.byWindow;
+    }
     if (counters.prints > 0) effects.add("print");
     // A vetoed submission did try to send; a denied prompt did ask.
     if (counters.submits > 0) {
@@ -2571,7 +2655,7 @@ async function clickAndObserve(
       .map((request) => ({ method: request.method(), url: request.url() }));
     if (
       clickNetworkEffect({
-        initiated: counters.initiated,
+        initiated,
         navigations,
         visible:
           [...effects].some((effect) => effect !== "network") ||
@@ -2584,7 +2668,7 @@ async function clickAndObserve(
       effects.size === 0
         ? backgroundRequestLabels(
             seen,
-            [...counters.initiated, ...navigations],
+            [...initiated, ...navigations],
             before.url,
           )
         : [];
@@ -2646,6 +2730,7 @@ async function clickAndObserve(
     page.off("popup", onPopup);
     page.off("filechooser", onFileChooser);
     await effectWindow?.dispose();
+    initiators?.cancel();
     if (respectControlIntent && !openedPicker) {
       openedPicker = await readCounters(page)
         .then((counters) => counters.pickers > 0)
@@ -2661,35 +2746,285 @@ async function clickAndObserve(
 }
 
 /** Page-side state of `recordClickRequests`. */
-type ClickRequestRecorder = { armed: boolean; initiated: InitiatedRequest[] };
+type ClickRequestRecorder = {
+  armed: boolean;
+  initiated: InitiatedRequest[];
+  /** The armed click's `console.createTask` name (CLICK_TASK_PREFIX + token). */
+  tag?: string | undefined;
+  /** Installed after the document's scripts: listeners before it are untagged. */
+  late: boolean;
+  /** Whether the page has `console.createTask`, so the click can be tagged. */
+  tagging: boolean;
+};
 
 /**
  * Record the requests a probe click starts: fetch, XHR and beacons sent by
- * its handlers' synchronous code and their microtask continuations. Run
- * before application scripts, so a client that keeps its own reference to
- * `fetch` from load still calls through the wrapper. Inert until a click
- * window arms it. Self-contained: it is serialized.
+ * its handlers' synchronous code and their microtask continuations, never
+ * those sent from another task (a page timer, a resolved fetch, an animation
+ * frame, a message), however late the host runs it. Run before application
+ * scripts, so a client that keeps its own reference to `fetch` from load
+ * still calls through the wrapper. `late` marks a copy installed into a
+ * document that loaded without it. Inert until a click window arms it.
+ * Self-contained: it is serialized.
  */
-export function recordClickRequests() {
+export function recordClickRequests(late = false) {
   const scope = window as unknown as {
     __idiomRequests?: ClickRequestRecorder;
   };
   if (scope.__idiomRequests) return;
-  const recorder: ClickRequestRecorder = { armed: false, initiated: [] };
-  scope.__idiomRequests = recorder;
-  // The reset is a macrotask, so it runs after the dispatching task and its
-  // microtask checkpoint, while a poll on its own timer task is outside the
-  // window. (A timer already due when the click task ends may slip in
-  // first; such a request still needs a visible change or a non-safe method
-  // to count.)
-  let active = false;
-  const onActivity = () => {
-    if (!recorder.armed || active) return;
-    active = true;
-    setTimeout(() => {
-      active = false;
-    }, 0);
+  type ConsoleTask = { run<T>(work: () => T): T };
+  const createTask = (name: string): ConsoleTask | undefined => {
+    try {
+      return (
+        console as unknown as { createTask?: (name: string) => ConsoleTask }
+      ).createTask?.(name);
+    } catch {
+      return undefined;
+    }
   };
+  const recorder: ClickRequestRecorder = {
+    armed: false,
+    initiated: [],
+    late,
+    tagging:
+      typeof (console as unknown as { createTask?: unknown }).createTask ===
+      "function",
+  };
+  scope.__idiomRequests = recorder;
+  // The window opens with each input task and closes at the first of two
+  // points: the reset, a macrotask queued by the input listener (so after
+  // the dispatching task and its microtask checkpoint), or the start of any
+  // other task this script can observe: a timer callback, a fetch or body
+  // read resolving, an animation frame or a message. None of those is the
+  // click's dispatch, and one already queued when the click task runs (a
+  // busy host wakes with the input and an overdue poll both pending) runs
+  // before the reset; ending the window at its start keeps its requests
+  // background whatever the scheduling. A timer the click schedules is
+  // never credited. Limits: XHR completion events, image and script loads,
+  // stream reads and observer callbacks (Intersection, Resize, Mutation)
+  // do not close the window. Where CDP is available this window is only the
+  // fallback: the click's listeners run inside a `console.createTask` named
+  // by `recorder.tag`, and a request counts when its initiator chain carries
+  // that tag (src/capture/click-initiator.ts). A chain that cannot say (one
+  // crossing a promise the click may have resolved, an untraced element
+  // load or observer delivery) still falls back to this window.
+  let active = false;
+  // Messages the click posted (a scheduler that posts from the click and
+  // fetches in the message task, as React's does) keep the window open.
+  // A count, not a match per port: reset whenever a window opens, so a post
+  // nothing ever receives (a port without a listener, a channel without a
+  // peer) cannot leave a credit a later background message consumes.
+  let ownPosts = 0;
+  // The input event being dispatched, read through its phase: dispatch sets
+  // it back to NONE (0) when it ends, whatever propagation did.
+  let dispatched: Event | undefined;
+  const nativeSetTimeout = window.setTimeout;
+  const reset = () =>
+    nativeSetTimeout(() => {
+      active = false;
+      dispatched = undefined;
+    }, 0);
+  const inputs = [
+    "pointerdown",
+    "mousedown",
+    "pointerup",
+    "mouseup",
+    "click",
+    "dblclick",
+    "auxclick",
+    "submit",
+    "change",
+    "input",
+    "beforeinput",
+    "focus",
+    "blur",
+    "focusin",
+    "focusout",
+    "toggle",
+  ];
+  // Inside the input task: its listeners (shadow roots included, where
+  // `window.event` is undefined) and their microtask continuations, which
+  // see the input event as `window.event` in Chromium.
+  const inInput = () => {
+    if (dispatched !== undefined && dispatched.eventPhase !== 0) return true;
+    const current = window.event;
+    return current !== undefined && inputs.includes(current.type);
+  };
+  // A closer that runs inside the input task (a fetch rejected without
+  // reaching the network settles in the click's own microtasks) is the
+  // click's, so it leaves the window open.
+  const close = () => {
+    if (!inInput()) active = false;
+  };
+  // Only a message spends a post's credit.
+  const closeMessage = () => {
+    if (inInput()) return;
+    if (ownPosts === 0) {
+      active = false;
+      return;
+    }
+    ownPosts -= 1;
+    if (!active) {
+      active = true;
+      reset();
+    }
+  };
+  // The armed click's task: its listeners run inside it, so every request
+  // they start, through whatever tasks, carries the tag in its initiator.
+  let clickTask: { tag: string; task: ConsoleTask } | undefined;
+  const onActivity = (event: Event) => {
+    if (recorder.armed && !active) {
+      active = true;
+      ownPosts = 0;
+      reset();
+    }
+    const tag = recorder.tag;
+    if (
+      recorder.armed &&
+      tag !== undefined &&
+      event.isTrusted &&
+      clickTask?.tag !== tag
+    ) {
+      const task = createTask(tag);
+      clickTask = task === undefined ? undefined : { tag, task };
+    }
+    dispatched = event;
+  };
+  for (const name of ["setTimeout", "setInterval"] as const) {
+    const native = window[name];
+    window[name] = function (
+      this: unknown,
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) {
+      const callback =
+        typeof handler === "function"
+          ? function (this: unknown, ...given: unknown[]) {
+              active = false;
+              return (handler as (...values: unknown[]) => unknown).apply(
+                this,
+                given,
+              );
+            }
+          : handler;
+      return (native as (...values: unknown[]) => number).call(
+        this,
+        callback,
+        timeout,
+        ...args,
+      );
+    } as typeof window.setTimeout;
+  }
+  try {
+    const frame = window.requestAnimationFrame;
+    if (typeof frame === "function")
+      window.requestAnimationFrame = function (
+        this: unknown,
+        callback: FrameRequestCallback,
+      ) {
+        if (typeof callback !== "function") return frame.call(this, callback);
+        return frame.call(this, function (this: unknown, time: number) {
+          active = false;
+          return callback.call(this, time);
+        });
+      } as typeof window.requestAnimationFrame;
+  } catch {
+    // A locked-down API: the window still closes at the reset.
+  }
+  // A derived promise, never a reaction on the page's own: a reaction marks
+  // a promise handled and would hide the page's unhandled fetch rejections.
+  // The captured then() keeps later patches from seeing this call.
+  const nativeThen = Promise.prototype.then;
+  const closing = <T>(promise: Promise<T>): Promise<T> =>
+    Reflect.apply(nativeThen, promise, [
+      (value: T) => {
+        close();
+        return value;
+      },
+      (error: unknown) => {
+        close();
+        throw error;
+      },
+    ]) as Promise<T>;
+  try {
+    const body = Response.prototype as unknown as Record<
+      string,
+      (...args: unknown[]) => Promise<unknown>
+    >;
+    for (const name of [
+      "json",
+      "text",
+      "arrayBuffer",
+      "blob",
+      "formData",
+      "bytes",
+    ]) {
+      const read = body[name];
+      if (typeof read !== "function") continue;
+      body[name] = function (this: Response, ...args: unknown[]) {
+        return closing(read.apply(this, args));
+      };
+    }
+  } catch {
+    // As above.
+  }
+  window.addEventListener("message", closeMessage, true);
+  const posted = function (this: unknown) {
+    if (recorder.armed && active && ownPosts < 50) ownPosts += 1;
+  };
+  const watched = new WeakSet<EventTarget>();
+  const nativeListen = EventTarget.prototype.addEventListener;
+  const watch = (target: EventTarget) => {
+    if (watched.has(target)) return;
+    watched.add(target);
+    nativeListen.call(target, "message", closeMessage);
+  };
+  for (const kind of ["MessagePort", "BroadcastChannel", "Worker"] as const) {
+    try {
+      const type = (window as unknown as Record<string, unknown>)[kind] as
+        | { prototype: Record<string, unknown> }
+        | undefined;
+      if (type === undefined) continue;
+      const proto = type.prototype;
+      proto.addEventListener = function (
+        this: EventTarget,
+        name: string,
+        ...rest: unknown[]
+      ) {
+        if (name === "message") watch(this);
+        return Reflect.apply(nativeListen, this, [name, ...rest]);
+      };
+      const handler = Object.getOwnPropertyDescriptor(proto, "onmessage");
+      if (handler?.set !== undefined) {
+        const set = handler.set;
+        Object.defineProperty(proto, "onmessage", {
+          ...handler,
+          set(this: EventTarget, value: unknown) {
+            watch(this);
+            set.call(this, value);
+          },
+        });
+      }
+      const post = proto.postMessage;
+      if (kind !== "Worker" && typeof post === "function")
+        proto.postMessage = function (this: unknown, ...args: unknown[]) {
+          posted();
+          return Reflect.apply(post, this, args);
+        };
+    } catch {
+      // As above.
+    }
+  }
+  try {
+    const post = window.postMessage;
+    window.postMessage = function (this: unknown, ...args: unknown[]) {
+      posted();
+      return Reflect.apply(post, this, args);
+    } as typeof window.postMessage;
+  } catch {
+    // As above.
+  }
   for (const type of [
     "pointerdown",
     "mousedown",
@@ -2697,13 +3032,296 @@ export function recordClickRequests() {
     "mouseup",
     "click",
   ])
-    window.addEventListener(type, onActivity, true);
+    nativeListen.call(window, type, onActivity, true);
+  // Chromium gives element loads (scripts aside) and observer callbacks no
+  // async parent. An image gets a task where its source is set, an observed
+  // target one where `observe()` is called: the task's creation keeps the
+  // chain that scheduled it. Anything else whose cause the recorder cannot
+  // see (another element's load, an observer's repeat delivery) runs in
+  // `idiom-untraced`, so its requests go to the window: the click may have
+  // inserted the element or changed the layout.
+  const loadTasks = new WeakMap<object, ConsoleTask>();
+  let untraced: ConsoleTask | undefined;
+  const untracedTask = () => {
+    if (untraced === undefined) untraced = createTask("idiom-untraced");
+    return untraced;
+  };
+  /** Runs a page listener or handler for `event` inside its task. */
+  const invoke = (event: unknown, call: () => unknown): unknown => {
+    if (!recorder.armed || !(event instanceof Event)) return call();
+    if (event.type === "load" || event.type === "error") {
+      const target = event.target;
+      // Script loads already have a parent; other targets (XHR, window,
+      // workers) are not inserted by a click.
+      if (!(target instanceof Element) || target instanceof HTMLScriptElement)
+        return call();
+      const task =
+        (target instanceof HTMLImageElement
+          ? loadTasks.get(target)
+          : undefined) ?? untracedTask();
+      return task === undefined ? call() : task.run(call);
+    }
+    const current = clickTask;
+    if (
+      current === undefined ||
+      current.tag !== recorder.tag ||
+      !inputs.includes(event.type)
+    )
+      return call();
+    return current.task.run(call);
+  };
+  const traced = new Set([...inputs, "load", "error"]);
+  try {
+    const target = EventTarget.prototype;
+    const nativeUnlisten = target.removeEventListener;
+    const wrappers = new WeakMap<object, EventListener>();
+    const wrap = (listener: EventListenerOrEventListenerObject) => {
+      let wrapper = wrappers.get(listener);
+      if (wrapper === undefined) {
+        wrapper = function (this: EventTarget, event: Event) {
+          return invoke(event, () =>
+            typeof listener === "function"
+              ? listener.call(this, event)
+              : listener.handleEvent(event),
+          );
+        } as EventListener;
+        wrappers.set(listener, wrapper);
+      }
+      return wrapper;
+    };
+    const listening = (
+      type: unknown,
+      listener: unknown,
+    ): listener is EventListenerOrEventListenerObject =>
+      typeof type === "string" &&
+      traced.has(type) &&
+      (typeof listener === "function" ||
+        (typeof listener === "object" && listener !== null));
+    target.addEventListener = function (
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      ...rest: unknown[]
+    ) {
+      return Reflect.apply(nativeListen, this, [
+        type,
+        listening(type, listener) ? wrap(listener) : listener,
+        ...rest,
+      ]);
+    };
+    target.removeEventListener = function (
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      ...rest: unknown[]
+    ) {
+      // Both: a listener added before this patch was never wrapped.
+      const wrapper = listener === null ? undefined : wrappers.get(listener);
+      if (wrapper !== undefined && listening(type, listener))
+        Reflect.apply(nativeUnlisten, this, [type, wrapper, ...rest]);
+      return Reflect.apply(nativeUnlisten, this, [type, listener, ...rest]);
+    };
+  } catch {
+    // A locked-down EventTarget: requests fall back to the window.
+  }
+  try {
+    // Property handlers: the getter returns what the page set, the wrapper
+    // keeps the handler's return value (`return false` cancels).
+    const originals = new WeakMap<object, unknown>();
+    const patchHandler = (owner: object, name: string) => {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+      if (
+        descriptor?.get === undefined ||
+        descriptor.set === undefined ||
+        !descriptor.configurable
+      )
+        return;
+      const { get, set } = descriptor;
+      Object.defineProperty(owner, name, {
+        ...descriptor,
+        get(this: unknown) {
+          const value = get.call(this) as unknown;
+          return typeof value === "function" && originals.has(value)
+            ? originals.get(value)
+            : value;
+        },
+        set(this: unknown, value: unknown) {
+          if (typeof value !== "function") return set.call(this, value);
+          const handler = value as (...args: unknown[]) => unknown;
+          const wrapper = function (this: unknown, ...args: unknown[]) {
+            return invoke(args[0], () => handler.apply(this, args));
+          };
+          originals.set(wrapper, handler);
+          set.call(this, wrapper);
+        },
+      });
+    };
+    // Body and frameset define their own focus, blur, load and error
+    // handlers (they forward to window); MathML has its own set.
+    const defined = (name: string) =>
+      (
+        (window as unknown as Record<string, unknown>)[name] as
+          | { prototype: object }
+          | undefined
+      )?.prototype;
+    const forwarding = [
+      defined("HTMLBodyElement"),
+      defined("HTMLFrameSetElement"),
+    ].filter((owner) => owner !== undefined);
+    for (const owner of [
+      HTMLElement.prototype,
+      SVGElement.prototype,
+      Document.prototype,
+      window,
+      ...forwarding,
+      defined("MathMLElement"),
+    ])
+      if (owner !== undefined)
+        for (const type of inputs) patchHandler(owner, `on${type}`);
+    for (const owner of [HTMLElement.prototype, ...forwarding])
+      for (const type of ["load", "error"]) patchHandler(owner, `on${type}`);
+  } catch {
+    // As above.
+  }
+  try {
+    const image = HTMLImageElement.prototype;
+    const scheduled = (element: object) => {
+      const task = createTask("idiom-load");
+      if (task !== undefined) loadTasks.set(element, task);
+    };
+    for (const name of ["src", "srcset"]) {
+      const descriptor = Object.getOwnPropertyDescriptor(image, name);
+      if (descriptor?.set === undefined) continue;
+      const set = descriptor.set;
+      Object.defineProperty(image, name, {
+        ...descriptor,
+        set(this: HTMLImageElement, value: unknown) {
+          scheduled(this);
+          set.call(this, value);
+        },
+      });
+    }
+    const setAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (
+      this: Element,
+      name: string,
+      value: string,
+    ) {
+      if (
+        this instanceof HTMLImageElement &&
+        /^(?:src|srcset)$/i.test(String(name))
+      )
+        scheduled(this);
+      return setAttribute.call(this, name, value);
+    };
+  } catch {
+    // As above.
+  }
+  for (const kind of ["IntersectionObserver", "ResizeObserver"] as const) {
+    try {
+      const Native = (window as unknown as Record<string, unknown>)[kind] as
+        | (new (
+            callback: (...args: unknown[]) => unknown,
+            options?: unknown,
+          ) => { observe(...args: unknown[]): unknown })
+        | undefined;
+      if (typeof Native !== "function") continue;
+      // Per observer, per target: the task `observe()` created and whether
+      // the target's first notification (the one `observe()` itself causes)
+      // has been delivered.
+      type Observed = { task: ConsoleTask | undefined; delivered: boolean };
+      const targets = new WeakMap<object, Map<unknown, Observed>>();
+      const observe = Native.prototype.observe;
+      Native.prototype.observe = function (this: object, ...args: unknown[]) {
+        let observed = targets.get(this);
+        if (observed === undefined) {
+          observed = new Map();
+          targets.set(this, observed);
+        }
+        observed.set(args[0], {
+          task: createTask("idiom-observe"),
+          delivered: false,
+        });
+        return Reflect.apply(observe, this, args);
+      };
+      // So the map holds no element the page stopped observing.
+      const unobserve = Native.prototype.unobserve;
+      Native.prototype.unobserve = function (this: object, ...args: unknown[]) {
+        targets.get(this)?.delete(args[0]);
+        return Reflect.apply(unobserve, this, args);
+      };
+      const disconnect = Native.prototype.disconnect;
+      Native.prototype.disconnect = function (this: object) {
+        targets.delete(this);
+        return Reflect.apply(disconnect, this, []);
+      };
+      // Only a batch of first notifications that one `observe()` call
+      // scheduled runs in its task. A repeat delivery is a change of unknown
+      // cause and a mixed batch has no single cause: both run untraced, so
+      // the window decides rather than a guess crediting or discrediting.
+      const taskFor = (entries: unknown, observer: unknown) => {
+        const observed =
+          typeof observer === "object" && observer !== null
+            ? targets.get(observer)
+            : undefined;
+        if (!Array.isArray(entries) || observed === undefined) return undefined;
+        let task: ConsoleTask | undefined;
+        let single = entries.length > 0;
+        for (const entry of entries) {
+          const state = observed.get((entry as { target?: unknown })?.target);
+          if (
+            state === undefined ||
+            state.delivered ||
+            state.task === undefined ||
+            (task !== undefined && task !== state.task)
+          )
+            single = false;
+          else task = state.task;
+          if (state !== undefined) state.delivered = true;
+        }
+        if (!recorder.armed) return undefined;
+        return single ? task : untracedTask();
+      };
+      const Patched = function (
+        this: unknown,
+        callback: unknown,
+        options?: unknown,
+      ) {
+        const wrapped =
+          typeof callback === "function"
+            ? function (this: unknown, ...args: unknown[]) {
+                const task = taskFor(args[0], args[1]);
+                const call = () => callback.apply(this, args);
+                return task === undefined ? call() : task.run(call);
+              }
+            : callback;
+        return Reflect.construct(
+          Native,
+          [wrapped, options],
+          new.target ?? Patched,
+        );
+      } as unknown as typeof Native;
+      Patched.prototype = Native.prototype;
+      Object.defineProperty(window, kind, {
+        configurable: true,
+        writable: true,
+        value: Patched,
+      });
+    } catch {
+      // As above.
+    }
+  }
   const initiate = (
     method: string,
     url: string | URL,
     via: "fetch" | "xhr" | "beacon",
   ) => {
     if (!recorder.armed || !active || recorder.initiated.length >= 50) return;
+    // A late copy cannot wrap timers already scheduled or listeners added
+    // before it, so only a request inside the input task counts. Gap: a
+    // click's request from a message task it posted, or from a shadow-DOM
+    // change or submit after dispatch, is not credited.
+    if (late && !inInput()) return;
     try {
       recorder.initiated.push({
         method: method.toUpperCase(),
@@ -2713,6 +3331,21 @@ export function recordClickRequests() {
     } catch {
       // An unparseable URL fails in the page too.
     }
+  };
+  // A request sent inside the input task but outside a tagged listener (a
+  // promise continuation the click resolved, `await clicked` set up at load)
+  // is sent inside the click's task: a reaction registered before the
+  // initiator session attached has no async parent, so its chain would
+  // otherwise read background. Only the click's own work runs in its
+  // microtask checkpoint, and the window credits the same requests.
+  const asClick = <T>(send: () => T): T => {
+    const current = clickTask;
+    return recorder.armed &&
+      current !== undefined &&
+      current.tag === recorder.tag &&
+      inInput()
+      ? current.task.run(send)
+      : send();
   };
   const fetcher = window.fetch;
   if (typeof fetcher === "function")
@@ -2727,7 +3360,7 @@ export function recordClickRequests() {
         request?.url ?? (input as string | URL),
         "fetch",
       );
-      return fetcher.call(this, input, init);
+      return closing(asClick(() => fetcher.call(this, input, init)));
     } as typeof window.fetch;
   const xhr = XMLHttpRequest.prototype;
   const xhrOpen = xhr.open;
@@ -2756,13 +3389,13 @@ export function recordClickRequests() {
   ) {
     const request = opened.get(this);
     if (request) initiate(request.method, request.url, "xhr");
-    return xhrSend.call(this, body);
+    return asClick(() => xhrSend.call(this, body));
   };
   const beacon = navigator.sendBeacon;
   if (typeof beacon === "function")
     navigator.sendBeacon = (url: string | URL, data?: BodyInit | null) => {
       initiate("POST", url, "beacon");
-      return beacon.call(navigator, url, data);
+      return asClick(() => beacon.call(navigator, url, data));
     };
 }
 
@@ -2931,6 +3564,30 @@ export async function probeControls(
 ): Promise<ProbeArtifact> {
   const clock = options.monotonicNow ?? (() => performance.now());
   const artifact: ProbeArtifact = { status: "ran", results: [] };
+  const attribution: ClickAttribution = { byInitiator: 0, byWindow: 0 };
+  // One initiator session per real page, attached at its first click: the
+  // debugger's enable costs too much to repeat per click.
+  const initiatorSessions = new Map<
+    Page,
+    { session: Promise<ClickInitiators | undefined>; closed(): void }
+  >();
+  const tracing = {
+    attribution,
+    initiators(page: Page) {
+      // Through a deadline proxy the main frame's page is the real one.
+      const real = page.mainFrame().page();
+      const existing = initiatorSessions.get(real);
+      if (existing) return existing.session;
+      const session = ClickInitiators.attach(real);
+      const closed = () => {
+        initiatorSessions.delete(real);
+        void session.then((initiators) => initiators?.detach());
+      };
+      real.once("close", closed);
+      initiatorSessions.set(real, { session, closed });
+      return session;
+    },
+  };
   const safety = options.safety?.ledger;
   if (safety) {
     // The settled page's origin covers a redirect (apex to www) on load.
@@ -2968,10 +3625,6 @@ export async function probeControls(
   const stateStarted = clock();
   const stateTimeoutMs =
     options.flowBudget?.shareMs() ?? options.stateTimeoutMs ?? 60000;
-  const controlTimeoutMs = options.controlTimeoutMs ?? 5000;
-  // Waiting for a click's late content never spends more than half of the
-  // control's budget, so it cannot time the control out.
-  const lateContentMs = Math.min(LATE_CONTENT_WINDOW_MS, controlTimeoutMs / 2);
   // A flow whose wall-clock limit already passed leaves this state no time:
   // that is exhaustion, not a failure, and no deadline can be built from it.
   if (
@@ -2985,6 +3638,25 @@ export async function probeControls(
     progress("complete");
     return artifact;
   }
+  // On a slow page every per-control wait stretches by the measured factor
+  // (measured before the state's deadline starts); the budget does not, so a
+  // busy host judges fewer controls rather than timing them all out.
+  const slowdown =
+    options.measureSlowdown && !options.enumerateOnly
+      ? await options.measureSlowdown(options.page).catch(() => 1)
+      : 1;
+  if (slowdown > 1) artifact.slowdown = slowdown;
+  const timing = scaledProbeTimings(
+    {
+      controlTimeoutMs: options.controlTimeoutMs ?? 5000,
+      waitMs: options.waitMs,
+    },
+    slowdown,
+  );
+  const { controlTimeoutMs, waitMs } = timing;
+  // Waiting for a click's late content never spends more than half of the
+  // control's budget, so it cannot time the control out.
+  const lateContentMs = Math.min(LATE_CONTENT_WINDOW_MS, controlTimeoutMs / 2);
   const state = new Deadline(
     "state",
     stateTimeoutMs,
@@ -3014,6 +3686,19 @@ export async function probeControls(
   let current: Page | undefined = options.page;
   // Set by navigation, popups, retired pages and a failed restore ladder.
   let needsReplay = false;
+  /** The longest full restore measured in this state. */
+  let longestRestoreMs: number | undefined;
+  /**
+   * What a full restore is expected to cost: the longest one measured here,
+   * or before any is measured the state's measured reach, bounded by
+   * `restoreBudgetMs`.
+   */
+  const expectedRestoreMs = () =>
+    restoreEstimateMs({
+      restoreBudgetMs,
+      longestRestoreMs,
+      reachMs: options.reachMs,
+    });
   let baseline: { fingerprint: string; revealed: string[] } | undefined;
   let effects: Set<ProbeEffect> | undefined;
   const owned = new Set<Page>([options.page]);
@@ -3063,11 +3748,19 @@ export async function probeControls(
   };
   const replay = async (page: Page) =>
     measure("replayMs", async () => {
-      await restore(page);
+      const restoreStarted = clock();
+      try {
+        await restore(page);
+      } finally {
+        longestRestoreMs = Math.max(
+          longestRestoreMs ?? 0,
+          clock() - restoreStarted,
+        );
+      }
       await takeBaseline(page);
       needsReplay = false;
     });
-  const settleWait = Math.min(options.waitMs, 150);
+  const settleWait = timing.settleWaitMs;
   const onBlocked = safety
     ? (kind: "formSubmission" | "permission" | "windowOpen") => {
         safety.blocked[kind] += 1;
@@ -3116,7 +3809,7 @@ export async function probeControls(
       await blur();
       if (await clean()) return true;
       // Transient classes (ripples, animations) get one more moment.
-      await page.waitForTimeout(Math.max(options.waitMs, 50));
+      await page.waitForTimeout(Math.max(waitMs, 50));
       if (await clean()) return true;
       const closer = await closeControl(page, reference.revealed);
       if (closer === undefined) return false;
@@ -3469,7 +4162,7 @@ export async function probeControls(
           filmstripPage: realPage,
         });
         timeline = recorder;
-        explanation = new ExplanationCollector(page, "probe", options.waitMs);
+        explanation = new ExplanationCollector(page, "probe", waitMs);
         await motion.initialize();
         deadline.check();
         progress(phase);
@@ -3570,7 +4263,7 @@ export async function probeControls(
     };
     if (
       confirmations >= SNAP_CONFIRMATIONS ||
-      state.remaining() < controlTimeoutMs + 2 * options.waitMs + 1500
+      state.remaining() < controlTimeoutMs + 2 * waitMs + 1500
     ) {
       unconfirmed();
       return;
@@ -3604,7 +4297,7 @@ export async function probeControls(
           page,
           candidate.path,
           candidate.name,
-          options.waitMs,
+          waitMs,
           recorder,
           intent,
         );
@@ -3665,7 +4358,7 @@ export async function probeControls(
    * stay out of `artifact.results`, where a guarded link would read as dead.
    */
   const selectionPhase = async (already: string[]) => {
-    const reserve = () => controlTimeoutMs + 2 * options.waitMs + 1500;
+    const reserve = () => controlTimeoutMs + 2 * waitMs + 1500;
     if (options.signal?.aborted || state.remaining() < reserve()) return;
     progress("selection candidates");
     const trials: SelectionTrial[] = [];
@@ -3771,12 +4464,7 @@ export async function probeControls(
       const started = clock();
       try {
         const trial = await step(async (page) => {
-          const result = await selectionTrial(
-            page,
-            candidate,
-            options.waitMs,
-            intent,
-          );
+          const result = await selectionTrial(page, candidate, waitMs, intent);
           if (
             result.effects.includes("navigation") ||
             result.effects.includes("popup")
@@ -3918,7 +4606,7 @@ export async function probeControls(
             item,
             delayMs: held.delayMs,
             withinMs: held.withinMs,
-            waitMs: options.waitMs,
+            waitMs,
             policy: safety ? "third-party" : "app",
             timeline: recorder,
             clock,
@@ -4023,6 +4711,32 @@ export async function probeControls(
       progress("done");
     }
   };
+  /**
+   * A held web step this state's held phase skips: the flow's replay ledger
+   * already holds its replay (here in an earlier round, or elsewhere), or
+   * another state owns it this round. Its result is copied after the round.
+   * The click loop's reserve asks the same question, so the two never drift.
+   */
+  const heldElsewhere = (replayKey: string | undefined) => {
+    const replays = options.replayLedger;
+    if (!replays || replayKey === undefined || !replays.planned(partition))
+      return false;
+    const owner = replays.owner(partition, replayKey);
+    return (
+      replays.lookup(partition, replayKey) !== undefined ||
+      (owner !== undefined && owner !== stateId)
+    );
+  };
+  /** Whether the held phase will run at least one replay. */
+  const heldReplaysPending = () => {
+    const held = options.heldReplay;
+    if (!held) return false;
+    if (held.delayMs <= held.withinMs && !failureSummary) return false;
+    return (
+      heldQueue.length > 0 ||
+      held.steps.some((step) => !heldElsewhere(step.replayKey))
+    );
+  };
   /** Web steps first, in step order, then probe clicks in enumeration order. */
   const heldPhase = async () => {
     const held = options.heldReplay;
@@ -4117,16 +4831,7 @@ export async function probeControls(
     let position = 0;
     for (const [index, entry] of items.entries()) {
       const key = planned ? entry.replayKey : undefined;
-      if (replays && key !== undefined) {
-        const owner = replays.owner(partition, key);
-        // Already replayed (here in an earlier round, or elsewhere), or owned
-        // by another state this round: its result is copied after the round.
-        if (
-          replays.lookup(partition, key) ||
-          (owner !== undefined && owner !== stateId)
-        )
-          continue;
-      }
+      if (heldElsewhere(key)) continue;
       const slot = position++;
       if (failureSummary && entry.original) {
         const key = failureKey(entry.item.selector, entry.original.requests);
@@ -4149,7 +4854,14 @@ export async function probeControls(
           continue;
         }
       }
-      if (state.remaining() < 3 * held.delayMs + controlTimeoutMs) {
+      if (
+        state.remaining() <
+        heldReplayStartMinMs({
+          delayMs: held.delayMs,
+          controlTimeoutMs,
+          restoreMs: expectedRestoreMs(),
+        })
+      ) {
         const limit = options.unbounded ? "capture.maxMinutes" : "probe budget";
         summary.notes.push(`not reached: ${limit} (${left} held replays)`);
         failureSummary?.notes.push(
@@ -4261,7 +4973,7 @@ export async function probeControls(
   /** Open a panel again: click its parents' paths, then its trigger. */
   const clickOpen = async (page: Page, paths: string[]) => {
     for (const path of paths) {
-      const window = await beginEffectWindow(page, options.waitMs);
+      const window = await beginEffectWindow(page, waitMs);
       try {
         await page
           .locator(path)
@@ -4311,7 +5023,7 @@ export async function probeControls(
       root,
       kind: opened.kind,
       explicit: settings.explicit,
-      waitMs: options.waitMs,
+      waitMs,
       deadline,
       reopen,
     });
@@ -4363,7 +5075,7 @@ export async function probeControls(
       trigger,
       root,
       original: opened.original,
-      waitMs: options.waitMs,
+      waitMs,
       deadline,
       reopen,
     });
@@ -4625,7 +5337,7 @@ export async function probeControls(
       const page = current ?? options.page;
       artifact.palette = await probeCommandPalette(page, {
         shortcut: options.commandPalette,
-        waitMs: options.waitMs,
+        waitMs,
         deadline: state,
       });
       // Whatever the shortcut left behind is undone by the next replay, so
@@ -4787,27 +5499,41 @@ export async function probeControls(
       }
     };
     /**
-     * Once there is an action to replay held, the clicks leave it part of
-     * the state budget: on a page with more controls than time, the held
-     * replay would otherwise never run. With no flow target the state runs
-     * until its work is done, so the held replays always follow the clicks.
+     * While a held replay is pending, the clicks leave it part of the state
+     * budget: on a page with more controls than time, the held replay would
+     * otherwise never run. With no flow target the state runs until its
+     * work is done, so the held replays always follow the clicks.
+     * - The reserve is sized from the time granted after setup (the grant,
+     *   refunds included, minus the state time spent before the clicks), so
+     *   a grant too small to start a replay keeps no reserve.
+     * - It counts only replays the held phase will run: steps the flow's
+     *   replay ledger already holds or another state owns are skipped there.
+     * - It holds only while a replay can still start; past that the replay
+     *   reads "probe budget" anyway and the clicks keep going.
+     * - A full restore pending before the next click runs on its own
+     *   deadline, so its expected cost raises the threshold. The estimate
+     *   is the longest restore measured here, seeded from the state's
+     *   measured reach until one is.
+     * - The replay's start minimum includes its own restore estimate.
      */
-    const heldReserveMs =
-      options.heldReplay && !options.unbounded
-        ? Math.min(
-            0.3 * (options.flowBudget?.grantMs() ?? stateTimeoutMs),
-            2 *
-              (3 * options.heldReplay.delayMs +
-                controlTimeoutMs +
-                (options.failureReplay
-                  ? options.failureReplay.feedbackWithinMs + controlTimeoutMs
-                  : 0)),
-          )
-        : 0;
-    const reserved = () =>
-      heldReserveMs > 0 &&
-      (heldQueue.length > 0 || (options.heldReplay?.steps.length ?? 0) > 0) &&
-      state.remaining() < heldReserveMs;
+    const loopElapsedMs = Math.max(0, clock() - stateStarted);
+    const reserved = () => {
+      const held = options.heldReplay;
+      if (!held || options.unbounded) return false;
+      return heldReserveHolds({
+        pending: heldReplaysPending(),
+        availableMs:
+          (options.flowBudget?.grantMs() ?? stateTimeoutMs) - loopElapsedMs,
+        remainingMs: state.remaining(),
+        restorePendingMs:
+          needsReplay || current === undefined ? expectedRestoreMs() : 0,
+        restoreMs: expectedRestoreMs(),
+        delayMs: held.delayMs,
+        controlTimeoutMs,
+        waitMs,
+        failureFeedbackWithinMs: options.failureReplay?.feedbackWithinMs,
+      });
+    };
     const preSkipOf = (candidate: Candidate) =>
       candidate.intentReason ??
       (destructive.test(candidate.name) ? "destructive name" : undefined);
@@ -4889,9 +5615,12 @@ export async function probeControls(
           const explanation = explanationsByCandidate.get(candidate);
           // Intent skips (selected options, drag handles) are never hovered
           // or focused either, so they are checked before sampling.
-          const skipped = intent
-            ? await intentSkip(page, candidate)
-            : undefined;
+          let skipped = intent ? await intentSkip(page, candidate) : undefined;
+          deadline.check();
+          // A control missing after restore is not clickable: the lookup's
+          // attach wait has passed, so the hover and click waits are skipped.
+          if (intent && !skipped && (await controlMissing(page, candidate)))
+            skipped = CONTROL_NOT_FOUND;
           deadline.check();
           if (skipped) {
             if (explanation) {
@@ -4912,7 +5641,7 @@ export async function probeControls(
               page,
               candidate: explanation,
               collector,
-              waitMs: options.waitMs,
+              waitMs,
               restore: ladder,
             });
             await ladder(page);
@@ -4926,9 +5655,12 @@ export async function probeControls(
           // are checked after sampling, so the control keeps its hover and
           // focus evidence; only the no-op click is skipped.
           if (!intent) {
-            const selected = await intentSkip(page, candidate, {
+            let selected = await intentSkip(page, candidate, {
               selectionOnly: true,
             });
+            deadline.check();
+            if (!selected && (await controlMissing(page, candidate)))
+              selected = CONTROL_NOT_FOUND;
             deadline.check();
             if (selected)
               return {
@@ -4951,7 +5683,7 @@ export async function probeControls(
           const outcome = await clickAndObserve(
             page,
             candidate.path,
-            options.waitMs,
+            waitMs,
             motion,
             timeline,
             candidate.name,
@@ -4964,6 +5696,7 @@ export async function probeControls(
             clock,
             onBlocked,
             lateContentMs,
+            tracing,
           );
           deadline.check();
           if (options.heldReplay && !outcome.error) {
@@ -5227,7 +5960,7 @@ export async function probeControls(
           "nested menu",
           async (page, motion, _collector, deadline, timeline) => {
             for (const parent of parents) {
-              const window = await beginEffectWindow(page, options.waitMs);
+              const window = await beginEffectWindow(page, waitMs);
               try {
                 await measure("clickMs", () =>
                   page
@@ -5270,7 +6003,7 @@ export async function probeControls(
             const result = await clickAndObserve(
               page,
               item.path,
-              options.waitMs,
+              waitMs,
               motion,
               timeline,
               `${parentName} › ${item.name}`,
@@ -5283,6 +6016,7 @@ export async function probeControls(
               clock,
               onBlocked,
               lateContentMs,
+              tracing,
             );
             const opened =
               item.disclosure !== undefined &&
@@ -5530,7 +6264,7 @@ export async function probeControls(
             page,
             candidate: explanation,
             collector,
-            waitMs: options.waitMs,
+            waitMs,
             restore: async (active) => {
               if (needsReplay || !(await settle(active, deadline)))
                 await replay(active);
@@ -5633,7 +6367,7 @@ export async function probeControls(
                 timeout: 1500,
                 noWaitAfter: true,
               });
-            await page.waitForTimeout(options.waitMs);
+            await page.waitForTimeout(waitMs);
             const items = appeared(await visibleMenuItems(page), before);
             await page.keyboard.press("Escape");
             // Publication occurs only after all guarded awaits completed.
@@ -5759,7 +6493,16 @@ export async function probeControls(
     await context.unroute("**/*", onContextRoute).catch(() => undefined);
     state.dispose();
     options.flowBudget?.finish(Math.max(0, clock() - stateStarted));
+    await Promise.all(
+      [...initiatorSessions].map(async ([real, { session, closed }]) => {
+        real.off("close", closed);
+        await (await session)?.detach();
+      }),
+    );
+    initiatorSessions.clear();
     if (safety) artifact.safety = safety;
+    if (attribution.byInitiator + attribution.byWindow > 0)
+      artifact.attribution = attribution;
     progress("complete");
   }
   return artifact;

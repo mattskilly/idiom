@@ -1,14 +1,32 @@
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  writeFile,
+} from "node:fs/promises";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { isCompleteRun } from "../capture/run-lifecycle.js";
 import { readDecisionLog } from "../decisions/log.js";
 import { IdiomError, RunFailure } from "../errors.js";
+import {
+  KEPT_RUNS_DIRECTORY,
+  keptContainers,
+  listKeptRuns,
+} from "../report/kept-layout.js";
 import { type Finding, findingSchema } from "../schemas/finding.js";
 import { mentionsToken } from "../tickets/mentions.js";
 import { type GitTopology, primaryCheckout } from "../verify/baseline.js";
 import { parseFindingBlocks } from "../verify/spec.js";
+import {
+  ledgerForCheckout,
+  type RenameRecord,
+  renameResolver,
+} from "./rename-ledger.js";
+import { rewriteTicketNames } from "./ticket-renames.js";
 
 export const FINDING_NAME_PATTERN = /^finding-([1-9]\d*)$/;
 
@@ -134,6 +152,44 @@ export type FindingNamesState = {
    * wins: each folder sits out whole, and catalog readers skip it too.
    */
   staleReports?: StaleFindingReport[] | undefined;
+  /**
+   * Runs kept from build worktrees (resolved run directories) with a record
+   * that conflicts with this checkout's names: two builds minted one number.
+   * Their other records still count; such a run cannot be decided here.
+   */
+  keptConflicts?: string[] | undefined;
+  /**
+   * With `renameKept`: kept-run records whose canonical name this checkout
+   * gives to another finding (or names differently), and the name the
+   * lineage has here. Such records don't count toward `keptConflicts`.
+   */
+  keptRenames?: KeptNameRename[] | undefined;
+  /**
+   * This checkout's tickets whose `idiom:finding` block names a finding by
+   * a name the rename ledger (`.idiom/finding-renames.jsonl`) maps: folded
+   * under the new name, and rewritten by `persistFindingNames`. Never set in
+   * a linked worktree.
+   */
+  ticketRenames?: TicketNameRename[] | undefined;
+  /**
+   * This checkout's then the primary's rename-ledger records, in file order;
+   * read by the decision readers (`src/decisions/named.ts`). Never persisted.
+   */
+  renameLedger?: RenameRecord[] | undefined;
+};
+
+export type TicketNameRename = {
+  path: string;
+  from: string;
+  to: string;
+  fingerprint: string;
+};
+
+export type KeptNameRename = {
+  runDirectory: string;
+  from: string;
+  to: string;
+  fingerprint: string;
 };
 
 export type StaleFindingReport = {
@@ -503,8 +559,13 @@ async function ticketObservations(root: string): Promise<{
  * Folds one record into the lineages. Every refusal happens before any
  * mutation, so a caller may catch it and skip the record safely — keep it so.
  */
-function observe(lineages: BootstrapLineage[], observation: Observation): void {
-  const identifiers = unique([observation.id, ...observation.aliases]);
+function observe(
+  lineages: BootstrapLineage[],
+  observation: Observation,
+  /** Overrides the record's own id and aliases (a kept record's legacy ids). */
+  only?: readonly string[] | undefined,
+): void {
+  const identifiers = unique(only ?? [observation.id, ...observation.aliases]);
   const matches = lineages.filter(
     (lineage) =>
       lineage.fingerprints.includes(observation.fingerprint) ||
@@ -723,8 +784,16 @@ function claimsByNameOnly(
   lineages: readonly BootstrapLineage[],
   observation: Observation,
 ): boolean {
+  return nameOnlyOwner(lineages, observation) !== undefined;
+}
+
+/** The named lineage a record would join only by claiming its name. */
+function nameOnlyOwner(
+  lineages: readonly BootstrapLineage[],
+  observation: Observation,
+): BootstrapLineage | undefined {
   const identifiers = [observation.id, ...observation.aliases];
-  return lineages.some(
+  return lineages.find(
     (lineage) =>
       lineage.name !== undefined &&
       identifiers.includes(lineage.name) &&
@@ -745,15 +814,29 @@ export async function loadFindingNames(options: {
    * yield to the local registry.
    */
   currentRunDirectory?: string | undefined;
+  /**
+   * Fold a kept run's refusing record by fingerprint and legacy ids alone and
+   * report the rename its canonical name needs. Such a load never refuses on
+   * a record (an own record that refuses is folded the same way, or
+   * skipped), so the rename that cures a conflict can always run. Never
+   * persist such a state.
+   */
+  renameKept?: boolean | undefined;
 }): Promise<FindingNamesState> {
   const projectDirectory = resolve(options.projectDirectory);
   const path = join(projectDirectory, ".idiom", "finding-names.json");
+  const topologyPrimary = await primaryFor(
+    projectDirectory,
+    options.gitTopology,
+  );
   const primary = (await resolveIsolation(
     projectDirectory,
     options.isolatedRegistry,
   ))
     ? undefined
-    : await primaryFor(projectDirectory, options.gitTopology);
+    : topologyPrimary;
+  // A linked worktree's names differ from the primary's: it never rewrites.
+  const linked = topologyPrimary !== undefined;
   const { present, merged, skipped, primaryPath } = await readRegistries(
     path,
     primary,
@@ -765,6 +848,9 @@ export async function loadFindingNames(options: {
       legacyIds: [...entry.legacyIds],
       sources: ["finding-name registry"],
     }));
+  // Names the registry gives; a record that joins one of these by name alone
+  // was made where that name stood for another finding.
+  const registryNames = new Set(merged.entries.map((entry) => entry.name));
   const shadowed = new Set(
     skipped.flatMap((entry) => [
       entry.name,
@@ -772,6 +858,62 @@ export async function loadFindingNames(options: {
       ...entry.legacyIds,
     ]),
   );
+
+  const ownReportsRoot = join(projectDirectory, ".idiom", "reports");
+  const keptRoots = unique([
+    join(ownReportsRoot, KEPT_RUNS_DIRECTORY),
+    ...(primary === undefined
+      ? []
+      : [join(primary, ".idiom", "reports", KEPT_RUNS_DIRECTORY)]),
+  ]);
+  // Names kept runs were renamed from. The rename ledger first, this
+  // checkout's and the primary's — read even with an isolated registry: it
+  // only maps names a build run was renamed from and never refuses a load.
+  const renameLedger = await ledgerForCheckout(
+    projectDirectory,
+    topologyPrimary,
+  );
+  const ledger = renameResolver(renameLedger);
+  // Then runs renamed by earlier releases, by `<from>\0<fingerprint>` from
+  // their build.json; the newest kept run wins a duplicate.
+  const keptRenameTo = new Map<string, string>();
+  for (const root of keptRoots)
+    for (const run of await listKeptRuns(root))
+      for (const item of run.build.renames ?? []) {
+        const key = `${item.from}\u0000${item.fingerprint}`;
+        if (!keptRenameTo.has(key)) keptRenameTo.set(key, item.to);
+      }
+  const keptRenamed = (observation: Observation): Observation | undefined => {
+    const to =
+      ledger(observation.id, observation.fingerprint) ??
+      keptRenameTo.get(`${observation.id}\u0000${observation.fingerprint}`);
+    return to === undefined ? undefined : { ...observation, id: to };
+  };
+
+  // Runs kept from build worktrees, read now (folded last, below) so a
+  // refusing own record a kept run also names can point at its rename.
+  const keptRuns: RunObservations[] = [];
+  for (const root of keptRoots)
+    for (const container of await keptContainers(root))
+      try {
+        keptRuns.push(...(await reportRunObservations(container)));
+      } catch {
+        // An unreadable kept run contributes nothing.
+      }
+  keptRuns.sort(
+    (left, right) =>
+      basename(left.runDirectory).localeCompare(basename(right.runDirectory)) ||
+      left.runDirectory.localeCompare(right.runDirectory),
+  );
+  // Each kept run's canonical names, by `<id>\0<fingerprint>`; oldest wins.
+  const keptNamed = new Map<string, string>();
+  for (const run of keptRuns)
+    for (const observation of run.observations)
+      for (const id of [observation.id, ...observation.aliases]) {
+        const key = `${id}\u0000${observation.fingerprint}`;
+        if (FINDING_NAME_PATTERN.test(id) && !keptNamed.has(key))
+          keptNamed.set(key, run.runDirectory);
+      }
 
   const decisionObservations = async (root: string) =>
     (await readDecisionLog(root)).map(
@@ -782,7 +924,7 @@ export async function loadFindingNames(options: {
         source: `${join(root, ".idiom", "decisions.jsonl")}:${index + 1}`,
       }),
     );
-  const ownReports = join(projectDirectory, ".idiom", "reports");
+  const ownReports = ownReportsRoot;
   const ownTickets = join(projectDirectory, ".autobuild", "tickets");
 
   const currentRun =
@@ -791,32 +933,111 @@ export async function loadFindingNames(options: {
       : resolve(options.currentRunDirectory);
   const hasLocalRegistry = present.some((item) => item.path === path);
   const shown = (file: string) => relative(projectDirectory, file) || ".";
+  const refusal = (error: unknown): IdiomError => {
+    if (!(error instanceof IdiomError) || error instanceof RunFailure)
+      throw error;
+    return error;
+  };
+  const legacyOnly = (observation: Observation) =>
+    unique([observation.id, ...observation.aliases]).filter(
+      (id) => !FINDING_NAME_PATTERN.test(id),
+    );
   const strictly = (
     lineages: BootstrapLineage[],
     observations: readonly Observation[],
     kind: "decision" | "current-run" | "report" | "ticket",
+    ticketRenames?: TicketNameRename[],
   ) => {
     for (const observation of observations) {
-      try {
-        observe(lineages, observation);
-      } catch (error) {
-        if (!(error instanceof IdiomError) || error instanceof RunFailure)
-          throw error;
-        const file = evidenceFile(observation.source);
-        const where = shown(file);
-        throw new FindingNameConflict({
-          file,
-          conflict: error.message,
-          fix:
-            kind === "current-run"
+      const mapped =
+        kind === "decision" || kind === "ticket"
+          ? keptRenamed(observation)
+          : undefined;
+      let error: IdiomError;
+      const owner =
+        kind === "decision" || kind === "ticket"
+          ? nameOnlyOwner(lineages, observation)
+          : undefined;
+      if (
+        mapped === undefined &&
+        owner?.name !== undefined &&
+        registryNames.has(owner.name)
+      ) {
+        // No ledger entry maps it, yet the registry gives the name to another
+        // finding: folding it would silently merge two findings.
+        error = new IdiomError(
+          `${observation.source} records ${observation.id} for fingerprint ${observation.fingerprint}, but ${owner.name} here is another finding (fingerprint ${owner.fingerprints.join(", ")}); the record was made where ${observation.id} named a different finding`,
+        );
+      } else if (
+        mapped === undefined ||
+        // This checkout minted the old name: it still knows it by that name.
+        lineages.some(
+          (lineage) =>
+            lineage.name === observation.id &&
+            lineage.fingerprints.includes(observation.fingerprint),
+        )
+      ) {
+        try {
+          observe(lineages, observation);
+          continue;
+        } catch (caught) {
+          error = refusal(caught);
+        }
+      } else {
+        // A build-local name the ledger renamed: under the new name, unless
+        // another finding holds it here; else by fingerprint and legacy ids
+        // alone, never by claiming the old name another finding may hold.
+        if (!claimsByNameOnly(lineages, mapped))
+          try {
+            observe(lineages, mapped);
+            if (!linked)
+              ticketRenames?.push({
+                path: evidenceFile(observation.source),
+                from: observation.id,
+                to: mapped.id,
+                fingerprint: observation.fingerprint,
+              });
+            continue;
+          } catch (caught) {
+            refusal(caught);
+          }
+        try {
+          observe(lineages, observation, legacyOnly(observation));
+          continue;
+        } catch (caught) {
+          error = refusal(caught);
+        }
+      }
+      if (options.renameKept === true) {
+        // The rename load must reach the kept runs; a record that still
+        // refuses is skipped.
+        try {
+          observe(lineages, observation, legacyOnly(observation));
+        } catch (caught) {
+          refusal(caught);
+        }
+        continue;
+      }
+      const file = evidenceFile(observation.source);
+      const where = shown(file);
+      const keptRun =
+        kind === "decision" || kind === "ticket"
+          ? keptNamed.get(`${observation.id}\u0000${observation.fingerprint}`)
+          : undefined;
+      throw new FindingNameConflict({
+        file,
+        conflict: error.message,
+        fix:
+          keptRun !== undefined
+            ? `run ${basename(keptRun)}, kept from a build, still names this finding ${observation.id}; run idiom report --review ${basename(keptRun)} from the primary checkout to rename it, then rerun`
+            : kind === "current-run"
               ? `this run was named against a different finding-name registry; capture a fresh run (drop --from/--latest), or remove ${where}, and rerun`
               : kind === "report"
                 ? `remove ${where} (a local report, not tracked) and rerun`
                 : kind === "decision"
                   ? "fix the conflicting line in .idiom/decisions.jsonl (git checkout -- .idiom/decisions.jsonl restores the tracked log) and rerun"
                   : `fix the idiom:finding block in ${where} and rerun`,
-        });
-      }
+      });
     }
   };
   /**
@@ -883,11 +1104,12 @@ export async function loadFindingNames(options: {
         if (isCurrent(run)) strictly(lineages, run.observations, "current-run");
         else leniently(lineages, run, staleReports);
     }
-    strictly(lineages, ownTicketEvidence.observations, "ticket");
+    const ticketRenames: TicketNameRename[] = [];
+    strictly(lineages, ownTicketEvidence.observations, "ticket", ticketRenames);
     if (hasLocalRegistry && staleLast)
       for (const run of ownRuns)
         if (!isCurrent(run)) leniently(lineages, run, staleReports);
-    return { lineages, staleReports };
+    return { lineages, staleReports, ticketRenames };
   };
   let own: ReturnType<typeof foldOwn>;
   try {
@@ -897,42 +1119,120 @@ export async function loadFindingNames(options: {
       throw error;
     own = foldOwn(true);
   }
-  const { lineages, staleReports } = own;
+  const { lineages, staleReports, ticketRenames } = own;
 
+  const real = (path: string) => realpath(path).catch(() => resolve(path));
+  const realKeptRoots = await Promise.all(keptRoots.map(real));
+  const additionalReports: string[] = [];
+  for (const root of options.additionalReportRoots ?? []) {
+    const actual = await real(root);
+    // A kept container is folded below, with the other kept runs.
+    const within = (kept: string) => {
+      const path = relative(kept, actual);
+      return !path.startsWith("..") && !isAbsolute(path);
+    };
+    if (!realKeptRoots.some(within)) additionalReports.push(resolve(root));
+  }
   const inheritedReports = unique([
     ...(primary === undefined ? [] : [join(primary, ".idiom", "reports")]),
-    ...(options.additionalReportRoots ?? []).map((root) => resolve(root)),
+    ...additionalReports,
   ]).filter((root) => root !== ownReports);
   const inheritedTickets = unique([
     ...(primary === undefined ? [] : [join(primary, ".autobuild", "tickets")]),
     ...(options.additionalTrackerRoots ?? []).map((root) => resolve(root)),
   ]).filter((root) => root !== ownTickets);
   let skippedRecords = 0;
-  const inherited: Observation[] = [
-    ...(primary === undefined ? [] : await decisionObservations(primary)),
-  ];
+  // The primary's decisions and tickets may name a finding by a build-local
+  // name the ledger maps.
+  const inherited: Array<{ observation: Observation; mappable?: true }> = (
+    primary === undefined ? [] : await decisionObservations(primary)
+  ).map((observation) => ({ observation, mappable: true }));
   for (const root of inheritedReports)
-    inherited.push(...(await reportObservations(root)));
+    for (const observation of await reportObservations(root))
+      inherited.push({ observation });
   for (const root of inheritedTickets) {
     const evidence = await ticketObservations(root);
-    inherited.push(...evidence.observations);
+    for (const observation of evidence.observations)
+      inherited.push({ observation, mappable: true });
     skippedRecords += evidence.malformed.length;
   }
-  for (const observation of inherited) {
-    if (
-      touches(observation, shadowed) ||
-      claimsByNameOnly(lineages, observation)
-    ) {
-      skippedRecords += 1;
-      continue;
+  for (const { observation, mappable } of inherited) {
+    const mapped = mappable ? keptRenamed(observation) : undefined;
+    let folded = false;
+    for (const candidate of mapped === undefined
+      ? [observation]
+      : [mapped, observation]) {
+      if (touches(candidate, shadowed) || claimsByNameOnly(lineages, candidate))
+        continue;
+      try {
+        observe(lineages, candidate);
+        folded = true;
+        break;
+      } catch (error) {
+        if (!(error instanceof IdiomError)) throw error;
+      }
     }
-    try {
-      observe(lineages, observation);
-    } catch (error) {
-      if (!(error instanceof IdiomError)) throw error;
-      skippedRecords += 1;
-    }
+    if (!folded) skippedRecords += 1;
   }
+
+  // Runs kept from build worktrees, oldest first, after all other evidence:
+  // a recurring finding keeps its name and new names continue after theirs.
+  // Another build's output never refuses this load; a conflicting record is
+  // tallied against its run instead.
+  const keptConflicts = new Set<string>();
+  const pendingRenames: Array<{
+    runDirectory: string;
+    from: string;
+    fingerprint: string;
+    lineage: BootstrapLineage;
+  }> = [];
+  // A refusing record keeps only its fingerprint and legacy ids, so it joins
+  // (or founds) the lineage this checkout knows it by.
+  const renamed = (runDirectory: string, observation: Observation) => {
+    if (options.renameKept !== true) return false;
+    const identifiers = unique([observation.id, ...observation.aliases]);
+    const from = identifiers.find((id) => FINDING_NAME_PATTERN.test(id));
+    if (from === undefined) return false;
+    const legacy = identifiers.filter((id) => !FINDING_NAME_PATTERN.test(id));
+    if (
+      shadowed.has(observation.fingerprint) ||
+      legacy.some((id) => shadowed.has(id))
+    )
+      return false;
+    try {
+      observe(lineages, observation, legacy);
+    } catch {
+      return false;
+    }
+    const lineage = lineages.find((item) =>
+      item.fingerprints.includes(observation.fingerprint),
+    );
+    if (lineage === undefined) return false;
+    pendingRenames.push({
+      runDirectory: resolve(runDirectory),
+      from,
+      fingerprint: observation.fingerprint,
+      lineage,
+    });
+    return true;
+  };
+  for (const run of keptRuns)
+    for (const observation of run.observations) {
+      if (
+        touches(observation, shadowed) ||
+        claimsByNameOnly(lineages, observation)
+      ) {
+        if (!renamed(run.runDirectory, observation))
+          keptConflicts.add(resolve(run.runDirectory));
+        continue;
+      }
+      try {
+        observe(lineages, observation);
+      } catch {
+        if (!renamed(run.runDirectory, observation))
+          keptConflicts.add(resolve(run.runDirectory));
+      }
+    }
 
   const claimed = new Set(
     lineages.flatMap((lineage) =>
@@ -969,6 +1269,14 @@ export async function loadFindingNames(options: {
       legacyIds: lineage.legacyIds,
     })),
   });
+  const keptRenames = pendingRenames
+    .map(({ runDirectory, from, fingerprint, lineage }) => ({
+      runDirectory,
+      from,
+      to: lineage.name as string,
+      fingerprint,
+    }))
+    .filter((item) => item.from !== item.to);
   const local = present.find((item) => item.path === path)?.registry;
   const divergent = skipped.length + skippedRecords;
   return {
@@ -985,6 +1293,10 @@ export async function loadFindingNames(options: {
     })),
     ...(provisional.size === 0 ? {} : { provisional: [...provisional] }),
     ...(staleReports.length === 0 ? {} : { staleReports }),
+    ...(keptConflicts.size === 0 ? {} : { keptConflicts: [...keptConflicts] }),
+    ...(keptRenames.length === 0 ? {} : { keptRenames }),
+    ...(ticketRenames.length === 0 ? {} : { ticketRenames }),
+    ...(renameLedger.length === 0 ? {} : { renameLedger }),
     ...(divergent === 0
       ? {}
       : {
@@ -1004,6 +1316,11 @@ export async function loadFindingNames(options: {
 export async function persistFindingNames(
   state: FindingNamesState,
 ): Promise<string> {
+  if (state.ticketRenames !== undefined) {
+    // The migration boundary: tickets follow their kept run's renames.
+    await rewriteTicketNames(state.ticketRenames);
+    delete state.ticketRenames;
+  }
   if (!state.changed) return state.path;
   const registry = persistableRegistry(
     state.registry,

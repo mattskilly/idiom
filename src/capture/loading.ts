@@ -8,6 +8,7 @@ import type {
 import { beginEffectWindow } from "./effect-window.js";
 import { rememberRequest, requestIdentity } from "./failure-identity.js";
 import { type FeedbackWindow, installFeedback } from "./feedback.js";
+import { site } from "./request-hold.js";
 import { ignoredRequest, probeRequestAllowed } from "./request-policy.js";
 import type { TimelineCollector } from "./timeline.js";
 
@@ -759,13 +760,6 @@ function pendingWatcher(config: WatcherConfig): void {
 
 const safeMethods = new Set(["GET", "HEAD", "OPTIONS"]);
 const heldTypes = new Set(["fetch", "xhr", "document"]);
-
-/** Registrable domain, approximately: the last two labels; IPs exactly. */
-function site(host: string): string {
-  if (/^\d+(?:\.\d+){3}$/.test(host) || host.startsWith("[")) return host;
-  if (!host.includes(".")) return host;
-  return host.split(".").slice(-2).join(".");
-}
 
 function pathOf(url: string): string {
   try {

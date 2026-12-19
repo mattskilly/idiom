@@ -12,6 +12,7 @@
     {
       "id": "landing",
       "description": "The landing page",
+      "screenshotTimeoutMs": 120000,
       "url": "/",
       "expect": {
         "status": 200,
@@ -23,6 +24,7 @@
     {
       "id": "docs-home",
       "description": "The docs overview",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs",
       "expect": {
         "status": 200,
@@ -34,6 +36,7 @@
     {
       "id": "getting-started",
       "description": "The getting started guide",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/getting-started",
       "expect": {
         "status": 200,
@@ -45,6 +48,7 @@
     {
       "id": "start-a-project",
       "description": "The design-intent interview guide",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/start-a-project",
       "expect": {
         "status": 200,
@@ -56,6 +60,7 @@
     {
       "id": "steer",
       "description": "The steer guide: bolder, quieter, denser, airier, polish",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/steer",
       "expect": {
         "status": 200,
@@ -67,6 +72,7 @@
     {
       "id": "github-no-terminal",
       "description": "The GitHub no-terminal quick review guide",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/github-no-terminal",
       "expect": {
         "status": 200,
@@ -78,6 +84,7 @@
     {
       "id": "use-idiom-from-your-skill",
       "description": "The guide for skills and agents that call Idiom to prove their output",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/use-idiom-from-your-skill",
       "expect": {
         "status": 200,
@@ -93,6 +100,7 @@
     {
       "id": "guide-design-qa",
       "description": "The design QA for Claude Code guide",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/design-qa-for-claude-code",
       "expect": {
         "status": 200,
@@ -104,6 +112,7 @@
     {
       "id": "guide-states",
       "description": "The loading, empty and error states guide",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/testing-loading-empty-error-states",
       "expect": {
         "status": 200,
@@ -115,6 +124,7 @@
     {
       "id": "rules",
       "description": "The rules reference",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/rules",
       "expect": {
         "status": 200,
@@ -126,6 +136,7 @@
     {
       "id": "configuration",
       "description": "The configuration reference",
+      "screenshotTimeoutMs": 120000,
       "url": "/docs/configuration",
       "expect": {
         "status": 200,

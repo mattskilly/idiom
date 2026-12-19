@@ -64,6 +64,7 @@ import {
   missing,
   optOuts,
 } from "./support/missing-browser.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 import { removeTempDirectory } from "./support/temp-directory.js";
 
 const roots: string[] = [];
@@ -568,7 +569,13 @@ for (const family of ["tailwind-v3", "tailwind-v4", "css-variables", "dtcg"])
       setup: [],
       intent: ["Exercise declared tokens"],
       states: [
-        { id: "ready", description: "Token examples", url: "/", expect: {} },
+        {
+          id: "ready",
+          description: "Token examples",
+          url: "/",
+          expect: {},
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
       ],
     });
     await writeFile(

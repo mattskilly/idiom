@@ -2,11 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { TriageInvoker } from "../brief/model.js";
 import { createTriageInvoker } from "../brief/model.js";
-import {
-  acknowledgements,
-  judgments,
-  readDecisionLogEntries,
-} from "../decisions/log.js";
+import { acknowledgements, judgments } from "../decisions/log.js";
+import { readNamedDecisionLogEntries } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { loadFeedbackKnowledge } from "../learn/feedback-knowledge.js";
 import type { FeedbackKnowledge } from "../learn/feedback-knowledge-parse.js";
@@ -136,7 +133,7 @@ async function collectFeedbackSources(
   knowledge: FeedbackKnowledge,
 ): Promise<FeedbackSources> {
   const { projectDirectory } = validated;
-  const entries = await readDecisionLogEntries(projectDirectory);
+  const entries = await readNamedDecisionLogEntries(projectDirectory);
   const decided = [
     ...judgments(entries).map((entry) => ({
       findingId: entry.findingId,

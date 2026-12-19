@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fetchTarget } from "../baseline/advance.js";
-import { type LockOptions, withFileLock } from "../baseline/lock.js";
+import { LockLost, type LockOptions, withFileLock } from "../baseline/lock.js";
 import { defaultBranch, type GitRead, readGit } from "../changed/git.js";
 import {
   type NightlyTracker,
@@ -62,6 +62,17 @@ export type WatchEvent =
     }
   | { event: "stop"; at: string; inFlight?: string | undefined };
 
+/** How often a running watcher refreshes `watch.lock`. */
+export const WATCH_LOCK_HEARTBEAT_MS = 30_000;
+
+/**
+ * A `watch.lock` holder this process cannot check (another host or pid
+ * namespace) is taken over once its heartbeat has been silent this long. The
+ * ratio to the heartbeat is wide so a long synchronous stretch or a brief
+ * suspend never looks dead.
+ */
+export const WATCH_LOCK_UNVERIFIED_STALE_MS = 10 * 60_000;
+
 export type WatchOptions = {
   project?: string | undefined;
   cwd?: string | undefined;
@@ -77,6 +88,10 @@ export type WatchOptions = {
   tracker?: NightlyTracker | undefined;
   out?: string | undefined;
   log: (event: WatchEvent) => void;
+  /** Optional human presentation, kept out of events and persisted state. */
+  onReviewHint?: ((line: string) => void) | undefined;
+  /** A one-line notice for stderr (a lock takeover); never part of events. */
+  onNotice?: ((line: string) => void) | undefined;
   dependencies?:
     | {
         steps?: Partial<WatchSteps> | undefined;
@@ -136,7 +151,13 @@ export async function runWatch(options: WatchOptions): Promise<WatchRunResult> {
   const now = dependencies.now ?? (() => new Date());
   const sleep = dependencies.sleep ?? abortableSleep;
   const environment = dependencies.environment ?? process.env;
-  const signal = options.signal ?? new AbortController().signal;
+  // A lost watch.lock aborts the loop and any in-flight capture, as a stop
+  // signal does.
+  const lost = new AbortController();
+  const signal = AbortSignal.any([
+    options.signal ?? new AbortController().signal,
+    lost.signal,
+  ]);
   const steps: WatchSteps = { ...defaultWatchSteps, ...dependencies.steps };
   const pollMs = options.pollMs ?? WATCH_DEFAULT_POLL_MS;
   const at = () => now().toISOString();
@@ -189,6 +210,7 @@ export async function runWatch(options: WatchOptions): Promise<WatchRunResult> {
     signal,
     environment,
     review: dependencies.review,
+    onReviewHint: options.onReviewHint,
   };
 
   return withFileLock(
@@ -198,212 +220,259 @@ export async function runWatch(options: WatchOptions): Promise<WatchRunResult> {
       staleMs: Number.MAX_SAFE_INTEGER,
       holderLabel: "another idiom watch",
       describe: `watching ${target}`,
+      heartbeatMs: WATCH_LOCK_HEARTBEAT_MS,
+      unverifiedStaleMs: WATCH_LOCK_UNVERIFIED_STALE_MS,
+      // A dead local watcher's lock is replaced quietly, as before; only the
+      // takeovers this change added are announced, with their real cause.
+      onTakeover: (holder, reason) => {
+        const minutes = WATCH_LOCK_UNVERIFIED_STALE_MS / 60_000;
+        if (reason === "silent")
+          options.onNotice?.(
+            `idiom watch: took over watch.lock from ${holder}: no heartbeat for ${minutes} minutes`,
+          );
+        else if (reason === "unreadable")
+          options.onNotice?.(
+            `idiom watch: replaced an unreadable watch.lock unchanged for ${minutes} minutes`,
+          );
+      },
+      // A watcher paused past the takeover window resumes to find another
+      // holder: it stops cleanly (exit 0, so a service does not restart it)
+      // instead of writing the same reports beside it.
+      onLost: (holder) => {
+        options.onNotice?.(
+          `idiom watch: watch.lock was taken over by ${holder}; stopping so two watchers never write the same reports`,
+        );
+        lost.abort();
+      },
       ...dependencies.lock,
     },
-    async () => {
-      const remote = await isRemoteTarget(repository, target, git);
-      let fetchFailing = false;
-      const refresh = async () => {
-        if (!remote) return;
-        try {
-          await fetchTarget(repository, target, git);
-          fetchFailing = false;
-        } catch (error) {
-          if (!fetchFailing)
-            options.log({
-              event: "fetch-failed",
-              at: at(),
-              reason: error instanceof Error ? error.message : String(error),
-            });
-          fetchFailing = true;
-        }
-      };
-
-      let state: WatchState | undefined = await readWatchState(statePath);
-      if (state !== undefined && state.target !== target)
-        throw new IdiomError(
-          `${statePath} watches ${state.target}, not ${target}; delete it to start watching ${target} from its tip`,
-        );
-      if (state === undefined) {
-        await refresh();
-        const cursor = since ?? (await resolveTip(repository, target, git));
-        state = {
-          version: 1,
-          target,
-          cursor,
-          startedAt: at(),
-          recent: [],
-        };
-        await writeWatchState(statePath, state);
-        options.log({ event: "start", at: at(), target, cursor });
-      } else {
-        if (since !== undefined)
-          options.log({
-            event: "since-ignored",
-            at: at(),
-            cursor: state.cursor,
-          });
-        if (state.inFlight !== undefined)
-          options.log({
-            event: "resume",
-            at: at(),
-            target,
-            commit: state.inFlight.commit,
-          });
-      }
-
-      // Answering settled autobuild escalations rides along each pass when
-      // the project turns it on. It never stops the watch: a failure is
-      // logged once per streak, like a failing fetch.
-      const escalationPass =
-        dependencies.escalations ??
-        ((input: EscalationPassInput) =>
-          runEscalationPass({ ...input, answer: true }));
-      let escalationsFailing = false;
-      const answerEscalations = async () => {
-        if (validated.project.escalations?.watch !== true) return;
-        const failed = (reason: string) => {
-          if (!escalationsFailing)
-            options.log({
-              event: "escalations",
-              at: at(),
-              answered: [],
-              open: 0,
-              ignored: 0,
-              reason,
-            });
-          escalationsFailing = true;
-        };
-        let pass: EscalationPass;
-        try {
-          pass = await escalationPass({
-            projectDirectory,
-            stateProjectDirectory: stateProject,
-            designFile: validated.project.design.designFile,
-            environment,
-          });
-        } catch (error) {
-          if (signal.aborted) return;
-          failed(error instanceof Error ? error.message : String(error));
-          return;
-        }
-        if (pass.status === "unavailable") {
-          failed(pass.reason);
-          return;
-        }
-        escalationsFailing = false;
-        if (pass.answered.length === 0 && pass.warnings.length === 0) return;
-        options.log({
-          event: "escalations",
-          at: at(),
-          answered: pass.answered.map((record) => ({
-            build: record.build,
-            escalation: record.escalation,
-          })),
-          open: pass.items.filter((item) => item.verdict === "open").length,
-          ignored: pass.items.filter((item) => item.verdict === "not-design")
-            .length,
-          ...(pass.warnings.length === 0
-            ? {}
-            : { reason: pass.warnings.join("; ") }),
-        });
-      };
-
+    async (held) => {
+      // Every writing step of a merge re-checks the lock first.
+      context.assertHeld = held.assertHeld;
       const processed: WatchOutcome[] = [];
-      let current: WatchState = state;
-      const save = async (next: WatchState) => {
-        current = next;
-        await writeWatchState(statePath, next);
-      };
+      let current: WatchState | undefined;
       const stop = (): WatchRunResult => {
         options.log({
           event: "stop",
           at: at(),
-          ...(current.inFlight === undefined
+          ...(current?.inFlight === undefined
             ? {}
             : { inFlight: current.inFlight.commit }),
         });
-        return { target, cursor: current.cursor, processed, stopped: true };
+        return {
+          target,
+          cursor: current?.cursor ?? "",
+          processed,
+          stopped: true,
+        };
       };
-
-      while (!signal.aborted) {
-        await refresh();
-        if (signal.aborted) break;
-        const tip = await resolveTip(repository, target, git);
-        const pending = await pendingMerges(
-          repository,
-          current.cursor,
-          tip,
-          git,
-        );
-        if (!Array.isArray(pending)) {
-          options.log({
-            event: "rewritten",
-            at: at(),
-            from: current.cursor,
-            to: tip,
-          });
-          const { inFlight: _dropped, ...rest } = current;
-          await save({ ...rest, cursor: tip });
-          continue;
-        }
-        let retrying = false;
-        for (const merge of pending) {
-          if (signal.aborted) break;
-          const previous =
-            current.inFlight?.commit === merge.commit
-              ? current.inFlight
-              : undefined;
-          const attempt = (previous?.attempts ?? 0) + 1;
-          await save({
-            ...current,
-            inFlight: {
-              commit: merge.commit,
-              attempts: attempt,
-              startedAt: at(),
-            },
-          });
-          let outcome: WatchOutcome;
+      try {
+        const remote = await isRemoteTarget(repository, target, git);
+        let fetchFailing = false;
+        const refresh = async () => {
+          if (!remote) return;
           try {
-            outcome = await processMerge(merge, context, steps, now);
+            await fetchTarget(repository, target, git);
+            fetchFailing = false;
           } catch (error) {
-            if (signal.aborted) return stop();
-            throw error;
+            if (!fetchFailing)
+              options.log({
+                event: "fetch-failed",
+                at: at(),
+                reason: error instanceof Error ? error.message : String(error),
+              });
+            fetchFailing = true;
           }
-          if (signal.aborted) return stop();
-          if (outcome.error !== undefined && attempt < WATCH_MAX_ATTEMPTS) {
+        };
+
+        let state: WatchState | undefined = await readWatchState(statePath);
+        if (state !== undefined && state.target !== target)
+          throw new IdiomError(
+            `${statePath} watches ${state.target}, not ${target}; delete it to start watching ${target} from its tip`,
+          );
+        if (state === undefined) {
+          await refresh();
+          const cursor = since ?? (await resolveTip(repository, target, git));
+          state = {
+            version: 1,
+            target,
+            cursor,
+            startedAt: at(),
+            recent: [],
+          };
+          await held.assertHeld();
+          await writeWatchState(statePath, state);
+          options.log({ event: "start", at: at(), target, cursor });
+        } else {
+          if (since !== undefined)
             options.log({
-              event: "retry",
+              event: "since-ignored",
               at: at(),
-              commit: merge.commit,
-              attempt,
-              error: outcome.error,
+              cursor: state.cursor,
             });
-            retrying = true;
-            break;
+          if (state.inFlight !== undefined)
+            options.log({
+              event: "resume",
+              at: at(),
+              target,
+              commit: state.inFlight.commit,
+            });
+        }
+
+        // Answering settled autobuild escalations rides along each pass when
+        // the project turns it on. It never stops the watch: a failure is
+        // logged once per streak, like a failing fetch.
+        const escalationPass =
+          dependencies.escalations ??
+          ((input: EscalationPassInput) =>
+            runEscalationPass({ ...input, answer: true }));
+        let escalationsFailing = false;
+        const answerEscalations = async () => {
+          if (validated.project.escalations?.watch !== true) return;
+          const failed = (reason: string) => {
+            if (!escalationsFailing)
+              options.log({
+                event: "escalations",
+                at: at(),
+                answered: [],
+                open: 0,
+                ignored: 0,
+                reason,
+              });
+            escalationsFailing = true;
+          };
+          let pass: EscalationPass;
+          try {
+            pass = await escalationPass({
+              projectDirectory,
+              stateProjectDirectory: stateProject,
+              designFile: validated.project.design.designFile,
+              environment,
+            });
+          } catch (error) {
+            if (signal.aborted) return;
+            failed(error instanceof Error ? error.message : String(error));
+            return;
           }
-          const { inFlight: _done, ...rest } = current;
-          await save({
-            ...rest,
-            cursor: merge.commit,
-            recent: [...current.recent, outcome],
+          if (pass.status === "unavailable") {
+            failed(pass.reason);
+            return;
+          }
+          escalationsFailing = false;
+          if (pass.answered.length === 0 && pass.warnings.length === 0) return;
+          options.log({
+            event: "escalations",
+            at: at(),
+            answered: pass.answered.map((record) => ({
+              build: record.build,
+              escalation: record.escalation,
+            })),
+            open: pass.items.filter((item) => item.verdict === "open").length,
+            ignored: pass.items.filter((item) => item.verdict === "not-design")
+              .length,
+            ...(pass.warnings.length === 0
+              ? {}
+              : { reason: pass.warnings.join("; ") }),
           });
-          processed.push(outcome);
-          options.log({ event: "merge", ...outcome });
+        };
+
+        current = state;
+        // Every state write checks the lock first: a watcher whose lock was
+        // taken never moves the cursor beside the new holder.
+        const save = async (next: WatchState) => {
+          await held.assertHeld();
+          current = next;
+          await writeWatchState(statePath, next);
+        };
+
+        while (!signal.aborted) {
+          await refresh();
+          if (signal.aborted) break;
+          const tip = await resolveTip(repository, target, git);
+          const pending = await pendingMerges(
+            repository,
+            current.cursor,
+            tip,
+            git,
+          );
+          if (!Array.isArray(pending)) {
+            options.log({
+              event: "rewritten",
+              at: at(),
+              from: current.cursor,
+              to: tip,
+            });
+            const { inFlight: _dropped, ...rest } = current;
+            await save({ ...rest, cursor: tip });
+            continue;
+          }
+          let retrying = false;
+          for (const merge of pending) {
+            if (signal.aborted) break;
+            const previous =
+              current.inFlight?.commit === merge.commit
+                ? current.inFlight
+                : undefined;
+            const attempt = (previous?.attempts ?? 0) + 1;
+            await save({
+              ...current,
+              inFlight: {
+                commit: merge.commit,
+                attempts: attempt,
+                startedAt: at(),
+              },
+            });
+            let outcome: WatchOutcome;
+            try {
+              outcome = await processMerge(merge, context, steps, now);
+            } catch (error) {
+              if (signal.aborted) return stop();
+              throw error;
+            }
+            if (signal.aborted) return stop();
+            if (outcome.error !== undefined && attempt < WATCH_MAX_ATTEMPTS) {
+              options.log({
+                event: "retry",
+                at: at(),
+                commit: merge.commit,
+                attempt,
+                error: outcome.error,
+              });
+              retrying = true;
+              break;
+            }
+            const { inFlight: _done, ...rest } = current;
+            await save({
+              ...rest,
+              cursor: merge.commit,
+              recent: [...current.recent, outcome],
+            });
+            processed.push(outcome);
+            options.log({ event: "merge", ...outcome });
+          }
+          if (signal.aborted) break;
+          if (retrying) {
+            if (!options.once) await sleep(pollMs, signal);
+            continue;
+          }
+          if (pending.length > 0) continue;
+          await answerEscalations();
+          if (signal.aborted) break;
+          if (options.once)
+            return {
+              target,
+              cursor: current.cursor,
+              processed,
+              stopped: false,
+            };
+          await sleep(pollMs, signal);
         }
-        if (signal.aborted) break;
-        if (retrying) {
-          if (!options.once) await sleep(pollMs, signal);
-          continue;
-        }
-        if (pending.length > 0) continue;
-        await answerEscalations();
-        if (signal.aborted) break;
-        if (options.once)
-          return { target, cursor: current.cursor, processed, stopped: false };
-        await sleep(pollMs, signal);
+        return stop();
+      } catch (error) {
+        // Found at a write point: onLost has already said so, once.
+        if (error instanceof LockLost) return stop();
+        throw error;
       }
-      return stop();
     },
   );
 }

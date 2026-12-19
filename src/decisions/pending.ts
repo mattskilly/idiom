@@ -19,10 +19,9 @@ import { primaryCheckout } from "../verify/baseline.js";
 import {
   acknowledgements,
   judgments,
-  readDecisionLog,
-  readDecisionLogEntries,
   readRepeatedChangeDecisions,
 } from "./log.js";
+import { readNamedDecisionLog, readNamedDecisionLogEntries } from "./named.js";
 
 export function isReferenceQuestion(
   finding: Pick<Finding, "rule" | "evidence">,
@@ -95,7 +94,7 @@ export async function pendingForRun(options: {
   flow: string;
 }): Promise<PendingDecision[]> {
   const choices = designChoicesFrom(
-    await readDecisionLog(options.projectDirectory),
+    await readNamedDecisionLog(options.projectDirectory),
   );
   const questions: PendingDecision[] = [];
   for (const finding of options.findings) {
@@ -355,7 +354,7 @@ export async function pendingDecisions(options: {
         ? [join(primary, ".autobuild/tickets")]
         : [],
   });
-  const entries = await readDecisionLogEntries(root);
+  const entries = await readNamedDecisionLogEntries(root, catalog.names);
   const lifecycles = await reduceLifecycles({
     catalog,
     decisions: judgments(entries),

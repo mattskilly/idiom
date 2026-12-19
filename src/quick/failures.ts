@@ -1,5 +1,5 @@
 import {
-  SCREENSHOT_ALLOWANCE_MS,
+  SCREENSHOT_ALLOWANCE_DESCRIPTION,
   SCREENSHOT_MIN_SHOT_MS,
   SCREENSHOT_MIN_TILE_MS,
 } from "../capture/screenshot.js";
@@ -49,7 +49,7 @@ export function quickCaptureFailures(
 }
 
 /** The advice for a capture that ran out of time; never mentions ports or servers. */
-export const OUT_OF_TIME_ADVICE = `The page was too slow to capture in its time allowance (screenshots get ${SCREENSHOT_ALLOWANCE_MS} ms per capture, shared by the tiles of a tall page; a screenshot starts only with at least ${SCREENSHOT_MIN_SHOT_MS} ms of it, and each later tile is still tried with at least ${SCREENSHOT_MIN_TILE_MS} ms left). Retry when the network and host are less busy, or review fewer viewports (one viewport, one URL at a time). Quick review has no setting to raise the allowance; a configured project can raise screenshotTimeoutMs per state.`;
+export const OUT_OF_TIME_ADVICE = `The page was too slow to capture in its time allowance. ${SCREENSHOT_ALLOWANCE_DESCRIPTION} A screenshot starts only with at least ${SCREENSHOT_MIN_SHOT_MS} ms of it, and each later tile is still tried with at least ${SCREENSHOT_MIN_TILE_MS} ms left. Retry when the network and host are less busy, or review fewer viewports (one viewport, one URL at a time). Quick review has no setting to raise the allowance; a configured project can set a fixed shared allowance with screenshotTimeoutMs per state.`;
 
 /** One recovery sentence for a set of quick capture failures. */
 export function quickCaptureAdvice(failures: QuickCaptureFailure[]): string {

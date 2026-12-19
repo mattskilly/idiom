@@ -177,6 +177,20 @@ describe("schema behavior", () => {
     ).toBe(false);
   });
 
+  test("accepts buildRuns and rejects unknown keys and a negative keep", async () => {
+    const legacy = (await json(
+      "examples/booking/.idiom/project.json",
+    )) as Record<string, unknown>;
+    expect(
+      projectSchema.parse({ ...legacy, buildRuns: { keep: 0, days: 7 } })
+        .buildRuns,
+    ).toEqual({ keep: 0, days: 7 });
+    for (const buildRuns of [{ keep: 5, size: 1 }, { keep: -1 }, { days: 0 }])
+      expect(projectSchema.safeParse({ ...legacy, buildRuns }).success).toBe(
+        false,
+      );
+  });
+
   test("accepts updateCheck as a boolean only", async () => {
     const legacy = (await json(
       "examples/booking/.idiom/project.json",
@@ -2342,4 +2356,64 @@ describe("explicit size and spacing targets", () => {
       "edit-home+menu",
     ]);
   });
+});
+
+test("a web state may be reached by its Playwright test, never by steps or from", () => {
+  const sourced = minimalState({
+    id: "profile",
+    url: "/home",
+    source: {
+      playwright: "tests/account.spec.ts:12",
+      project: "chromium",
+      test: "tests/account.spec.ts:8",
+      testId: "generated-admin",
+    },
+  });
+  const parse = (states: unknown[], extra: Record<string, unknown> = {}) =>
+    flowSchema.safeParse({ ...minimalFlow(), states, ...extra });
+  const messages = (states: unknown[], extra: Record<string, unknown> = {}) => {
+    const result = parse(states, extra);
+    if (result.success) throw Error("expected a validation failure");
+    return result.error.issues
+      .flatMap((issue) =>
+        issue.code === "invalid_union" ? (issue.errors[1] ?? []) : [issue],
+      )
+      .map(({ message }) => message);
+  };
+  const parsed = parse([sourced]);
+  if (!parsed.success) throw parsed.error;
+  expect(parsed.data.states[0]).toMatchObject({
+    source: {
+      playwright: "tests/account.spec.ts:12",
+      project: "chromium",
+      test: "tests/account.spec.ts:8",
+      testId: "generated-admin",
+    },
+  });
+  expect(
+    messages([{ ...sourced, steps: [{ action: "click", selector: "#a" }] }]),
+  ).toContain(
+    "a Playwright-sourced state is reached by its test; remove steps",
+  );
+  expect(
+    messages([minimalState(), { ...sourced, url: undefined, from: "home" }]),
+  ).toContain("source and from cannot be combined");
+  expect(
+    messages([
+      sourced,
+      minimalState({ id: "edit", url: undefined, from: "profile" }),
+    ]),
+  ).toContain(
+    '"profile" is reached by its Playwright test; a state cannot load from it',
+  );
+  for (const playwright of ["tests/account.spec.ts", " a.ts:3", "a.ts:x"])
+    expect(parse([{ ...sourced, source: { playwright } }]).success).toBe(false);
+  expect(
+    parse([{ ...sourced, source: { playwright: "a.ts:3", testId: " " } }])
+      .success,
+  ).toBe(false);
+  expect(
+    parse([{ ...sourced, source: { playwright: "a.ts:3", test: "a.ts" } }])
+      .success,
+  ).toBe(false);
 });

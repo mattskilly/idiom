@@ -6,6 +6,7 @@
  */
 import { resolve } from "node:path";
 import type { SummaryFinding } from "../baseline/summary.js";
+import { probeNotJudgedLine } from "../coverage/probe.js";
 import { severityGateEligible } from "../findings/gate.js";
 import { blockingFindings, type FailOn } from "../fix/handoff/blocking.js";
 import type { GateSkipResult } from "../gate/types.js";
@@ -133,9 +134,19 @@ function unjudgedReasons(
       (entry.summary.budgetTuples?.length ?? 0),
     0,
   );
+  for (const entry of checked)
+    if (entry.summary.probeNotJudged !== undefined)
+      reasons.push(
+        `probe: ${entry.flow} — ${probeNotJudgedLine(entry.summary.probeNotJudged.candidates)}`,
+      );
+  // A flow deferred only because its probe reached nothing has its own line.
   if (
     deferredTuples > 0 ||
-    checked.some((entry) => entry.summary.verdict === "deferred")
+    checked.some(
+      (entry) =>
+        entry.summary.verdict === "deferred" &&
+        entry.summary.probeNotJudged === undefined,
+    )
   )
     reasons.push(
       `deferred: ${deferredTuples || "some"} capture(s) timed out or ran past the budget and were not judged`,

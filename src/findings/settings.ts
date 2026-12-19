@@ -31,7 +31,11 @@ export function capturePredicateIdentity(project: Project, flow: Flow): string {
   const checks = {
     ...rest,
     links: { ...project.checks.links, concurrency: undefined },
-    probe: { ...project.checks.probe, flowBudgetMs: undefined },
+    probe: {
+      ...project.checks.probe,
+      flowBudgetMs: undefined,
+      idleWaitMs: undefined,
+    },
   };
   return settingsHash({
     checks,

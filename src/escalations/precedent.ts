@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readIdentifiedDecisions } from "../decisions/log.js";
+import { readNamedIdentifiedDecisions } from "../decisions/named.js";
 import { classifyQuestion } from "../learn/harvest-classify.js";
 import { readLearnedLog } from "../learn/misses.js";
 import { readEffectiveLaw } from "../rulings/effective.js";
@@ -82,9 +82,9 @@ export async function loadPrecedent(options: {
   // Decisions: the latest accept or reject per finding, with a design reason.
   const latest = new Map<
     string,
-    Awaited<ReturnType<typeof readIdentifiedDecisions>>[number]
+    Awaited<ReturnType<typeof readNamedIdentifiedDecisions>>[number]
   >();
-  for (const entry of await readIdentifiedDecisions(
+  for (const entry of await readNamedIdentifiedDecisions(
     options.stateProjectDirectory,
   )) {
     const record = entry.record;

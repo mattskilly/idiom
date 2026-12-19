@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -7,6 +7,7 @@ import { triageId } from "../src/brief/store.js";
 import { type ProgramDependencies, run } from "../src/cli.js";
 import { initProject } from "../src/commands/init.js";
 import { INTERFACE_VERSION } from "../src/interface/version.js";
+import { approvedLooks } from "./support/approved-looks.js";
 
 const fixtureText = readFileSync(
   new URL("./fixtures/brief/pinned-group-brief.json", import.meta.url),
@@ -1134,4 +1135,104 @@ test("record reports lint warnings for unpaired caps, and omits lint when clean"
   ]);
   expect(clean.code).toBe(0);
   expect(JSON.parse(clean.stdout)).not.toHaveProperty("lint");
+});
+
+async function withApprovedControls(): Promise<string> {
+  const directory = await temporary(true);
+  await mkdir(join(directory, ".idiom", "approved"), { recursive: true });
+  await writeFile(
+    join(directory, ".idiom", "approved", "booking.json"),
+    JSON.stringify(
+      approvedLooks("booking", [
+        ["service-picker", "Book now"],
+        ["confirm", "Pay deposit"],
+      ]),
+    ),
+  );
+  return directory;
+}
+
+test("triage lists the approved controls a ticket may touch, minus the ones it keeps", async () => {
+  const directory = await withApprovedControls();
+  const ticket = "Change the Book now label and the Pay deposit copy.";
+  const human = await idiom(directory, ["brief", "triage", ticket], {
+    invoke: async () => ({ ...noDecision }),
+  });
+  expect(human.code).toBe(0);
+  expect(human.stdout).toContain(
+    [
+      "Approved controls this may touch:",
+      "- booking / confirm / Pay deposit",
+      "- booking / service-picker / Book now",
+      "Say 'keep the current design' for these, or link a design.",
+    ].join("\n"),
+  );
+  const kept = await idiom(directory, [
+    "brief",
+    "triage",
+    `${ticket}\nKeep the current design for the Book now button.`,
+    "--json",
+    "--no-model",
+  ]);
+  expect(JSON.parse(kept.stdout).approvedControls).toEqual([
+    {
+      flow: "booking",
+      state: "confirm",
+      control: "Pay deposit",
+      covered: false,
+    },
+    {
+      flow: "booking",
+      state: "service-picker",
+      control: "Book now",
+      covered: true,
+    },
+  ]);
+  // No approvals: no key, no block.
+  const plain = await temporary(true);
+  const none = await idiom(plain, ["brief", "triage", ticket, "--json"], {
+    invoke: async () => ({ ...noDecision }),
+  });
+  expect(JSON.parse(none.stdout)).not.toHaveProperty("approvedControls");
+});
+
+test("gate --strict fails on an uncovered approved control even with a decided brief", async () => {
+  const directory = await withApprovedControls();
+  await writeFile(join(directory, "brief.json"), fixtureText);
+  await idiom(directory, ["brief", "record", "brief.json"]);
+  await idiom(directory, ["brief", "decide", slug, "--option", "corner-pin"]);
+  const body = `# Pin\n\nMove the Pay deposit step.\n\n- brief: ${slug}\n`;
+  await writeFile(join(directory, "t.md"), body);
+  const model = counting(verdict);
+  const failed = await idiom(directory, ["brief", "gate", "t.md", "--strict"], {
+    invoke: model.invoke,
+  });
+  expect(failed.code).toBe(1);
+  expect(model.calls).toHaveLength(0);
+  expect(failed.stdout).toBe(
+    [
+      "Warning: t.md may touch approved controls.",
+      "  Approved controls this may touch:",
+      "  - booking / confirm / Pay deposit",
+      "  Say 'keep the current design' for these, or link a design.\n",
+    ].join("\n"),
+  );
+  expect(failed.stderr).toContain(
+    "Error: brief gate: 1 approved control(s) need 'keep the current design' or a design",
+  );
+  const json = await idiom(directory, ["brief", "gate", "t.md", "--json"]);
+  expect(JSON.parse(json.stdout).tickets[0].approvedControls).toEqual([
+    {
+      flow: "booking",
+      state: "confirm",
+      control: "Pay deposit",
+      covered: false,
+    },
+  ]);
+  await writeFile(
+    join(directory, "t.md"),
+    `${body}\nKeep the current design.\n`,
+  );
+  const passed = await idiom(directory, ["brief", "gate", "t.md", "--strict"]);
+  expect(passed).toMatchObject({ code: 0, stdout: "" });
 });

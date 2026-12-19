@@ -94,7 +94,8 @@ To look at findings without recording a baseline, pass `--all` to `idiom check`.
 
 1. If you only see the warning, nothing is broken: the run finished with this checkout's names.
 2. For a throwaway worktree (a benchmark or an experiment) that should not consult the primary at all, pass `--isolated-registry` for one run, or set `findingNames.isolatedRegistry: true`.
-3. For an unreadable or invalid registry, restore the file from Git:
+3. If the refusal's fix says `run <runId>, kept from a build, still names this finding …`, a build's run took a name this checkout has since given to another finding. Run `idiom report --review <runId>` from the primary checkout: it renames the run and records the rename in `.idiom/finding-renames.jsonl` (commit it). Then rerun. A conflict reading `… records finding-N for fingerprint …, but finding-N here is another finding` with no kept run named means the record was made where that name stood for a different finding: fix that line or ticket block to the name this checkout gives its fingerprint.
+4. For an unreadable or invalid registry, restore the file from Git:
 
 ```sh
 git checkout -- .idiom/finding-names.json
@@ -161,6 +162,7 @@ idiom coverage
 
 2. Give the probe more time for one run with `--probe-budget <ms>` (`0` sets no flow target), or raise `checks.probe.flowBudgetMs`. Raise `capture.maxMinutes` with it on very large apps.
 3. Declare a state that opens the area the probe cannot reach, so its controls are probed from there.
+   If the probe reached **none** of a flow's controls, the flow is unjudged (exit 3) and the summary lists it under `Coverage gaps:`. Under host load, `idiom check` already waited up to `checks.probe.idleWaitMs` (60 seconds) for an idle host and retried once; re-run when the host is idle.
 4. Adjust `checks.probe` settings such as `maxControls`, `controlTimeoutMs` and `maxRevealed`.
 
 See [Probe](configuration.md#probe) and [coverage](commands.md#coverage).

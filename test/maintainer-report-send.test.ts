@@ -7,9 +7,17 @@ import { initProject } from "../src/commands/init.js";
 import { setConsent } from "../src/maintainer-report/consent.js";
 import {
   enqueue,
+  type QueueState,
   queuedFiles,
   readQueueState,
+  writeQueueState,
 } from "../src/maintainer-report/queue.js";
+import {
+  nextSendAt,
+  sendDue,
+  sendQueued,
+} from "../src/maintainer-report/send.js";
+import { createReportSession } from "../src/maintainer-report/session.js";
 import type { ReportRun } from "../src/schemas/maintainer-report.js";
 
 const roots: string[] = [];
@@ -218,4 +226,148 @@ test("the queue holds at most 100 entries, dropping the oldest, behind a gitigno
   expect(Math.min(...stamps)).toBeGreaterThanOrEqual(1_005 * 100);
   expect(await readFile(join(queue, ".gitignore"), "utf8")).toBe("*\n");
   expect((await readdir(queue)).includes(".gitignore")).toBe(true);
+});
+
+const sendTo = (
+  target: { root: string; queue: string },
+  fetch: (url: string | URL | Request, init?: RequestInit) => Promise<Response>,
+  extra: Partial<Parameters<typeof sendQueued>[0]> = {},
+) =>
+  sendQueued({
+    projectDirectory: target.root,
+    queueDirectory: target.queue,
+    env: {},
+    fetch: fetch as typeof globalThis.fetch,
+    endpoint: "https://reports.test/api/report?project=secret-name",
+    now: () => Date.parse("2026-12-10T12:00:00.000Z"),
+    ...extra,
+  });
+
+test("a failed send records a fixed reason class, never a URL or payload; a later success keeps the last real failure", async () => {
+  const target = await fixture(true);
+  await enqueue(target.queue, { kind: "run", run: sampleRun() });
+  await sendTo(target, async () => new Response("no", { status: 503 }));
+  let state = await readQueueState(target.queue);
+  expect(state.lastFailure).toEqual({
+    at: "2026-12-10T12:00:00.000Z",
+    reason: "refused 503",
+  });
+  const raw = await readFile(join(target.queue, "state.json"), "utf8");
+  expect(raw).not.toContain("reports.test");
+  expect(raw).not.toContain("secret-name");
+  expect(raw).not.toContain("idiom:contrast");
+  expect(await queuedFiles(target.queue)).toHaveLength(1);
+
+  await sendTo(
+    target,
+    async () => {
+      throw new TypeError("fetch failed https://reports.test/");
+    },
+    { force: true },
+  );
+  expect((await readQueueState(target.queue)).lastFailure?.reason).toBe(
+    "network",
+  );
+
+  // Waits on the signal: only the deadline ends it.
+  await sendTo(
+    target,
+    (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        );
+      }),
+    { force: true, deadlineMs: 20 },
+  );
+  expect((await readQueueState(target.queue)).lastFailure?.reason).toBe(
+    "timeout",
+  );
+
+  await sendTo(target, async () => new Response("{}", { status: 202 }), {
+    force: true,
+    now: () => Date.parse("2026-12-10T13:00:00.000Z"),
+  });
+  state = await readQueueState(target.queue);
+  expect(state.lastSentAt).toBe("2026-12-10T13:00:00.000Z");
+  expect(state.lastFailure).toEqual({
+    at: "2026-12-10T12:00:00.000Z",
+    reason: "timeout",
+  });
+  expect(await queuedFiles(target.queue)).toHaveLength(0);
+});
+
+test("a short command that exits mid-send leaves `aborted at exit` and keeps its entries; a quick send within the grace period goes out", async () => {
+  const slow = await fixture(true);
+  await enqueue(slow.queue, { kind: "run", run: sampleRun() });
+  // Never settles and ignores the signal: the command ends first.
+  let inFlight: () => void = () => {};
+  const called = new Promise<void>((done) => {
+    inFlight = done;
+  });
+  const session = createReportSession({
+    cwd: slow.root,
+    env: {},
+    queueDirectory: slow.queue,
+    settleMs: 20,
+    fetch: (() => {
+      inFlight();
+      return new Promise<Response>(() => {});
+    }) as typeof fetch,
+  });
+  session.start({ command: "scorecard" }, slow.root);
+  await session.finish(0);
+  // The process exits here; what a request in flight leaves on disk:
+  await called;
+  const state = await readQueueState(slow.queue);
+  expect(state.lastFailure?.reason).toBe("aborted at exit");
+  expect(state.lastAttemptAt).toBeDefined();
+  expect(await queuedFiles(slow.queue)).toHaveLength(2);
+
+  const quick = await fixture(true);
+  await enqueue(quick.queue, { kind: "run", run: sampleRun() });
+  const [seeded] = await queuedFiles(quick.queue);
+  const graced = createReportSession({
+    cwd: quick.root,
+    env: {},
+    queueDirectory: quick.queue,
+    fetch: (async () => {
+      await new Promise((done) => setTimeout(done, 50));
+      return new Response("{}", { status: 202 });
+    }) as typeof fetch,
+  });
+  graced.start({ command: "scorecard" }, quick.root);
+  await graced.finish(0);
+  const sent = await readQueueState(quick.queue);
+  expect(sent.lastSentAt).toBeDefined();
+  expect(sent.lastFailure).toBeUndefined();
+  // This command's own run may or may not have gone with it.
+  expect(await queuedFiles(quick.queue)).not.toContain(seeded);
+});
+
+test("the queue state drops a failure whose reason is not a known class", async () => {
+  const queue = join(await temporary("idiom-report-state-"), "reports");
+  for (const lastFailure of [
+    { at: "2026-12-10T12:00:00.000Z", reason: "refused https://x/?a=b" },
+    { at: "yesterday", reason: "timeout" },
+  ]) {
+    await writeQueueState(queue, { lastFailure });
+    expect((await readQueueState(queue)).lastFailure).toBeUndefined();
+  }
+});
+
+test("nextSendAt and sendDue agree", () => {
+  const now = Date.parse("2026-12-10T12:00:00.000Z");
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const hour = 60 * 60 * 1000;
+  const cases: Array<[QueueState, boolean]> = [
+    [{}, true],
+    [{ lastSentAt: ago(hour) }, false],
+    [{ lastSentAt: ago(48 * hour), lastAttemptAt: ago(10 * 60 * 1000) }, false],
+    [{ lastSentAt: ago(48 * hour), lastAttemptAt: ago(2 * hour) }, true],
+  ];
+  for (const [state, due] of cases) {
+    expect(sendDue(state, now)).toBe(due);
+    expect(nextSendAt(state) <= now).toBe(due);
+  }
 });

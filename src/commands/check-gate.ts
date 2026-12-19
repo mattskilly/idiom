@@ -515,6 +515,7 @@ export async function checkGate(
         flows: checkedFlows,
         files: plan.coverageGap.files,
         tokens: plan.coverageGap.tokens,
+        suggestions: plan.coverageGap.suggestions,
       }),
     );
   for (const entry of checkedEntries) {
@@ -559,11 +560,14 @@ export async function checkGate(
             : relative(execution.validated.projectDirectory, file),
       }),
     );
-    // Low probe reach is advisory: recorded for doctor, never an exit.
+    // Low probe reach is advisory: recorded for doctor, never an exit. Zero
+    // reach is an unjudged verdict; the summary's deferral carries exit 3.
     const probe = fromProbeCoverage({
       mode: "gate",
       flow: entry.flow,
       reach: summary.probeCoverage,
+      retry: summary.probeRetry,
+      waitDisabled: summary.probeNotJudged?.waitDisabled,
     });
     if (probe !== undefined) conditions.push(probe);
     cleared.push(

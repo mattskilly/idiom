@@ -20,6 +20,7 @@ import {
   checksConfigSchema,
   hiddenOkMarks,
   legibilityOptions,
+  revealedLegibilityOptions,
 } from "../src/schemas/project.js";
 import { invariantObservations, invariantTuple } from "./invariant-support.js";
 
@@ -353,7 +354,18 @@ test("legibilityOptions follows the in-page toggles and the negative-spacing sco
     negativeSpacingDisplayTracking: -0.03,
     toolbarLayout: true,
     componentContent: false,
+    rowAlign: true,
+    oversizedControl: true,
   });
+  // Revealed states record only row-align and oversized-control.
+  const revealed = revealedLegibilityOptions(
+    checksConfigSchema.parse({ oversizedControl: { enabled: false } }),
+  );
+  expect(
+    Object.entries(revealed)
+      .filter(([, on]) => on)
+      .map(([key]) => key),
+  ).toEqual(["rowAlign"]);
 });
 
 test("checks.negativeSpacing validates and passes through the display exemption", () => {

@@ -8,6 +8,10 @@ import type { ExpectationMismatch } from "../src/capture/types.js";
 import { observePage } from "../src/checks/observe.js";
 import type { ObservationArtifact } from "../src/checks/types.js";
 import { initProject } from "../src/commands/init.js";
+import {
+  type FixtureLoadingSettle,
+  staticLoadingSettle,
+} from "./support/static-fixture.js";
 
 const exec = promisify(execFile);
 export async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -38,6 +42,8 @@ export async function baselineProject(
     maxFindings?: number;
     states?: string[];
     viewports?: Array<{ name: string; width: number; height: number }>;
+    /** The states' loading window; `"default"` keeps the product's 5 s. */
+    loadingSettleMs?: FixtureLoadingSettle;
   } = {},
 ) {
   const project = await mkdtemp(join(tmpdir(), "idiom-baseline-"));
@@ -63,6 +69,7 @@ export async function baselineProject(
         description: `${id[0]?.toUpperCase() ?? ""}${id.slice(1)}`,
         url: "/",
         expect: { selectorPresent: options.required ?? ["#required"] },
+        ...staticLoadingSettle(options.loadingSettleMs),
       })),
     }),
   );

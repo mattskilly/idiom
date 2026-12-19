@@ -3,6 +3,7 @@ import { PNG } from "pngjs";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   captureScreenshot,
+  defaultScreenshotAllowanceMs,
   SCREENSHOT_MIN_SHOT_MS,
   SCREENSHOT_MIN_TILE_MS,
   ScreenshotOutOfTime,
@@ -15,10 +16,12 @@ function page(width: number, height: number, scale = 1) {
   return {
     screenshots,
     page: {
-      evaluate: async () =>
-        ++reads % 2
-          ? { scale, innerWidth: width, innerHeight: 600 }
-          : { width, height },
+      evaluate: async (_fn: unknown, selector?: string) =>
+        selector !== undefined
+          ? { right: 1, bottom: 500, empty: false }
+          : ++reads % 2
+            ? { scale, innerWidth: width, innerHeight: 600 }
+            : { width, height },
       screenshot: async (
         options: NonNullable<Parameters<Page["screenshot"]>[0]>,
       ) => {
@@ -253,3 +256,99 @@ test("exact cap and viewport-only captures retain their original bounds", async 
   expect(shot.geometry.croppedFromHeight).toBeUndefined();
   expect(viewport.screenshots[0]?.clip).toBeUndefined();
 });
+
+test.each([
+  [1, 30000],
+  [4, 120000],
+  [100, 120000],
+])(
+  "%i actual shots get a default shared allowance of %i ms",
+  (tiles, expected) => {
+    expect(defaultScreenshotAllowanceMs(tiles)).toBe(expected);
+  },
+);
+
+test.each([
+  // DPR and cropping determine the actual shot count, before scaling.
+  [16000, 1, undefined, 1, 30000],
+  [16000, 2, undefined, 4, 120000],
+  [40000, 2, 10000, 3, 90000],
+  [40000, 2, 1000, 1, 30000],
+])(
+  "default follows actual shots for height %i, DPR %i, cap %s",
+  async (height, scale, maxFullPageHeight, tiles, allowance) => {
+    const clock = { now: 0 };
+    vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+    const f = timedPage(height, () => 1000, clock, { scale });
+    const result = await captureScreenshot(
+      f.page,
+      { fullPage: true },
+      { maxFullPageHeight },
+    );
+    expect(result.geometry.tiles ?? 1).toBe(tiles);
+    expect(f.screenshots.map(({ timeout }) => timeout)).toEqual(
+      Array.from({ length: tiles }, (_, index) => allowance - index * 1000),
+    );
+  },
+);
+
+test.each([undefined, 30000, 75000, 180000])(
+  "four slow tiles respect the shared allowance with timeout %s",
+  async (timeout) => {
+    const clock = { now: 0 };
+    vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+    const f = timedPage(16000, () => 11000, clock, {
+      scale: 2,
+      enforceTimeout: true,
+    });
+    const result = captureScreenshot(f.page, {
+      fullPage: true,
+      ...(timeout === undefined ? {} : { timeout }),
+    });
+    if (timeout === 30000) {
+      await expect(result).rejects.toMatchObject({
+        allowanceMs: 30000,
+        tilesDone: 2,
+        tilesTotal: 4,
+      });
+      expect(f.screenshots.map(({ timeout }) => timeout)).toEqual([
+        30000, 19000,
+      ]);
+    } else {
+      await expect(result).resolves.toMatchObject({
+        geometry: { strategy: "tiled", tiles: 4 },
+      });
+      const allowance = timeout ?? 120000;
+      expect(f.screenshots.map(({ timeout }) => timeout)).toEqual([
+        allowance,
+        allowance - 11000,
+        allowance - 22000,
+        allowance - 33000,
+      ]);
+    }
+  },
+);
+
+test.each(["viewport", "component", "memory fallback"])(
+  "%s uses the one-shot default on a tall document and excludes measurement time",
+  async (strategy) => {
+    const clock = { now: 0 };
+    vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+    const f = page(strategy === "memory fallback" ? 100000 : 1, 40000, 2);
+    const evaluate = f.page.evaluate.bind(f.page);
+    vi.spyOn(f.page, "evaluate").mockImplementation(
+      (...args: Parameters<Page["evaluate"]>) => {
+        clock.now += 50000;
+        return evaluate(...args);
+      },
+    );
+    await captureScreenshot(
+      f.page,
+      { fullPage: strategy !== "viewport" },
+      {
+        componentRoot: strategy === "component" ? "#root" : undefined,
+      },
+    );
+    expect(f.screenshots.map(({ timeout }) => timeout)).toEqual([30000]);
+  },
+);

@@ -153,6 +153,10 @@ async function measure(states: number): Promise<Peak> {
   }
 }
 
+// 240 s is measured headroom, not a guess (2026-12-06, 11 cores): 7.2 s alone,
+// 18.5 s at load average ~90 beside the benchmark and browser-capture suites,
+// 30 s at ~190. Time goes to the run itself (check 2.1 s → 5.2 s for 10
+// states, 4.7 s → 12.0 s for 40), a fifth of it the forced gc() per sample.
 test("check --changed heap stays flat as captured states grow (10 vs 40 states)", async () => {
   const small = await measure(10);
   const large = await measure(40);
@@ -307,6 +311,7 @@ function digest(observations: unknown, timelines: unknown): string {
     .digest("hex");
 }
 
+// 9.0 s alone, 29.3 s at load average ~90, 42 s at ~190 (2026-12-06).
 test("capture heap stays flat as states with large observations and timelines grow (10 vs 40 states)", async () => {
   const small = await measureEvidence(10);
   const large = await measureEvidence(40);

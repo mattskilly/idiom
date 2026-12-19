@@ -11,8 +11,13 @@ import type {
   HiddenAtRestScan,
   NegativeSpacingObservation,
   NumericColumnObservation,
+  OversizedControlObservation,
   RaggedRowObservation,
   Rect,
+  RowAlignObservation,
+  RowAlignRow,
+  RowAlignSlot,
+  RowControlKind,
   ToolbarControlObservation,
   ToolbarItemObservation,
   ToolbarLayoutObservation,
@@ -31,6 +36,8 @@ export type LegibilityToggles = {
   negativeSpacing: boolean;
   toolbarLayout: boolean;
   componentContent: boolean;
+  rowAlign: boolean;
+  oversizedControl: boolean;
 };
 
 /** What observe passes for the legibility scans: the toggles and the negative-spacing scope. */
@@ -88,6 +95,8 @@ export type LegibilityResult = {
   negativeSpacings?: GeometryScan<NegativeSpacingObservation>;
   toolbarLayouts?: GeometryScan<ToolbarLayoutObservation>;
   componentContents?: GeometryScan<ComponentContentObservation>;
+  rowAligns?: GeometryScan<RowAlignObservation>;
+  oversizedControls?: GeometryScan<OversizedControlObservation>;
 };
 
 export type LegibilityWindow = Window & {
@@ -146,6 +155,20 @@ export const legibilityLimits = {
   contentMediaMin: 48,
   /** component-content: example parts recorded per item. */
   contentParts: 12,
+  /** row-align: sibling rows a group needs. */
+  rowAlignMinRows: 3,
+  /** row-align: rows recorded per group. */
+  rowAlignMaxRows: 40,
+  /** row-align: drifting slots recorded per group. */
+  rowAlignMaxSlots: 12,
+  /** row-align: a row with more elements than this is a section, not a row. */
+  rowAlignMaxRowElements: 300,
+  /** row-align: a swatch is at most this wide and tall (and at least 8px). */
+  swatchMax: 48,
+  /** oversized-control: drawn toggles taller than this are recorded (the lowest configurable maxHeight). */
+  oversizedFloor: 12,
+  /** oversized-control: or at least this many times their siblings' median height. */
+  oversizedRatio: 1.5,
   /** Text blocks scanned per state before the scans report partial. */
   maxBlocks: 2000,
 } as const;
@@ -2143,6 +2166,522 @@ export function installLegibilityDom(limits: typeof legibilityLimits) {
       return scan(records, 100);
     };
 
+    // ── row-align and oversized-control ─────────────────────────────
+    const swatchName = /swatch|colou?r|tint|shade|hue/i;
+    const swatchNamed = (element: Element) => {
+      for (const attr of element.attributes) {
+        const name = attr.name.toLowerCase();
+        if (
+          ["class", "id", "aria-label", "title"].includes(name) ||
+          name.startsWith("data-")
+        ) {
+          if (swatchName.test(attr.value)) return true;
+          if (name.startsWith("data-") && swatchName.test(name.slice(5)))
+            return true;
+        }
+      }
+      return false;
+    };
+    /** Per-scan memo: the DOM is static, and nested candidate rows revisit elements. */
+    const swatchCache = new Map<Element, boolean>();
+    const swatchLike = (element: Element) => {
+      const cached = swatchCache.get(element);
+      if (cached !== undefined) return cached;
+      const r = element.getBoundingClientRect();
+      const value =
+        r.width >= 8 &&
+        r.height >= 8 &&
+        r.width <= limits.swatchMax &&
+        r.height <= limits.swatchMax &&
+        Math.max(r.width, r.height) / Math.min(r.width, r.height) <= 2 &&
+        ownFill(element) &&
+        swatchNamed(element) &&
+        // Text last: textContent walks the whole subtree.
+        clean(element.textContent) === "";
+      swatchCache.set(element, value);
+      return value;
+    };
+    const textTypes = [
+      "",
+      "text",
+      "email",
+      "number",
+      "search",
+      "tel",
+      "url",
+      "password",
+    ];
+    /** The kind of control row-align compares, or undefined for anything else. */
+    const rowControlKind = (element: Element): RowControlKind | undefined => {
+      const tag = element.tagName.toLowerCase();
+      const role = (element.getAttribute("role") ?? "").trim().toLowerCase();
+      const type =
+        tag === "input"
+          ? (element.getAttribute("type") ?? "").trim().toLowerCase()
+          : "";
+      if (tag === "input" && type === "hidden") return undefined;
+      if (tag === "input" && type === "color") return "swatch";
+      if (
+        role === "switch" ||
+        (tag === "input" && element.hasAttribute("switch"))
+      )
+        return "switch";
+      if ((tag === "input" && type === "checkbox") || role === "checkbox")
+        return "checkbox";
+      if (
+        tag === "textarea" ||
+        role === "textbox" ||
+        role === "spinbutton" ||
+        (tag === "input" && textTypes.includes(type))
+      )
+        return "text";
+      if (tag === "select" || role === "combobox") return "select";
+      if (
+        tag === "button" ||
+        role === "button" ||
+        (tag === "input" && ["button", "submit", "reset"].includes(type))
+      )
+        return swatchLike(element) ? "swatch" : "button";
+      if (tag === "input") return undefined;
+      return swatchLike(element) ? "swatch" : undefined;
+    };
+    /** Hidden, inert or exempt: never compared or measured. */
+    const unseen = (element: Element) =>
+      element.closest(shut) !== null ||
+      inExempt(element) ||
+      !painted(element) ||
+      visuallyHidden(element);
+    const rowExcludedParent =
+      "table, thead, tbody, tfoot, [role=table], [role=grid], [role=treegrid], [role=rowgroup], [role=tree]";
+    const rowExcludedChild = "tr, [role=row], [role=treeitem]";
+    type RowControl = {
+      element: Element;
+      kind: RowControlKind;
+      rect: DOMRect;
+    };
+    /** The outermost classified controls in a row, or undefined when the row is too large to scan. */
+    const rowControls = (row: Element): RowControl[] | undefined => {
+      const all = row.getElementsByTagName("*");
+      if (all.length > limits.rowAlignMaxRowElements) return undefined;
+      const found: RowControl[] = [];
+      for (const element of all) {
+        if (found.some(({ element: outer }) => outer.contains(element)))
+          continue;
+        const kind = rowControlKind(element);
+        if (kind === undefined || unseen(element)) continue;
+        const rect = element.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        found.push({ element, kind, rect });
+      }
+      return found;
+    };
+    /** Controls grouped into visual lines, top to bottom, each in start-edge order. */
+    const visualLines = (controls: RowControl[], rtl: boolean) => {
+      const lines: RowControl[][] = [];
+      for (const control of [...controls].sort(
+        (a, b) => a.rect.top - b.rect.top,
+      )) {
+        // Against the line's topmost control, so a tall control centred
+        // across two lines does not merge them.
+        const line = lines.find((candidate) =>
+          sameRow((candidate[0] as RowControl).rect, control.rect),
+        );
+        if (line) line.push(control);
+        else lines.push([control]);
+      }
+      for (const line of lines)
+        line.sort((a, b) =>
+          rtl ? b.rect.right - a.rect.right : a.rect.left - b.rect.left,
+        );
+      return lines;
+    };
+    const sideBySide = (row: Element) => {
+      const kids = [...row.children]
+        .filter((child) => painted(child) && !visuallyHidden(child))
+        .map((child) => child.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0);
+      return kids.some((a, i) =>
+        kids.some(
+          (b, j) =>
+            j > i &&
+            sameRow(a, b) &&
+            (a.right <= b.left + 0.5 || b.right <= a.left + 0.5),
+        ),
+      );
+    };
+    const scanRowAligns = (): GeometryScan<RowAlignObservation> => {
+      const records: RowAlignObservation[] = [];
+      for (const parent of document.body?.querySelectorAll("*") ?? []) {
+        if (parent.childElementCount < limits.rowAlignMinRows) continue;
+        if (
+          parent.matches(rowExcludedParent) ||
+          parent.closest("[role=tree], [role=treegrid]") !== null ||
+          parent.closest(shut) !== null ||
+          inExempt(parent) ||
+          !painted(parent)
+        )
+          continue;
+        const groups = new Map<string, Element[]>();
+        for (const child of parent.children) {
+          if (
+            child.matches(rowExcludedChild) ||
+            style(child).display === "table-row" ||
+            unseen(child)
+          )
+            continue;
+          const group = groups.get(child.tagName) ?? [];
+          group.push(child);
+          groups.set(child.tagName, group);
+        }
+        for (const group of groups.values()) {
+          if (group.length < limits.rowAlignMinRows) continue;
+          type Row = {
+            element: Element;
+            rect: DOMRect;
+            controls: RowControl[];
+            pad: number;
+          };
+          let rows: Row[] = [];
+          for (const element of group) {
+            if (!sideBySide(element)) continue;
+            const controls = rowControls(element);
+            if (controls === undefined || controls.length === 0) continue;
+            const s = style(element);
+            const rtl = s.direction === "rtl";
+            rows.push({
+              element,
+              rect: element.getBoundingClientRect(),
+              controls,
+              pad: px(rtl ? s.paddingRight : s.paddingLeft),
+            });
+          }
+          if (rows.length < limits.rowAlignMinRows) continue;
+          rows.sort((a, b) => a.rect.top - b.rect.top);
+          // Rows overlapping vertically are side-by-side cards, not stacked rows.
+          if (
+            rows.some(
+              (row, index) =>
+                index > 0 &&
+                row.rect.top < (rows[index - 1] as Row).rect.bottom - 1,
+            )
+          )
+            continue;
+          // Indented (tree or nested) rows: a padding unlike most rows'.
+          const pads = new Map<number, number>();
+          for (const row of rows) {
+            const key = half(row.pad);
+            pads.set(key, (pads.get(key) ?? 0) + 1);
+          }
+          const modePad = [...pads].reduce((best, entry) =>
+            entry[1] > best[1] ? entry : best,
+          )[0];
+          rows = rows
+            .filter((row) => Math.abs(row.pad - modePad) <= 0.5)
+            .slice(0, limits.rowAlignMaxRows);
+          if (rows.length < limits.rowAlignMinRows) continue;
+          const slots = new Map<string, RowAlignSlot>();
+          const observed: RowAlignRow[] = rows.map((row, index) => {
+            const s = style(row.element);
+            const rtl = s.direction === "rtl";
+            const origin = rtl
+              ? row.rect.right - px(s.borderRightWidth) - px(s.paddingRight)
+              : row.rect.left + px(s.borderLeftWidth) + px(s.paddingLeft);
+            const lines = visualLines(row.controls, rtl);
+            const ordinals = new Map<RowControlKind, number>();
+            for (const control of lines.flat()) {
+              const ordinal = ordinals.get(control.kind) ?? 0;
+              ordinals.set(control.kind, ordinal + 1);
+              const key = `${control.kind}#${ordinal}`;
+              const slot = slots.get(key) ?? {
+                kind: control.kind,
+                ordinal,
+                starts: [],
+              };
+              slot.starts.push({
+                row: index,
+                control: selectorFor(control.element),
+                start: r2(
+                  rtl
+                    ? origin - control.rect.right
+                    : control.rect.left - origin,
+                ),
+              });
+              slots.set(key, slot);
+            }
+            return {
+              selector: selectorFor(row.element),
+              index,
+              height: r2(row.rect.height),
+              lines: lines.length,
+            };
+          });
+          const drifting = [...slots.values()].filter((slot) => {
+            if (slot.starts.length < limits.rowAlignMinRows) return false;
+            const starts = slot.starts.map(({ start }) => start);
+            return Math.max(...starts) - Math.min(...starts) > 0.5;
+          });
+          const single = observed.filter(({ lines }) => lines === 1).length;
+          const wrapped =
+            single * 2 > observed.length &&
+            observed.some(({ lines }) => lines >= 2);
+          if (drifting.length === 0 && !wrapped) continue;
+          records.push({
+            parent: selectorFor(parent),
+            rows: observed,
+            slots: drifting.slice(0, limits.rowAlignMaxSlots),
+          });
+        }
+      }
+      return scan(records, 50);
+    };
+
+    const toggleSelector =
+      "[role=switch], input[type=checkbox], [role=checkbox], input[type=radio], [role=radio]";
+    const nativeToggle = (element: Element) =>
+      element.tagName === "INPUT" &&
+      ["checkbox", "radio"].includes(
+        (element.getAttribute("type") ?? "").toLowerCase(),
+      );
+    const shadowed = (s: CSSStyleDeclaration) =>
+      s.boxShadow !== "" && s.boxShadow !== "none";
+    const draws = (element: Element) =>
+      filled(element) ||
+      borderSides(element).length > 0 ||
+      shadowed(style(element));
+    const hasText = (element: Element) =>
+      clean((element as HTMLElement).innerText ?? element.textContent) !== "";
+    type Drawn = {
+      rect: Edges;
+      measured: OversizedControlObservation["measured"];
+      text: boolean;
+    };
+    const edgesOf = (r: DOMRect): Edges => ({
+      left: r.left,
+      top: r.top,
+      right: r.right,
+      bottom: r.bottom,
+    });
+    /**
+     * The part of a toggle that is drawn, not its (possibly touch-padded) hit
+     * area: a native checkbox or radio's glyph, its own box, a drawn
+     * descendant, a pseudo-element, or its content box.
+     */
+    const drawnPart = (control: Element): Drawn | undefined => {
+      if (visuallyHidden(control) || !painted(control)) {
+        if (!nativeToggle(control)) return undefined;
+        // input.sr-only + span.slider: the next sibling draws the control.
+        const next = control.nextElementSibling;
+        if (
+          next === null ||
+          !painted(next) ||
+          visuallyHidden(next) ||
+          next.closest(shut) !== null ||
+          !(draws(next) || next.querySelector("svg, img") !== null) ||
+          hasText(next)
+        )
+          return undefined;
+        return {
+          rect: edgesOf(next.getBoundingClientRect()),
+          measured: "part",
+          text: false,
+        };
+      }
+      const s = style(control);
+      if (nativeToggle(control) && s.appearance !== "none") {
+        // Chromium (the capture browser) keeps painting a native checkbox or
+        // radio even under an author border or fill, as a square of the smaller
+        // content side, centred: `min-height: 44px` still draws a ~13px glyph.
+        const r = control.getBoundingClientRect();
+        const left = r.left + px(s.borderLeftWidth) + px(s.paddingLeft);
+        const top = r.top + px(s.borderTopWidth) + px(s.paddingTop);
+        const w = r.right - px(s.borderRightWidth) - px(s.paddingRight) - left;
+        const h =
+          r.bottom - px(s.borderBottomWidth) - px(s.paddingBottom) - top;
+        const side = Math.min(w, h);
+        if (side <= 0) return undefined;
+        const x = left + (w - side) / 2;
+        const y = top + (h - side) / 2;
+        const whole =
+          Math.abs(side - r.width) < 0.5 && Math.abs(side - r.height) < 0.5;
+        return {
+          rect: { left: x, top: y, right: x + side, bottom: y + side },
+          measured: whole ? "self" : "glyph",
+          text: hasText(control),
+        };
+      }
+      if (draws(control))
+        return {
+          rect: edgesOf(control.getBoundingClientRect()),
+          measured: "self",
+          text: hasText(control),
+        };
+      const parts = [...control.querySelectorAll("*")].filter(
+        (part) =>
+          painted(part) &&
+          !visuallyHidden(part) &&
+          (draws(part) || part.matches("svg, img")) &&
+          part.parentElement?.closest("svg") === null,
+      );
+      if (parts.length > 0) {
+        const rects = parts
+          .map((part) => part.getBoundingClientRect())
+          .filter((r) => r.width > 0 && r.height > 0);
+        const edges = union(rects);
+        if (edges !== undefined)
+          return {
+            rect: edges,
+            measured: "part",
+            text: parts.some(hasText),
+          };
+      }
+      for (const pseudo of ["::before", "::after"]) {
+        const p = getComputedStyle(control, pseudo);
+        if (p.content === "none" || p.content === "normal" || p.content === "")
+          continue;
+        const pseudoDraws =
+          alpha(p.backgroundColor) > 0 ||
+          !imageNone(p.backgroundImage) ||
+          shadowed(p) ||
+          ["Top", "Right", "Bottom", "Left"].some(
+            (side) =>
+              px(
+                (p as unknown as Record<string, string>)[
+                  `border${side}Width`
+                ] ?? "0",
+              ) > 0,
+          );
+        if (!pseudoDraws) continue;
+        if (!/px$/.test(p.width) || !/px$/.test(p.height)) continue;
+        const width = px(p.width);
+        const height = px(p.height);
+        if (width <= 0 || height <= 0) continue;
+        const r = control.getBoundingClientRect();
+        return {
+          rect: {
+            left: r.left,
+            top: r.top,
+            right: r.left + width,
+            bottom: r.top + height,
+          },
+          measured: "pseudo",
+          text: hasText(control),
+        };
+      }
+      const pad = {
+        top: px(s.paddingTop) + px(s.borderTopWidth),
+        right: px(s.paddingRight) + px(s.borderRightWidth),
+        bottom: px(s.paddingBottom) + px(s.borderBottomWidth),
+        left: px(s.paddingLeft) + px(s.borderLeftWidth),
+      };
+      if (px(s.paddingTop) + px(s.paddingBottom) <= 0) return undefined;
+      const r = control.getBoundingClientRect();
+      const edges = {
+        left: r.left + pad.left,
+        top: r.top + pad.top,
+        right: r.right - pad.right,
+        bottom: r.bottom - pad.bottom,
+      };
+      if (edges.right <= edges.left || edges.bottom <= edges.top)
+        return undefined;
+      return { rect: edges, measured: "content", text: hasText(control) };
+    };
+    const scanOversizedControls =
+      (): GeometryScan<OversizedControlObservation> => {
+        type Measured = {
+          element: Element;
+          kind: OversizedControlObservation["kind"];
+          drawn: Drawn;
+          box: DOMRect;
+        };
+        const measured: Measured[] = [];
+        for (const control of document.body?.querySelectorAll(toggleSelector) ??
+          []) {
+          if (control.closest(shut) !== null || inExempt(control)) continue;
+          // A toggle inside another toggle (a checkbox in a role=checkbox card) is measured once.
+          if (control.parentElement?.closest(toggleSelector)) continue;
+          const role = (control.getAttribute("role") ?? "").toLowerCase();
+          const type = (control.getAttribute("type") ?? "").toLowerCase();
+          const kind: Measured["kind"] =
+            role === "switch" ||
+            (control.tagName === "INPUT" && control.hasAttribute("switch"))
+              ? "switch"
+              : role === "radio" ||
+                  (control.tagName === "INPUT" && type === "radio")
+                ? "radio"
+                : "checkbox";
+          // A colour swatch or thumbnail picked like a radio is a selection
+          // tile, not a toggle glyph.
+          if (
+            swatchNamed(control) ||
+            control.querySelector("img, picture, video") !== null
+          )
+            continue;
+          const drawn = drawnPart(control);
+          if (drawn === undefined || drawn.text) continue;
+          measured.push({
+            element: control,
+            kind,
+            drawn,
+            box: control.getBoundingClientRect(),
+          });
+        }
+        const heightOf = (m: Measured) =>
+          m.drawn.rect.bottom - m.drawn.rect.top;
+        const records: OversizedControlObservation[] = [];
+        for (const m of measured) {
+          const height = heightOf(m);
+          let container: Element | undefined;
+          let siblingMedian: number | undefined;
+          for (
+            let current = m.element.parentElement;
+            current !== null && current !== document.documentElement;
+            current = current.parentElement
+          ) {
+            const same = measured.filter(
+              (other) =>
+                other.kind === m.kind &&
+                current !== null &&
+                current.contains(other.element),
+            );
+            if (same.length < 3) continue;
+            container = current;
+            const others = same
+              .filter((other) => other !== m)
+              .map(heightOf)
+              .sort((a, b) => a - b);
+            const mid = Math.floor(others.length / 2);
+            siblingMedian =
+              others.length % 2 === 1
+                ? (others[mid] as number)
+                : ((others[mid - 1] as number) + (others[mid] as number)) / 2;
+            break;
+          }
+          const tall = height > limits.oversizedFloor;
+          const outlier =
+            siblingMedian !== undefined &&
+            siblingMedian > 0 &&
+            height >= limits.oversizedRatio * siblingMedian;
+          if (!tall && !outlier) continue;
+          records.push({
+            selector: selectorFor(m.element),
+            kind: m.kind,
+            width: r2(m.drawn.rect.right - m.drawn.rect.left),
+            height: r2(height),
+            measured: m.drawn.measured,
+            boxHeight: r2(m.box.height),
+            ...(container === undefined
+              ? {}
+              : {
+                  container: selectorFor(container),
+                  siblingMedian: r2(siblingMedian as number),
+                }),
+          });
+        }
+        // The tallest first, so a capped scan keeps the likeliest findings.
+        records.sort((a, b) => b.height - a.height);
+        return scan(records, 100);
+      };
+
     const { enabled } = input;
     return {
       ...(enabled.hiddenAtRest ? { hiddenAtRest: scanHiddenAtRest() } : {}),
@@ -2163,6 +2702,10 @@ export function installLegibilityDom(limits: typeof legibilityLimits) {
       ...(enabled.toolbarLayout ? { toolbarLayouts: scanToolbars() } : {}),
       ...(enabled.componentContent
         ? { componentContents: scanComponentContent() }
+        : {}),
+      ...(enabled.rowAlign ? { rowAligns: scanRowAligns() } : {}),
+      ...(enabled.oversizedControl
+        ? { oversizedControls: scanOversizedControls() }
         : {}),
     };
   };

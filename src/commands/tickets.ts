@@ -1,6 +1,6 @@
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { repairPresentation, reviewFindings } from "../repair/presentation.js";
 import {
@@ -187,7 +187,10 @@ export async function ticketsCommand(options: {
   out?: string | undefined;
 }): Promise<TicketsResult> {
   const catalog = await loadReviewCatalog(options);
-  const decisions = await readDecisionLog(catalog.projectDirectory);
+  const decisions = await readNamedDecisionLog(
+    catalog.projectDirectory,
+    catalog.names,
+  );
   const defaultRoot = join(catalog.projectDirectory, ".autobuild", "tickets");
   const defaultTriage = join(defaultRoot, "triage");
   const outputDirectory =

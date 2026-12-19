@@ -1,4 +1,9 @@
 import type { BriefStatus, BriefTriageResult } from "../schemas/brief.js";
+import {
+  type ApprovedControlMatch,
+  renderApprovedControls,
+} from "./approved-controls.js";
+import { unfenced } from "./fence.js";
 
 /** A brief a ticket carries: a `brief: <slug>` link or a pasted rendered brief. */
 export type TicketBriefRef =
@@ -42,6 +47,8 @@ export type GateTicket = {
   triage?: GateTriage;
   message?: string;
   next?: string[];
+  /** Present when the project has approved looks. */
+  approvedControls?: ApprovedControlMatch[];
 };
 
 export type GateResult = {
@@ -56,27 +63,6 @@ const TOML_LINK_LINE = /^\s*brief\s*=\s*"([A-Za-z0-9-]+)"\s*$/;
 const STATUS_LINE =
   /^Status: (proposed|decided|superseded)\b(.*)· rubric v\d+\s*$/;
 const SUPERSEDED_BY = /· superseded by ([a-z0-9]+(?:-[a-z0-9]+)*)/;
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
-
-/** Line indexes outside fenced code blocks. */
-export function unfenced(lines: string[]): number[] {
-  const open: { char: string; length: number }[] = [];
-  const kept: number[] = [];
-  lines.forEach((line, index) => {
-    const fence = FENCE.exec(line)?.[1];
-    if (fence !== undefined) {
-      const current = open[0];
-      if (current === undefined)
-        open.push({ char: fence[0] ?? "`", length: fence.length });
-      else if (fence[0] === current.char && fence.length >= current.length)
-        open.pop();
-      return;
-    }
-    if (open.length === 0) kept.push(index);
-  });
-  return kept;
-}
-
 /** Indexes of a leading `+++` TOML front-matter block's body lines. */
 function tomlFrontMatter(lines: string[]): Set<number> {
   if (lines[0]?.trim() !== "+++") return new Set();
@@ -232,12 +218,38 @@ function renderTicket(ticket: GateTicket): string[] {
   ];
 }
 
+/** Approved controls a ticket may touch without keeping their design. */
+function uncovered(ticket: GateTicket): number {
+  return (ticket.approvedControls ?? []).filter((match) => !match.covered)
+    .length;
+}
+
+export function uncoveredApprovedControls(result: GateResult): number {
+  return result.tickets.reduce((sum, ticket) => sum + uncovered(ticket), 0);
+}
+
+function renderApproved(ticket: GateTicket): string[] {
+  if (uncovered(ticket) === 0) return [];
+  return [
+    `Warning: ${ticket.path} may touch approved controls.`,
+    ...renderApprovedControls(ticket.approvedControls, "  "),
+  ];
+}
+
 /** Human output; empty when every ticket passes, so a hook stays silent. */
 export function renderGate(result: GateResult): string {
-  if (result.warnings === 0) return "";
+  if (result.warnings === 0 && uncoveredApprovedControls(result) === 0)
+    return "";
   return [
-    ...result.tickets.flatMap(renderTicket),
-    `${result.warnings} of ${result.tickets.length} ticket(s) need a decided brief.`,
+    ...result.tickets.flatMap((ticket) => [
+      ...renderTicket(ticket),
+      ...renderApproved(ticket),
+    ]),
+    ...(result.warnings > 0
+      ? [
+          `${result.warnings} of ${result.tickets.length} ticket(s) need a decided brief.`,
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -253,6 +265,9 @@ export function gateJson(result: GateResult): GateResult {
       ...(ticket.triage === undefined ? {} : { triage: ticket.triage }),
       ...(ticket.message === undefined ? {} : { message: ticket.message }),
       ...(ticket.next === undefined ? {} : { next: ticket.next }),
+      ...(ticket.approvedControls === undefined
+        ? {}
+        : { approvedControls: ticket.approvedControls }),
     })),
   };
 }

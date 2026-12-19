@@ -401,7 +401,8 @@ const PAGES = {
   "/": () => ({
     title: "Overview",
     body: `<div class="kpis"><div><span>Revenue this week</span><strong>$18,420</strong></div><div><span>Open orders</span><strong>37</strong></div><div><span>Low stock</span><strong>6 items</strong></div></div>
-<section class="card card--welcome"><h2>Welcome back</h2><p>Use the navigation to manage the catalog, orders, customers, billing and your team. Reports refresh on demand.</p></section>`,
+<section class="card card--welcome"><h2>Welcome back</h2><p>Use the navigation to manage the catalog, orders, customers, billing and your team. Reports refresh on demand.</p></section>
+<section class="card card--shipping"><h2>Shipping status</h2><p>Order #48300 <span class="status status--fixed">Ships today</span></p><p>Order #48301 <span class="status status--flexible">Ships today</span></p></section>`,
   }),
   "/catalog": () => ({
     title: "Catalog",

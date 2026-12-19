@@ -21,46 +21,152 @@
 // gate, can rewrite the finding-name registry, so it shares the gate's
 // clean-tree check and restores the registry afterwards: finalize refuses to
 // publish a build whose worktree is dirty.
-import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+//
+// Every non-zero exit ends with one closing line on stderr,
+// `<step>: failed (exit <n>): <reason>`, quoting the CLI's own reason when it
+// printed one (the child's stderr is teed, not just inherited). The finalize
+// runner records only the exit code and discards the output, so the same line
+// is also appended, with time, branch and head, to
+// `<git common dir>/idiom/site-gate/failures.log` (untracked, shared by every
+// worktree, next to the base cache). Writing that log never changes the exit.
+// A tracked .idiom/ refusal names the changed files.
+import { execFile, spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildLocalCli, repositoryRoot } from "./idiom-local.mjs";
 
 export const gateArguments = ["check", "--gate", "--fail-on", "major"];
 
-const spawnStatus = (command, args, options) =>
+const REASON_LIMIT = 300;
+const TAIL_LIMIT = 16_000;
+
+const oneLine = (text) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > REASON_LIMIT
+    ? `${line.slice(0, REASON_LIMIT - 1)}…`
+    : line;
+};
+
+// The CLI can print notices and a `Fix:` line after its headline, so the
+// reason is the last recognised headline, else the last line that is not a
+// `Fix:` hint.
+export function reasonFromStderr(text) {
+  const lines = String(text ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const headline = lines.findLast((line) =>
+    /^(idiom: |Error: |FAILED )/.test(line),
+  );
+  const fallback = lines.findLast((line) => !line.startsWith("Fix:"));
+  const reason = headline ?? fallback;
+  return reason === undefined ? undefined : oneLine(reason);
+}
+
+// Tees the child's stderr so progress still streams while the tail is kept
+// for the closing reason line. Resolves on close, when the tail is complete.
+export const spawnStatus = (command, args, options) =>
   new Promise((done) => {
+    let tail = "";
     const child = spawn(command, args, {
       cwd: repositoryRoot,
-      stdio: "inherit",
+      stdio: ["inherit", "inherit", "pipe"],
       ...options,
     });
-    child.on("exit", (code, signal) =>
-      done({ status: code ?? (signal ? 1 : 0) }),
+    child.stderr?.on("data", (chunk) => {
+      process.stderr.write(chunk);
+      tail = (tail + chunk.toString()).slice(-TAIL_LIMIT);
+    });
+    child.on("close", (code, signal) =>
+      done({
+        status: code ?? (signal ? 1 : 0),
+        reason: reasonFromStderr(tail),
+      }),
     );
-    child.on("error", () => done({ status: 1 }));
+    child.on("error", (error) =>
+      done({ status: 1, reason: oneLine(String(error?.message ?? error)) }),
+    );
   });
+
+// Trimmed stdout of a git command in this checkout; "" on any failure.
+const readGit = (args) =>
+  new Promise((done) => {
+    execFile("git", args, { cwd: repositoryRoot }, (error, stdout) =>
+      done(error ? "" : String(stdout).trim()),
+    );
+  });
+
+// Appends one line to <git common dir>/idiom/site-gate/failures.log. Never
+// throws: the log is evidence, not part of the verdict.
+export async function appendFailure(line, read = readGit) {
+  try {
+    const common = await read(["rev-parse", "--git-common-dir"]);
+    if (!common) return;
+    const directory = join(
+      resolve(repositoryRoot, common),
+      "idiom",
+      "site-gate",
+    );
+    mkdirSync(directory, { recursive: true });
+    appendFileSync(join(directory, "failures.log"), `${line}\n`);
+  } catch {
+    // An unwritable log must not change the exit code.
+  }
+}
+
+async function finish(step, status, reason, { log, read, record }) {
+  if (status === 0) return status;
+  const why = reason ?? "no reason was recorded";
+  log(`${step}: failed (exit ${status}): ${why}`);
+  try {
+    const branch =
+      (await read(["rev-parse", "--abbrev-ref", "HEAD"])) || "unknown";
+    const head = (await read(["rev-parse", "--short", "HEAD"])) || "unknown";
+    await record(
+      `${new Date().toISOString()} ${step} ${branch} ${head} exit ${status}: ${why}`,
+    );
+  } catch {
+    // Logging never changes the exit code.
+  }
+  return status;
+}
 
 // Check the index and worktree separately: a staged change can be undone in
 // the worktree while still differing in the index (and checkout uses it).
-async function trackedIdiomClean(run, log, step) {
+// Returns undefined when clean, else the refusal reason (already logged).
+async function trackedIdiomDirty(run, read, log, step) {
   for (const args of [
     ["diff", "--quiet", "--", ".idiom"],
     ["diff", "--cached", "--quiet", "--", ".idiom"],
   ]) {
     const { status } = await run("git", args).catch(() => ({ status: 2 }));
-    if (status !== 0) {
-      log(
-        status === 1
-          ? `${step}: commit or stash tracked .idiom/ changes before running the ${step === "idiom-check" ? "gate" : "advance"} (exit 2)`
-          : `${step}: could not check tracked .idiom/ changes (exit 2)`,
-      );
-      return false;
+    if (status === 0) continue;
+    let reason = "could not check tracked .idiom/ changes";
+    if (status === 1) {
+      const what = step === "idiom-check" ? "gate" : "advance";
+      const files = [
+        ...new Set(
+          (
+            await Promise.all([
+              read(["diff", "--name-only", "--", ".idiom"]),
+              read(["diff", "--cached", "--name-only", "--", ".idiom"]),
+            ])
+          )
+            .flatMap((out) => out.split("\n"))
+            .map((file) => file.trim())
+            .filter(Boolean),
+        ),
+      ];
+      reason = files.length
+        ? `tracked .idiom/ files have uncommitted changes: ${files.join(", ")}; commit or stash them before running the ${what}`
+        : `commit or stash tracked .idiom/ changes before running the ${what}`;
     }
+    log(`${step}: ${reason} (exit 2)`);
+    return reason;
   }
-  return true;
+  return undefined;
 }
 
 async function restoreRegistry(run, log, step) {
@@ -74,46 +180,74 @@ async function restoreRegistry(run, log, step) {
   return false;
 }
 
+const RESTORE_FAILED = "could not restore tracked .idiom/finding-names.json";
+
+const withCli = (reason, cli) => (cli ? `${reason}: ${cli}` : reason);
+
+function gateReason({ status, reason }) {
+  if (status === 1)
+    return withCli(
+      "the gate found findings at or above major, or the check failed",
+      reason,
+    );
+  if (status === 2) return withCli("the gate could not run", reason);
+  return withCli(`idiom check --gate exited ${status}`, reason);
+}
+
 export async function runSiteGate({
   build = buildLocalCli,
   run = spawnStatus,
   log = (line) => console.error(line),
+  read = readGit,
+  record = (line) => appendFailure(line, read),
 } = {}) {
-  if (!(await trackedIdiomClean(run, log, "idiom-check"))) return 2;
+  const step = "idiom-check";
+  const end = (status, reason) =>
+    finish(step, status, reason, { log, read, record });
+  const dirty = await trackedIdiomDirty(run, read, log, step);
+  if (dirty) return end(2, dirty);
   let built;
   try {
     built = await build();
   } catch (error) {
-    log(`idiom-check: could not build the CLI (${error?.message ?? error})`);
-    return 2;
+    const reason = `could not build the CLI (${error?.message ?? error})`;
+    log(`${step}: ${reason}`);
+    return end(2, reason);
   }
   let status = 2;
+  let reason;
   try {
     log(
       `idiom-check: idiom check --gate --fail-on major (this checkout's CLI, built out of tree: ${built.cli}${built.engine ? `, engine ${built.engine}` : ""})`,
     );
     const gate = () => run(process.execPath, [built.cli, ...gateArguments]);
-    status = (await gate()).status;
-    if (status === 3) {
+    let result = await gate();
+    if (result.status === 3) {
       log("idiom-check: review deferred (busy host, exit 3); retrying once");
-      status = (await gate()).status;
-      if (status === 3) {
+      result = await gate();
+      if (result.status === 3) {
         log(
           'warning: idiom-check deferred twice on a busy host; passing without a site verdict. Rerun "node scripts/idiom-local.mjs check --gate --fail-on major" on an idle host.',
         );
-        status = 0;
+        result = { status: 0 };
       }
     }
+    status = result.status;
+    if (status !== 0) reason = gateReason(result);
   } finally {
     try {
       await built.cleanup();
     } catch {
       // A leftover temp directory is harmless.
     }
-    if (!(await restoreRegistry(run, log, "idiom-check")) && status === 0)
-      status = 1;
+    if (!(await restoreRegistry(run, log, step))) {
+      if (status === 0) {
+        status = 1;
+        reason = RESTORE_FAILED;
+      } else reason = `${reason ?? "the gate failed"}; also ${RESTORE_FAILED}`;
+    }
   }
-  return status;
+  return end(status, reason);
 }
 
 // Order matters: advancing the main tip after this build's head would see the
@@ -127,25 +261,43 @@ export async function runSiteAdvance({
   build = buildLocalCli,
   run = spawnStatus,
   log = (line) => console.error(line),
+  read = readGit,
+  record = (line) => appendFailure(line, read),
 } = {}) {
-  if (!(await trackedIdiomClean(run, log, "idiom-advance"))) return 2;
+  const step = "idiom-advance";
+  const end = (status, reason) =>
+    finish(step, status, reason, { log, read, record });
+  const dirty = await trackedIdiomDirty(run, read, log, step);
+  if (dirty) return end(2, dirty);
   let built;
   try {
     built = await build();
   } catch (error) {
-    log(`idiom-advance: could not build the CLI (${error?.message ?? error})`);
-    return 2;
+    const reason = `could not build the CLI (${error?.message ?? error})`;
+    log(`${step}: ${reason}`);
+    return end(2, reason);
   }
   let status = 0;
+  const failures = [];
   try {
     for (const args of advanceRuns) {
+      const command = `idiom ${args.join(" ")}`;
       log(
-        `idiom-advance: idiom ${args.join(" ")} (this checkout's CLI${built.engine ? `, engine ${built.engine}` : ""})`,
+        `idiom-advance: ${command} (this checkout's CLI${built.engine ? `, engine ${built.engine}` : ""})`,
       );
       const result = await run(process.execPath, [built.cli, ...args]).catch(
-        () => ({ status: 1 }),
+        (error) => ({
+          status: 1,
+          threw: oneLine(String(error?.message ?? error)),
+        }),
       );
-      if (result.status !== 0 && status === 0) status = result.status;
+      if (result.status === 0) continue;
+      if (status === 0) status = result.status;
+      failures.push(
+        result.threw === undefined
+          ? withCli(`${command} failed (exit ${result.status})`, result.reason)
+          : `could not run ${command} (${result.threw})`,
+      );
     }
   } finally {
     try {
@@ -153,10 +305,14 @@ export async function runSiteAdvance({
     } catch {
       // A leftover temp directory is harmless.
     }
-    if (!(await restoreRegistry(run, log, "idiom-advance")) && status === 0)
-      status = 1;
+    if (!(await restoreRegistry(run, log, step))) {
+      if (status === 0) status = 1;
+      failures.push(
+        failures.length ? `also ${RESTORE_FAILED}` : RESTORE_FAILED,
+      );
+    }
   }
-  return status;
+  return end(status, failures.join("; ") || undefined);
 }
 
 if (

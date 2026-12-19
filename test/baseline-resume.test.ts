@@ -31,6 +31,7 @@ import { flowSchema } from "../src/schemas/flow.js";
 import { validateProject } from "../src/validation.js";
 import { freePort } from "./doctor-support.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 const SERVER = join(
   import.meta.dirname,
@@ -123,6 +124,7 @@ async function fixtureProject(options: {
         description: state.id,
         url: state.url,
         expect: state.missing ? { selectorPresent: ["#missing"] } : {},
+        loadingSettleMs: STATIC_LOADING_SETTLE_MS,
       })),
     }),
   );

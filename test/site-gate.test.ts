@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 // @ts-expect-error The site gate is a dependency-free Node module.
-import { runSiteAdvance, runSiteGate } from "../scripts/site-gate.mjs";
+import * as siteGate from "../scripts/site-gate.mjs";
 
 const cli = "/x/dist/cli.js";
 
@@ -33,7 +33,13 @@ async function trackedProject() {
   return { root, git, decisions, registry, original };
 }
 
-function harness(statuses: number[], restoreStatus = 0) {
+type Outcome = number | { status: number; reason?: string };
+
+// A temp repo's git, for the reads a real-git test needs.
+const readIn = (root: string) => async (args: string[]) =>
+  spawnSync("git", args, { cwd: root, encoding: "utf8" }).stdout.trim();
+
+function harness(statuses: Outcome[], restoreStatus = 0) {
   const cleanup = vi.fn(async () => {});
   const calls: { command: string; args: string[] }[] = [];
   const lines: string[] = [];
@@ -42,21 +48,35 @@ function harness(statuses: number[], restoreStatus = 0) {
     calls.push({ command, args });
     if (command === "git")
       return { status: args[0] === "checkout" ? restoreStatus : 0 };
-    return { status: queue.shift() ?? 0 };
+    const next = queue.shift() ?? 0;
+    return typeof next === "number" ? { status: next } : next;
   });
+  const record = vi.fn(async (_line: string) => {});
   return {
     cleanup,
     calls,
     lines,
     gateCalls: () => calls.filter((call) => call.command !== "git"),
     restoreCalls: () => calls.filter((call) => call.args[0] === "checkout"),
+    record,
     options: {
       build: async () => ({ cli, cleanup }),
       run,
       log: (line: string) => lines.push(line),
+      read: async (args: string[]) =>
+        args.includes("--abbrev-ref") ? "ab/test" : "abc1234",
+      record,
     },
   };
 }
+
+const {
+  appendFailure,
+  reasonFromStderr,
+  runSiteAdvance,
+  runSiteGate,
+  spawnStatus,
+} = siteGate;
 
 describe("site gate", () => {
   test.each([
@@ -160,7 +180,10 @@ describe("site gate", () => {
           status: spawnSync(command, args, { cwd: root }).status,
         }));
 
-        expect(await runSiteGate({ build, run, log })).toBe(2);
+        const record = vi.fn();
+        expect(
+          await runSiteGate({ build, run, log, read: readIn(root), record }),
+        ).toBe(2);
         expect(build).not.toHaveBeenCalled();
         expect(run.mock.calls.every(([command]) => command === "git")).toBe(
           true,
@@ -193,7 +216,9 @@ describe("site gate", () => {
         }
         return { status: spawnSync(command, args, { cwd: root }).status };
       };
-      expect(await runSiteGate({ ...gate.options, run })).toBe(0);
+      expect(
+        await runSiteGate({ ...gate.options, run, read: readIn(root) }),
+      ).toBe(0);
       expect(gate.cleanup).toHaveBeenCalledOnce();
       expect(await readFile(registry, "utf8")).toBe("{}\n");
       expect(await readFile(decisions, "utf8")).toBe(edited);
@@ -281,7 +306,9 @@ describe("idiom-advance", () => {
         }
         return { status: spawnSync(command, args, { cwd: root }).status };
       };
-      expect(await runSiteAdvance({ ...h.options, run })).toBe(0);
+      expect(
+        await runSiteAdvance({ ...h.options, run, read: readIn(root) }),
+      ).toBe(0);
       expect(await readFile(registry, "utf8")).toBe("{}\n");
       expect(git(["status", "--porcelain"])).toBe("");
     } finally {
@@ -299,18 +326,298 @@ describe("idiom-advance", () => {
       const run = vi.fn(async (command: string, args: string[]) => ({
         status: spawnSync(command, args, { cwd: root }).status,
       }));
-      expect(await runSiteAdvance({ build, run, log })).toBe(2);
+      const record = vi.fn();
+      expect(
+        await runSiteAdvance({ build, run, log, read: readIn(root), record }),
+      ).toBe(2);
       expect(build).not.toHaveBeenCalled();
       expect(run.mock.calls.some(([, args]) => args[0] === "checkout")).toBe(
         false,
       );
       expect(log).toHaveBeenCalledWith(
-        expect.stringContaining("idiom-advance: commit or stash"),
+        expect.stringMatching(/^idiom-advance: .*commit or stash/),
       );
       expect(await readFile(decisions, "utf8")).toBe(edited);
       expect(git(["diff", "--name-only"])).toBe(".idiom/decisions.jsonl\n");
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("site-gate failure reasons", () => {
+  const last = (lines: string[]) => lines.at(-1) ?? "";
+
+  test("reasonFromStderr picks the CLI headline over trailing notices and Fix lines", () => {
+    expect(
+      reasonFromStderr(
+        "Probe 1/4\nidiom: baseline advance failed: 1 tuple(s) failed\nnotice: cache kept\nFix: rerun on an idle host\n",
+      ),
+    ).toBe("idiom: baseline advance failed: 1 tuple(s) failed");
+    expect(reasonFromStderr("progress\nsomething broke\nFix: do x")).toBe(
+      "something broke",
+    );
+    expect(reasonFromStderr("")).toBeUndefined();
+    expect(reasonFromStderr(`idiom: ${"x".repeat(500)}`)?.length).toBe(300);
+  });
+
+  const failed = /^idiom-check: failed \(exit (\d+)\): /;
+  test.each<[string, Outcome[], number, number, string]>([
+    [
+      "CLI 1",
+      [{ status: 1, reason: "idiom: 2 major" }],
+      0,
+      1,
+      "found findings at or above major, or the check failed: idiom: 2 major",
+    ],
+    [
+      "CLI 2",
+      [{ status: 2, reason: "idiom: no server" }],
+      0,
+      2,
+      "the gate could not run: idiom: no server",
+    ],
+    ["deferred then 1", [3, 1], 0, 1, "found findings at or above major"],
+    [
+      "deferred then 2",
+      [3, { status: 2, reason: "Error: boom" }],
+      0,
+      2,
+      "the gate could not run: Error: boom",
+    ],
+    ["unexpected code", [4], 0, 4, "idiom check --gate exited 4"],
+    [
+      "restore fails after a pass",
+      [0],
+      1,
+      1,
+      "could not restore tracked .idiom/finding-names.json",
+    ],
+    [
+      "restore fails after a failure",
+      [{ status: 2, reason: "idiom: x" }],
+      1,
+      2,
+      "the gate could not run: idiom: x; also could not restore",
+    ],
+  ])(
+    "gate %s ends with one reason line",
+    async (_name, statuses, restore, code, reason) => {
+      const gate = harness(statuses, restore);
+      expect(await runSiteGate(gate.options)).toBe(code);
+      expect(last(gate.lines)).toMatch(failed);
+      expect(last(gate.lines)).toContain(`(exit ${code}): `);
+      expect(last(gate.lines)).toContain(reason);
+      expect(gate.record).toHaveBeenCalledOnce();
+      const line = String(gate.record.mock.lastCall?.[0]);
+      expect(line).toContain(`idiom-check ab/test abc1234 exit ${code}: `);
+      expect(line).toContain(reason);
+    },
+  );
+
+  test("gate setup failures end with one reason line", async () => {
+    const built = harness([0]);
+    expect(
+      await runSiteGate({
+        ...built.options,
+        build: async () => {
+          throw new Error("tsup failed");
+        },
+      }),
+    ).toBe(2);
+    expect(last(built.lines)).toBe(
+      "idiom-check: failed (exit 2): could not build the CLI (tsup failed)",
+    );
+    const git = harness([0]);
+    expect(
+      await runSiteGate({ ...git.options, run: async () => ({ status: 128 }) }),
+    ).toBe(2);
+    expect(last(git.lines)).toBe(
+      "idiom-check: failed (exit 2): could not check tracked .idiom/ changes",
+    );
+    expect(built.record).toHaveBeenCalledOnce();
+    expect(git.record).toHaveBeenCalledOnce();
+  });
+
+  test.each([[[0]], [[3, 0]], [[3, 3]]])(
+    "gate %j passes with no reason line and no log",
+    async (statuses) => {
+      const gate = harness(statuses);
+      expect(await runSiteGate(gate.options)).toBe(0);
+      expect(gate.lines.join("\n")).not.toMatch(/failed \(exit/);
+      expect(gate.record).not.toHaveBeenCalled();
+    },
+  );
+
+  test("advance names both failed runs, main tip first", async () => {
+    const h = harness([
+      { status: 1, reason: "idiom: fetch failed" },
+      { status: 2, reason: "idiom: 1 tuple(s) failed: rules/desktop/light" },
+    ]);
+    expect(await runSiteAdvance(h.options)).toBe(1);
+    expect(last(h.lines)).toBe(
+      "idiom-advance: failed (exit 1): idiom baseline advance --fetch failed (exit 1): idiom: fetch failed; idiom baseline advance --target HEAD failed (exit 2): idiom: 1 tuple(s) failed: rules/desktop/light",
+    );
+    expect(h.record).toHaveBeenCalledOnce();
+  });
+
+  test("advance quotes the CLI reason for a head-only failure", async () => {
+    const h = harness([
+      0,
+      { status: 2, reason: "idiom: 1 tuple(s) failed: rules/desktop/light" },
+    ]);
+    expect(await runSiteAdvance(h.options)).toBe(2);
+    expect(last(h.lines)).toBe(
+      "idiom-advance: failed (exit 2): idiom baseline advance --target HEAD failed (exit 2): idiom: 1 tuple(s) failed: rules/desktop/light",
+    );
+  });
+
+  test("advance setup, child and restore failures end with one reason line", async () => {
+    const built = harness([]);
+    expect(
+      await runSiteAdvance({
+        ...built.options,
+        build: async () => {
+          throw new Error("tsup exited with 1");
+        },
+      }),
+    ).toBe(2);
+    expect(last(built.lines)).toBe(
+      "idiom-advance: failed (exit 2): could not build the CLI (tsup exited with 1)",
+    );
+
+    const git = harness([]);
+    expect(
+      await runSiteAdvance({
+        ...git.options,
+        run: async () => ({ status: 128 }),
+      }),
+    ).toBe(2);
+    expect(last(git.lines)).toBe(
+      "idiom-advance: failed (exit 2): could not check tracked .idiom/ changes",
+    );
+
+    const threw = harness([]);
+    const run = async (command: string) => {
+      if (command === "git") return { status: 0 };
+      throw new Error("spawn EAGAIN");
+    };
+    expect(await runSiteAdvance({ ...threw.options, run })).toBe(1);
+    expect(last(threw.lines)).toBe(
+      "idiom-advance: failed (exit 1): could not run idiom baseline advance --fetch (spawn EAGAIN); could not run idiom baseline advance --target HEAD (spawn EAGAIN)",
+    );
+
+    const restore = harness([0, 0], 1);
+    expect(await runSiteAdvance(restore.options)).toBe(1);
+    expect(last(restore.lines)).toBe(
+      "idiom-advance: failed (exit 1): could not restore tracked .idiom/finding-names.json",
+    );
+
+    const pass = harness([0, 0]);
+    expect(await runSiteAdvance(pass.options)).toBe(0);
+    expect(pass.record).not.toHaveBeenCalled();
+    expect(pass.lines.join("\n")).not.toMatch(/failed \(exit/);
+  });
+
+  test.each([
+    ["gate", runSiteGate, "the gate"],
+    ["advance", runSiteAdvance, "the advance"],
+  ] as const)(
+    "the %s refusal names every changed tracked .idiom file",
+    async (_name, runner, what) => {
+      const { root, git, decisions, registry } = await trackedProject();
+      try {
+        await writeFile(decisions, '{"reason":"unstaged"}\n');
+        await writeFile(registry, '{"staged":true}\n');
+        git(["add", ".idiom/finding-names.json"]);
+        const build = vi.fn();
+        const record = vi.fn();
+        const lines: string[] = [];
+        const run = vi.fn(async (command: string, args: string[]) => ({
+          status: spawnSync(command, args, { cwd: root }).status,
+        }));
+        expect(
+          await runner({
+            build,
+            run,
+            log: (line: string) => lines.push(line),
+            read: readIn(root),
+            record,
+          }),
+        ).toBe(2);
+        expect(build).not.toHaveBeenCalled();
+        expect(run.mock.calls.some(([, args]) => args[0] === "checkout")).toBe(
+          false,
+        );
+        const reason = `tracked .idiom/ files have uncommitted changes: .idiom/decisions.jsonl, .idiom/finding-names.json; commit or stash them before running ${what}`;
+        expect(lines.at(-1)).toContain(`failed (exit 2): ${reason}`);
+        expect(String(record.mock.lastCall?.[0])).toContain(reason);
+        expect(await readFile(decisions, "utf8")).toBe(
+          '{"reason":"unstaged"}\n',
+        );
+        expect(git(["diff", "--cached", "--name-only"])).toBe(
+          ".idiom/finding-names.json\n",
+        );
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("the failure log lands under the git common dir; an unusable one changes nothing", async () => {
+    const { root } = await trackedProject();
+    try {
+      const read = readIn(root);
+      const common = await read(["rev-parse", "--absolute-git-dir"]);
+      const h = harness([{ status: 2, reason: "idiom: no server" }]);
+      const options = {
+        ...h.options,
+        read: async (args: string[]) =>
+          args.includes("--git-common-dir") ? common : read(args),
+        record: (line: string) => appendFailure(line, options.read),
+      };
+      expect(await runSiteGate(options)).toBe(2);
+      const log = (
+        await readFile(join(common, "idiom/site-gate/failures.log"), "utf8")
+      ).split("\n");
+      expect(log).toHaveLength(2);
+      expect(log[0]).toMatch(
+        /^\S+ idiom-check \S+ [0-9a-f]+ exit 2: the gate could not run: idiom: no server$/,
+      );
+      expect(log[1]).toBe("");
+
+      for (const dir of ["", join(common, "HEAD")]) {
+        const broken = harness([1]);
+        const readBroken = async () => dir;
+        expect(
+          await runSiteGate({
+            ...broken.options,
+            read: readBroken,
+            record: (line: string) => appendFailure(line, readBroken),
+          }),
+        ).toBe(1);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("spawnStatus tees stderr and keeps the closing reason", async () => {
+    const write = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation(() => true);
+    try {
+      expect(
+        await spawnStatus(process.execPath, [
+          "-e",
+          'console.error("idiom: it broke"); console.error("Fix: rerun"); process.exit(2)',
+        ]),
+      ).toEqual({ status: 2, reason: "idiom: it broke" });
+      expect(
+        write.mock.calls.map(([chunk]) => String(chunk)).join(""),
+      ).toContain("Fix: rerun");
+    } finally {
+      write.mockRestore();
     }
   });
 });

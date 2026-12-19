@@ -2,6 +2,7 @@ import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tupleCoordinateKey } from "../baseline/coordinate.js";
 import { temporalAction } from "../checks/temporal-evidence.js";
+import { textSettingOf } from "../checks/text-settings.js";
 import type {
   ChecksConfig,
   CheckTuple,
@@ -133,6 +134,13 @@ function deterministicFinding(options: {
       : {}),
   });
   const evidenceTuples = candidate.evidenceTuples ?? [tuple];
+  // A text-setting finding shows the page under its setting, never the
+  // default screenshot, where the breakage is absent.
+  const textSetting = textSettingOf(candidate.verification.params);
+  const textSettingShot =
+    textSetting === undefined
+      ? undefined
+      : tuple.textSettingScreenshots?.[textSetting];
   return {
     selectorHint: candidate.selectorHint,
     stableOrder: options.stableOrder,
@@ -169,23 +177,30 @@ function deterministicFinding(options: {
       confidence: 1,
       rule: candidate.rule,
       evidence: {
-        screenshots: [
-          ...new Set(
-            evidenceTuples.flatMap((evidence) =>
-              evidence.screenshotPath === undefined
-                ? []
-                : [
-                    evidence.screenshotPath,
-                    ...(evidence.design?.screenshotPath
-                      ? [evidence.design.screenshotPath]
-                      : []),
-                  ],
-            ),
-          ),
-        ],
+        screenshots: textSetting
+          ? textSettingShot === undefined
+            ? []
+            : [textSettingShot]
+          : [
+              ...new Set(
+                evidenceTuples.flatMap((evidence) =>
+                  evidence.screenshotPath === undefined
+                    ? []
+                    : [
+                        evidence.screenshotPath,
+                        ...(evidence.design?.screenshotPath
+                          ? [evidence.design.screenshotPath]
+                          : []),
+                      ],
+                ),
+              ),
+            ],
         ...(candidate.designDrift === undefined
           ? {}
           : { designDrift: candidate.designDrift }),
+        ...(candidate.approvedLook === undefined
+          ? {}
+          : { approvedLook: candidate.approvedLook }),
         artifacts: [
           ...new Set(
             evidenceTuples.flatMap((evidence) => evidence.artifactPaths),

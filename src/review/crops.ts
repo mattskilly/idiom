@@ -1,8 +1,15 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PNG } from "pngjs";
+import { approvedDirectory } from "../approved/store.js";
 import { screenshotScale } from "../capture/media-bands.js";
-import type { CheckTuple, ObservationArtifact, Rect } from "../checks/types.js";
+import { textSettingOf } from "../checks/text-settings.js";
+import {
+  type CheckTuple,
+  type ObservationArtifact,
+  pendingPhasesOf,
+  type Rect,
+} from "../checks/types.js";
 import { tupleDesigns } from "../design/evidence.js";
 import type { LoadedDesign } from "../design/types.js";
 import type { Finding } from "../schemas/finding.js";
@@ -104,6 +111,8 @@ export async function cropToFile(options: {
   rect: Rect;
   padding: number;
   relativePath: string;
+  /** Where `relativePath` is written; the run directory when absent. */
+  outputDirectory?: string | undefined;
 }): Promise<boolean> {
   const screenshotPath = join(options.runDirectory, options.screenshotPath);
   if (!options.images.has(screenshotPath)) {
@@ -133,7 +142,10 @@ export async function cropToFile(options: {
   const { x, y, width, height } = bounds;
   const crop = new PNG({ width, height });
   PNG.bitblt(image, crop, x, y, width, height, 0, 0);
-  const target = join(options.runDirectory, options.relativePath);
+  const target = join(
+    options.outputDirectory ?? options.runDirectory,
+    options.relativePath,
+  );
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, PNG.sync.write(crop));
   return true;
@@ -149,6 +161,10 @@ export async function attachCrops(
   runDirectory: string,
   findings: Finding[],
   tuples: CheckTuple[],
+  options: {
+    /** Where `.idiom/approved/` is read from, for approved-look crops. */
+    projectDirectory?: string | undefined;
+  } = {},
 ): Promise<Finding[]> {
   const decoded = new Map<string, PNG | undefined>();
   const result: Finding[] = [];
@@ -160,6 +176,18 @@ export async function attachCrops(
         (finding.colorScheme === undefined ||
           candidate.colorScheme === finding.colorScheme),
     );
+    if (finding.evidence.approvedLook && tuple) {
+      result.push(
+        await approvedLookCrops(
+          runDirectory,
+          finding,
+          tuple,
+          decoded,
+          options.projectDirectory,
+        ),
+      );
+      continue;
+    }
     if (finding.evidence.designDrift && tuple) {
       const drift = finding.evidence.designDrift;
       const crops: NonNullable<typeof drift.crops> = [];
@@ -270,11 +298,83 @@ export async function attachCrops(
       });
       continue;
     }
+    const pending = pendingCropSource(finding, tuple);
+    if (pending !== "not-pending") {
+      // Cropping the finished state's image would show the wrong state.
+      if (pending === undefined) {
+        result.push(finding);
+        continue;
+      }
+      // A before | during pair when the rest page was screenshotted (every
+      // state since file-485; older captures get the during crop alone).
+      const cut = async (
+        side: PendingCropSide,
+        suffix: string,
+      ): Promise<string | undefined> => {
+        const relativePath = join(
+          dirname(side.screenshotPath),
+          "crops",
+          `${finding.fingerprint.slice(0, 16)}${suffix}.png`,
+        );
+        const written = await cropToFile({
+          runDirectory,
+          screenshotPath: side.screenshotPath,
+          images: decoded,
+          viewportWidth: side.observation.viewport.width,
+          viewport: {
+            ...side.observation.viewport,
+            documentWidth: side.observation.document.scrollWidth,
+          },
+          scale: screenshotPlacement(side.observation).scale,
+          rect: side.rect,
+          padding,
+          relativePath,
+        });
+        return written ? relativePath : undefined;
+      };
+      const crops = [
+        pending.before === undefined
+          ? undefined
+          : await cut(pending.before, "-before"),
+        await cut(pending.during, ""),
+      ].filter((path): path is string => path !== undefined);
+      result.push(
+        crops.length === 0
+          ? finding
+          : {
+              ...finding,
+              evidence: {
+                ...finding.evidence,
+                screenshots: [
+                  ...finding.evidence.screenshots.filter(
+                    (path) => !crops.includes(path),
+                  ),
+                  ...crops,
+                ],
+              },
+            },
+      );
+      continue;
+    }
+    // A text-setting finding is cropped from the page under its setting;
+    // the default screenshot does not show the breakage.
+    const textSetting = textSettingCropSource(finding, tuple);
+    if (textSetting === undefined) {
+      result.push(finding);
+      continue;
+    }
+    const screenshotPath =
+      textSetting === "not-text-setting"
+        ? tuple?.screenshotPath
+        : textSetting.screenshotPath;
+    const observations =
+      textSetting === "not-text-setting"
+        ? tuple?.observations
+        : textSetting.observation;
     const selectors = selectorsFor(finding);
     const measured = paramsRect(finding);
-    const observations = tuple?.observations;
     if (
-      tuple?.screenshotPath === undefined ||
+      screenshotPath === undefined ||
       observations === undefined ||
       (selectors.length === 0 && measured === undefined)
     ) {
@@ -298,13 +398,13 @@ export async function attachCrops(
       continue;
     }
     const relativePath = join(
-      dirname(tuple.screenshotPath),
+      dirname(screenshotPath),
       "crops",
       `${finding.fingerprint.slice(0, 16)}.png`,
     );
     const written = await cropToFile({
       runDirectory,
-      screenshotPath: tuple.screenshotPath,
+      screenshotPath,
       images: decoded,
       viewportWidth: observations.viewport.width,
       viewport: {
@@ -334,4 +434,167 @@ export async function attachCrops(
     });
   }
   return result;
+}
+
+/**
+ * An approved-look finding's pair: the committed approved crop copied into
+ * the run, and the control as it looks now cut from the tuple screenshot.
+ * A side that cannot be produced is left out.
+ */
+async function approvedLookCrops(
+  runDirectory: string,
+  finding: Finding,
+  tuple: CheckTuple,
+  decoded: Map<string, PNG | undefined>,
+  projectDirectory: string | undefined,
+): Promise<Finding> {
+  const evidence = finding.evidence.approvedLook;
+  if (!evidence) return finding;
+  const crops: Array<{ label: "Approved" | "Now"; path: string }> = [];
+  const base = `${dirname(tuple.metadataPath)}/crops/${finding.fingerprint.slice(0, 16)}`;
+  if (projectDirectory !== undefined && evidence.approvedCrop !== undefined) {
+    const path = `${base}-approved.png`;
+    try {
+      const bytes = await readFile(
+        join(approvedDirectory(projectDirectory), evidence.approvedCrop),
+      );
+      await mkdir(dirname(join(runDirectory, path)), { recursive: true });
+      await writeFile(join(runDirectory, path), bytes);
+      crops.push({ label: "Approved", path });
+    } catch {
+      // The approved crop is evidence only; a missing file drops that side.
+    }
+  }
+  const observations = tuple.observations;
+  if (
+    evidence.rect !== undefined &&
+    tuple.screenshotPath !== undefined &&
+    observations !== undefined
+  ) {
+    const path = `${base}-now.png`;
+    const placement = screenshotPlacement(observations);
+    const selector = finding.verification.params?.selector;
+    if (
+      await cropToFile({
+        runDirectory,
+        screenshotPath: tuple.screenshotPath,
+        images: decoded,
+        viewportWidth: observations.viewport.width,
+        viewport: {
+          ...observations.viewport,
+          documentWidth: observations.document.scrollWidth,
+        },
+        scale: placement.scale,
+        rect:
+          typeof selector === "string"
+            ? placement.rect({ selector, rect: evidence.rect })
+            : evidence.rect,
+        padding: 8,
+        relativePath: path,
+      })
+    )
+      crops.push({ label: "Now", path });
+  }
+  return {
+    ...finding,
+    evidence: {
+      ...finding.evidence,
+      screenshots: [
+        ...new Set([
+          ...finding.evidence.screenshots,
+          ...crops.map((crop) => crop.path),
+        ]),
+      ],
+      approvedLook: { ...evidence, crops },
+    },
+  };
+}
+
+/** One side of a pending crop: screenshot, its observation, the element's rect there. */
+type PendingCropSide = {
+  screenshotPath: string;
+  observation: Extract<ObservationArtifact, { version: 2 }>;
+  rect: Rect;
+};
+
+/**
+ * Where a pending-phase state-jump finding is cropped from: the during side
+ * always (the pending screenshot, its observation, the element's pending
+ * rect), and the before side from the rest screenshot when one was taken,
+ * never from a `from` source. Undefined when the pending screenshot is
+ * unavailable; "not-pending" for every other finding.
+ */
+function pendingCropSource(
+  finding: Finding,
+  tuple: CheckTuple | undefined,
+):
+  | "not-pending"
+  | undefined
+  | { during: PendingCropSide; before?: PendingCropSide | undefined } {
+  const params = finding.verification.params ?? {};
+  if (finding.rule !== "idiom:state-jump" || params.phase !== "pending")
+    return "not-pending";
+  const stepIndex = params.stepIndex;
+  if (typeof stepIndex !== "number") return undefined;
+  const screenshotPath = tuple?.pendingScreenshots?.[String(stepIndex)];
+  const phase = pendingPhasesOf(tuple?.observations).find(
+    (candidate) => candidate.stepIndex === stepIndex,
+  );
+  if (screenshotPath === undefined || phase?.status !== "observed")
+    return undefined;
+  const sideRect = (side: unknown) =>
+    paramsRect({
+      ...finding,
+      verification: {
+        ...finding.verification,
+        params: {
+          rect:
+            typeof side === "object" && side !== null
+              ? (side as { rect?: unknown }).rect
+              : undefined,
+        },
+      },
+    });
+  const rect = sideRect(params.after);
+  if (rect === undefined) return undefined;
+  const during = { screenshotPath, observation: phase.observation, rect };
+  const restShot = tuple?.pendingRestScreenshots?.[String(stepIndex)];
+  const beforeRect = sideRect(params.before);
+  const before =
+    restShot === undefined ||
+    phase.rest === undefined ||
+    beforeRect === undefined
+      ? undefined
+      : { screenshotPath: restShot, observation: phase.rest, rect: beforeRect };
+  return { during, before };
+}
+
+/**
+ * Where a text-setting finding is cropped from: the setting's screenshot and
+ * its observation. Undefined when either is unavailable; "not-text-setting"
+ * for every other finding.
+ */
+function textSettingCropSource(
+  finding: Finding,
+  tuple: CheckTuple | undefined,
+):
+  | "not-text-setting"
+  | undefined
+  | {
+      screenshotPath: string;
+      observation: Extract<ObservationArtifact, { version: 2 }>;
+    } {
+  const setting = textSettingOf(finding.verification.params);
+  if (setting === undefined) return "not-text-setting";
+  const screenshotPath = tuple?.textSettingScreenshots?.[setting];
+  const observations = tuple?.observations;
+  const record =
+    observations?.version === 2
+      ? observations.textSettings?.find(
+          (candidate) => candidate.setting === setting,
+        )
+      : undefined;
+  if (screenshotPath === undefined || record?.status !== "observed")
+    return undefined;
+  return { screenshotPath, observation: record.observation };
 }

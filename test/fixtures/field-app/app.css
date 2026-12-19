@@ -423,3 +423,26 @@ th {
     transition-duration: 1ms !important;
   }
 }
+
+/* Text-setting pair: a status pill with a fixed box (clips once the user's
+   text spacing is applied, WCAG 1.4.12) and its flexible twin. */
+.status {
+  display: inline-block;
+  font-size: 0.8125rem;
+  border-radius: 999px;
+  background: #e8f3ec;
+  color: #1d4d2c;
+  vertical-align: middle;
+}
+.status--fixed {
+  width: 88px;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 8px;
+  overflow: hidden;
+  text-align: center;
+}
+.status--flexible {
+  min-height: 22px;
+  padding: 2px 8px;
+}

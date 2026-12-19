@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -32,9 +32,10 @@ import type { ObservationArtifact } from "../src/checks/types.js";
 import { initProject } from "../src/commands/init.js";
 import { loadCaptureRun } from "../src/review/artifacts.js";
 import { screenshotPlacement } from "../src/review/crops.js";
-import { flowSchema } from "../src/schemas/flow.js";
+import { flowSchema, webStateSchema } from "../src/schemas/flow.js";
 import { checksConfigSchema, projectSchema } from "../src/schemas/project.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 const project = projectSchema.parse({
   version: 1,
@@ -123,7 +124,8 @@ test("setup route redaction changes saved text while Chromium sees the private r
         port,
         env: {},
       },
-      capture: { ...project.capture, settleMs: 0 },
+      // The text-spacing pass stores nested observations to redact too.
+      capture: { ...project.capture, settleMs: 0, textSpacing: true },
       checks: { probe: { enabled: false } },
     });
     const flow = flowSchema.parse({
@@ -193,6 +195,18 @@ test("setup route redaction changes saved text while Chromium sees the private r
       expect(text, file).not.toContain("private-slug");
       expect(text, file).toContain("setup-stdout:derived");
     }
+    // Joined label text (<h1>private-slug</h1><p>Bold</p>) and nested
+    // text-setting observations included: no JSON file holds the segment.
+    const jsonFiles = (
+      await readdir(result.runDirectory, { recursive: true })
+    ).filter((file) => /\.jsonl?$/.test(file));
+    expect(jsonFiles.some((file) => file.endsWith("observations.json"))).toBe(
+      true,
+    );
+    for (const file of jsonFiles) {
+      const text = await readFile(join(result.runDirectory, file), "utf8");
+      expect(text, file).not.toContain("private-slug");
+    }
     // Route segments b and button are tag names: the markup stays parseable.
     const dom = await readFile(join(artifacts, "dom.html"), "utf8");
     expect(dom).toContain("<p><b>Bold</b></p>");
@@ -206,6 +220,9 @@ test("setup route redaction changes saved text while Chromium sees the private r
     const original = observationArtifactSchema.parse(raw.observations);
     if (saved.version !== 2 || original.version !== 2)
       throw new Error("expected v2 observations");
+    expect(
+      saved.textSettings?.some(({ status }) => status === "observed"),
+    ).toBe(true);
     expect(
       original.elements.some((element) => element.styles.display === "block"),
     ).toBe(true);
@@ -345,15 +362,31 @@ function withScrollbarSession<T extends object>(page: T) {
   });
 }
 
-test.each([undefined, 1234])(
-  "isolates each tuple, captures truthful artifacts, and reports every mismatch (screenshot timeout %s)",
-  async (screenshotTimeoutMs) => {
+test.each([
+  { screenshotTimeoutMs: undefined, tall: false, diagnostic: false },
+  { screenshotTimeoutMs: 1234, tall: false, diagnostic: false },
+  { screenshotTimeoutMs: undefined, tall: true, diagnostic: false },
+  { screenshotTimeoutMs: 30000, tall: true, diagnostic: false },
+  { screenshotTimeoutMs: undefined, tall: true, diagnostic: true },
+  { screenshotTimeoutMs: 30000, tall: true, diagnostic: true },
+])(
+  "captures truthful artifacts with timeout $screenshotTimeoutMs, tall $tall, diagnostic $diagnostic",
+  async ({ screenshotTimeoutMs, tall, diagnostic }) => {
     if (state === undefined) throw new Error("missing state");
+    const webState = webStateSchema.parse(state);
     const viewport = project.viewports[0];
     if (viewport === undefined) throw new Error("missing viewport");
     const handlers = new Map<string, (value: never) => void>();
     const screenshot = vi.fn(
-      async (_options: Parameters<Page["screenshot"]>[0]) => Buffer.from("png"),
+      async (options: Parameters<Page["screenshot"]>[0]) =>
+        tall
+          ? PNG.sync.write(
+              new PNG({
+                width: 1,
+                height: Math.round(options?.clip?.height ?? 1),
+              }),
+            )
+          : Buffer.from("png"),
     );
     const page = withScrollbarSession({
       on: vi.fn((event: string, handler: (value: never) => void) => {
@@ -369,12 +402,24 @@ test.each([undefined, 1234])(
         return { status: () => 404, url: () => "https://example.test/state" };
       }),
       waitForTimeout: vi.fn(async () => undefined),
+      off: vi.fn(),
+      url: () => "http://127.0.0.1:3001/state",
       locator: vi.fn((selector: string) => ({
+        waitFor: async () => {
+          throw new Error("fixture step failed");
+        },
         innerText: async () => "different text",
         count: async () => (selector === "#absent" ? 2 : 0),
       })),
       content: vi.fn(async () => "<html>captured</html>"),
-      evaluate: vi.fn(async () => observations),
+      evaluate: vi.fn(async (fn: unknown) => {
+        const source = String(fn);
+        if (source.length < 1000 && source.includes("window.devicePixelRatio"))
+          return { scale: 2, innerWidth: 390, innerHeight: 844 };
+        if (source.length < 1000 && source.includes("root.scrollWidth"))
+          return { width: 390, height: tall ? 16000 : 844 };
+        return observations;
+      }),
       screenshot,
       close: vi.fn(async () => undefined),
     });
@@ -402,7 +447,21 @@ test.each([undefined, 1234])(
     const session = await launcher();
     const result = await session.capture({
       project,
-      state: { ...state, screenshotTimeoutMs },
+      state: {
+        ...webState,
+        screenshotTimeoutMs,
+        ...(diagnostic
+          ? {
+              steps: [
+                {
+                  action: "waitFor" as const,
+                  selector: "#missing",
+                  state: "visible" as const,
+                },
+              ],
+            }
+          : {}),
+      },
       viewport,
       navigationUrl: "http://127.0.0.1:3001/state",
     });
@@ -417,7 +476,7 @@ test.each([undefined, 1234])(
       colorScheme: "dark",
       reducedMotion: "reduce",
     });
-    expect(page.waitForTimeout).toHaveBeenCalledWith(125);
+    if (!diagnostic) expect(page.waitForTimeout).toHaveBeenCalledWith(125);
     // State capture keeps today's scrollbar-free layout, set before navigating.
     expect(page.scrollbarSends).toHaveBeenCalledWith(
       "Emulation.setScrollbarsHidden",
@@ -431,37 +490,42 @@ test.each([undefined, 1234])(
       animations: "disabled",
       type: "png",
       timeout: expect.any(Number),
+      ...(tall ? { clip: { x: 0, y: 0, width: 390, height: 4096 } } : {}),
     });
+    expect(screenshot).toHaveBeenCalledTimes(tall ? 4 : 1);
     expect(page.goto).toHaveBeenCalledWith("http://127.0.0.1:3001/state", {
       timeout: 30000,
       waitUntil: "domcontentloaded",
     });
     const screenshotDeadline = screenshot.mock.calls[0]?.[0]?.timeout;
-    expect(screenshotDeadline).toBeLessThanOrEqual(
-      screenshotTimeoutMs ?? 30000,
-    );
-    expect(screenshotDeadline).toBeGreaterThan(
-      (screenshotTimeoutMs ?? 30000) - 1000,
-    );
+    const expectedAllowance = screenshotTimeoutMs ?? (tall ? 120000 : 30000);
+    expect(screenshotDeadline).toBeLessThanOrEqual(expectedAllowance);
+    expect(screenshotDeadline).toBeGreaterThan(expectedAllowance - 1000);
     expect(JSON.stringify(screenshot.mock.calls)).not.toContain(
       "must-not-be-used",
     );
-    expect(result).toMatchObject({
-      ok: true,
-      status: 404,
-      axe,
-      observations,
-      mismatches: [
-        { kind: "status" },
-        { kind: "text-present" },
-        { kind: "selector-present" },
-        { kind: "selector-absent" },
-      ],
-      console: [
-        { type: "error", text: "console failure" },
-        { type: "pageerror", text: "page failure" },
-      ],
-    });
+    if (diagnostic) {
+      expect(result).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("fixture step failed"),
+      });
+    } else
+      expect(result).toMatchObject({
+        ok: true,
+        status: 404,
+        axe,
+        observations,
+        mismatches: [
+          { kind: "status" },
+          { kind: "text-present" },
+          { kind: "selector-present" },
+          { kind: "selector-absent" },
+        ],
+        console: [
+          { type: "error", text: "console failure" },
+          { type: "pageerror", text: "page failure" },
+        ],
+      });
     expect(context.close).toHaveBeenCalledOnce();
     await session.close();
     expect(browser.close).toHaveBeenCalledOnce();
@@ -524,7 +588,7 @@ test("compact editor chrome uses measured input capabilities at each viewport", 
     for (const viewport of configured.viewports) {
       const result = await session.capture({
         project: configured,
-        state,
+        state: { ...state, loadingSettleMs: STATIC_LOADING_SETTLE_MS },
         viewport,
         navigationUrl: `http://127.0.0.1:${address.port}/`,
       });
@@ -2061,6 +2125,116 @@ test("live invariant membership keeps hidden, offscreen, missing and pseudo-clas
   }
 });
 
+test("a private route segment inside class names, ids and attributes leaves no run file", async () => {
+  const { runReview } = await import("../src/review/run.js");
+  const directory = await mkdtemp(join(tmpdir(), "idiom-private-selector-"));
+  const port = await freePort();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await initProject({ project: directory, yes: true });
+    const html = `<!doctype html><html lang="en"><title>Private selectors</title><style>
+      body{margin:0;background:#fff;color:#111}
+      .private-slug-card{color:#ccc;font-size:12px;padding:8px}
+      button{width:12px;height:12px;padding:0;border:0;background:#ccc}
+      </style><main><h1>Booking</h1>
+      <div class="private-slug-card" id="private-slug-panel" data-ref="x-private-slug">Faint card text</div>
+      <button aria-label="Open private-slug"></button></main></html>`;
+    const script = join(directory, "server.mjs");
+    await writeFile(
+      script,
+      `import { createServer } from 'node:http'; createServer((req,res)=>{res.writeHead(200,{'content-type':'text/html'});res.end(${JSON.stringify(html)})}).listen(Number(process.env.PORT),'127.0.0.1');`,
+    );
+    const capturedProject = projectSchema.parse({
+      ...project,
+      server: {
+        build: "node -e 0",
+        start: fixtureCommand(script),
+        readyUrl: `http://127.0.0.1:${port}/`,
+        port,
+        env: {},
+      },
+      capture: { ...project.capture, settleMs: 0 },
+      checks: { probe: { enabled: false } },
+    });
+    const flow = flowSchema.parse({
+      id: "private-selectors",
+      title: "Private selectors",
+      intent: [],
+      setup: [
+        {
+          run: "node -e 'console.log(process.env.SETUP_URL)'",
+          captureStdout: true,
+          env: { SETUP_URL: `http://127.0.0.1:${port}/book/private-slug` },
+        },
+      ],
+      states: [
+        {
+          id: "derived",
+          description: "Private page",
+          urlFrom: { source: "setup-stdout", pattern: "(http[^\\s]+)" },
+          expect: { status: 200 },
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
+      ],
+    });
+    await writeFile(
+      join(directory, ".idiom/project.json"),
+      JSON.stringify(capturedProject),
+    );
+    await writeFile(
+      join(directory, ".idiom/flows/private-selectors.json"),
+      JSON.stringify(flow),
+    );
+    const capture = await runCapture({
+      projectDirectory: directory,
+      project: capturedProject,
+      flow,
+      dependencies: {
+        inheritedEnvironment: { PATH: process.env.PATH },
+        snapshotSource: async () => ({ commit: "fixture", dirty: false }),
+        browserLauncher: createBrowserLauncher({ launch: async () => browser }),
+      },
+    });
+    expect(capture.counts).toEqual({ passed: 1, failed: 0, total: 1 });
+    const runId = capture.runDirectory.split(/[\\/]/).pop() ?? "";
+    const review = await runReview({
+      project: directory,
+      flow: "private-selectors",
+      from: runId,
+      deterministicOnly: true,
+    });
+    const files = (
+      await readdir(capture.runDirectory, { recursive: true })
+    ).filter((file) => /\.(jsonl?|html|md)$/.test(file));
+    const texts = await Promise.all(
+      files.map((file) => readFile(join(capture.runDirectory, file), "utf8")),
+    );
+    // Not vacuous: Markdown, HTML and observations were read, and stored
+    // selectors carry the redaction in a class/id and in an aria-label.
+    for (const pattern of [/\.md$/, /\.html$/, /observations\.json$/])
+      expect(files.some((file) => pattern.test(file))).toBe(true);
+    const findings: Array<{ selectorHint?: string; selector?: string }> =
+      JSON.parse(await readFile(review.findingsPath, "utf8"));
+    expect(
+      findings.some((finding) =>
+        JSON.stringify(finding).includes("setup-stdout:"),
+      ),
+    ).toBe(true);
+    expect(
+      texts.some((text) => /aria-label=[^\]]*setup-stdout:/.test(text)),
+    ).toBe(true);
+    expect(
+      texts.some((text) => /[.#]\/\{setup-stdout:derived\}-/.test(text)),
+    ).toBe(true);
+    files.forEach((file, index) => {
+      expect(texts[index], file).not.toContain("private-slug");
+    });
+  } finally {
+    await browser.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("captures all invariant tuples, then reviews stored declarations after the browser closes and flow edits", async () => {
   const { writeFile } = await import("node:fs/promises");
   const { initProject } = await import("../src/commands/init.js");
@@ -2108,7 +2282,15 @@ test("captures all invariant tuples, then reviews stored declarations after the 
         { align: "bottom", selectors: [".drawer-head", ".ed-controls"] },
         { edge: ".canvas:top", equals: ".ed-controls:bottom", offset: 16 },
       ],
-      states: [{ id: "editor", description: "Editor", url: "/", expect: {} }],
+      states: [
+        {
+          id: "editor",
+          description: "Editor",
+          url: "/",
+          expect: {},
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
+      ],
     });
     await writeFile(
       join(directory, ".idiom/project.json"),
@@ -2297,7 +2479,13 @@ test("light/dark capture persists paint and frame evidence that review replays f
         setup: [],
         intent: [],
         states: [
-          { id: "editor", description: "Editor", url: `/${page}`, expect: {} },
+          {
+            id: "editor",
+            description: "Editor",
+            url: `/${page}`,
+            expect: {},
+            loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+          },
         ],
       });
       await writeFile(
@@ -2580,7 +2768,15 @@ test("production capture persists tooltip probe evidence and actual Tab/state fo
       title: "Tips",
       intent: [],
       setup: [],
-      states: [{ id: "ready", description: "Ready", url: "/", expect: {} }],
+      states: [
+        {
+          id: "ready",
+          description: "Ready",
+          url: "/",
+          expect: {},
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
+      ],
     }).states[0];
     if (!state) throw new Error("state missing");
     const sampled = await session.capture({ ...base, state, probe: true });

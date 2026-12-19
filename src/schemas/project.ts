@@ -2,6 +2,7 @@ import { z } from "zod";
 import { validGlob } from "../../plugins/claude/hooks/lib.mjs";
 import { isValidPattern } from "../attribution/tickets.js";
 import { filmstripConfigSchema } from "../checks/filmstrip-schema.js";
+import type { LegibilityToggles } from "../checks/legibility-dom.js";
 import { parseCssColor } from "../checks/shared.js";
 import { designTokensSchema } from "../system/learn/schema.js";
 import {
@@ -462,6 +463,8 @@ export const checksConfigSchema = z
         stateTimeoutMs: z.number().int().positive().default(60000),
         /** Run target for the whole probe in ms (resolved default 400000); 0 = no target. No zod default: keeps config hashes stable. */
         flowBudgetMs: z.number().int().min(0).optional(),
+        /** Longest wait in ms for an idle host before re-probing a flow whose probe reached nothing (resolved default 60000); 0 = no wait and no retry. No zod default. */
+        idleWaitMs: z.number().int().min(0).optional(),
         /** Open disclosures and check what they reveal (resolved default true). No zod default. */
         disclosures: z.boolean().optional(),
         /** Revealed-state observations per state (resolved default 12); 0 = none. No zod default. */
@@ -707,6 +710,14 @@ export const checksConfigSchema = z
       .object({ enabled: z.boolean().default(true), ignore: selectorList })
       .strict()
       .prefault({}),
+    keyboardTrap: z
+      .object({ enabled: z.boolean().default(true), ignore: selectorList })
+      .strict()
+      .prefault({}),
+    focusObscured: z
+      .object({ enabled: z.boolean().default(true), ignore: selectorList })
+      .strict()
+      .prefault({}),
     lineLength: z
       .object({
         enabled: z.boolean().default(true),
@@ -787,6 +798,50 @@ export const checksConfigSchema = z
       .prefault({}),
     raggedRow: z
       .object({ enabled: z.boolean().default(true) })
+      .strict()
+      .prefault({}),
+    /** row-align: the same control drifting across repeated sibling rows, or a row that wraps. */
+    rowAlign: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** CSS px a control's start edge may differ from the edge most rows share. */
+        tolerance: z.number().finite().min(0).max(16).default(1),
+      })
+      .strict()
+      .prefault({}),
+    /** oversized-control: a switch, checkbox or radio drawn taller than this or than its siblings. */
+    oversizedControl: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** CSS px: a drawn switch, checkbox or radio taller than this is reported. */
+        maxHeight: z.number().finite().min(12).max(96).default(28),
+      })
+      .strict()
+      .prefault({}),
+    /** approved-look: an approved control's look departing from its approval. */
+    approvedLook: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** How far each property may move before it is a change. */
+        tolerances: z
+          .object({
+            /** CSS px: the control's width and height, and each part's size. */
+            size: z.number().finite().min(0).max(64).default(1),
+            fontSize: z.number().finite().min(0).max(64).default(1),
+            padding: z.number().finite().min(0).max(64).default(1),
+            /** CSS px between consecutive parts. */
+            gap: z.number().finite().min(0).max(64).default(1),
+            radius: z.number().finite().min(0).max(64).default(1),
+            /** CSS px of border width. */
+            border: z.number().finite().min(0).max(64).default(1),
+            /** CSS px each part may move inside the control. */
+            position: z.number().finite().min(0).max(64).default(1),
+            /** Font-weight units; 0 = exact. */
+            fontWeight: z.number().finite().min(0).max(900).default(0),
+          })
+          .strict()
+          .prefault({}),
+      })
       .strict()
       .prefault({}),
     textOcclusion: z
@@ -1069,6 +1124,8 @@ export function legibilityOptions(checks: ChecksSettings) {
     typeLegibility: checks.typeLegibility.enabled,
     numericAlign: checks.numericAlign.enabled,
     raggedRow: checks.raggedRow.enabled,
+    rowAlign: checks.rowAlign.enabled,
+    oversizedControl: checks.oversizedControl.enabled,
     controlGap: checks.controlGap.enabled,
     negativeSpacing: checks.negativeSpacing.enabled,
     negativeSpacingScope: checks.negativeSpacing.scope,
@@ -1076,6 +1133,30 @@ export function legibilityOptions(checks: ChecksSettings) {
     negativeSpacingDisplayTracking: checks.negativeSpacing.displayTracking,
     toolbarLayout: checks.toolbarLayout.enabled,
     componentContent: (checks.componentContent?.scopes?.length ?? 0) > 0,
+  };
+}
+
+/**
+ * The legibility scans a revealed-state observation records: only row-align
+ * and oversized-control (the revealed-state checks that read in-page scans).
+ */
+export function revealedLegibilityOptions(
+  checks: ChecksSettings,
+): LegibilityToggles {
+  return {
+    hiddenAtRest: false,
+    edgeText: false,
+    crampedPadding: false,
+    headingRhythm: false,
+    typeLegibility: false,
+    numericAlign: false,
+    raggedRow: false,
+    controlGap: false,
+    negativeSpacing: false,
+    toolbarLayout: false,
+    componentContent: false,
+    rowAlign: checks.rowAlign.enabled,
+    oversizedControl: checks.oversizedControl.enabled,
   };
 }
 
@@ -1505,6 +1586,12 @@ export function briefSettings(
   };
 }
 
+/** Where a text-setting pass runs: on, off, or named viewports. */
+const textSettingScopeSchema = z.union([
+  z.boolean(),
+  z.array(z.string().min(1)).min(1),
+]);
+
 const projectInputSchema = z
   .object({
     version: z.literal(1),
@@ -1551,6 +1638,15 @@ const projectInputSchema = z
          * on); set, it wins (`false` shows the real value).
          */
         hideWebdriver: z.boolean().optional(),
+        /**
+         * Re-check each state under WCAG 1.4.12 text spacing. No default:
+         * keeps existing config hashes stable. Unset, the widest declared
+         * viewport only; `true` every viewport; `false` off; names, those
+         * viewports.
+         */
+        textSpacing: textSettingScopeSchema.optional(),
+        /** Re-check each state at 200% text size (WCAG 1.4.4); scoped like `textSpacing`. */
+        textResize: textSettingScopeSchema.optional(),
         fullPage: z.boolean().default(true),
         settleMs: z.number().default(250),
         hostPressureThreshold: z.number().finite().positive().optional(),
@@ -1657,6 +1753,16 @@ const projectInputSchema = z
       .object({
         /** Skip the primary checkout's finding-name memory; for throwaway worktrees. */
         isolatedRegistry: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    /** Check runs from linked worktrees kept in the primary checkout. */
+    buildRuns: z
+      .object({
+        /** Newest runs kept; 0 keeps none. Default 30. */
+        keep: z.number().int().min(0).optional(),
+        /** Runs older than this many days are pruned. Default 14. */
+        days: z.number().int().min(1).optional(),
       })
       .strict()
       .optional(),
@@ -1783,6 +1889,18 @@ export const projectSchema = projectInputSchema
         path: ["colorSchemes"],
         message: `must include capture.colorScheme ${JSON.stringify(project.capture.colorScheme)}`,
       });
+    }
+    const viewportNames = new Set(project.viewports.map(({ name }) => name));
+    for (const key of ["textSpacing", "textResize"] as const) {
+      const scope = project.capture[key];
+      if (!Array.isArray(scope)) continue;
+      for (const [index, name] of scope.entries())
+        if (!viewportNames.has(name))
+          context.addIssue({
+            code: "custom",
+            path: ["capture", key, index],
+            message: `unknown project viewport ${JSON.stringify(name)}`,
+          });
     }
   })
   .transform((project) => ({

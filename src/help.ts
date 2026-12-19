@@ -56,7 +56,15 @@ export const HELP_GROUPS: readonly {
   },
   {
     title: "Judgment and decisions",
-    commands: ["decide", "rate", "ruling", "learn", "scorecard", "escalations"],
+    commands: [
+      "decide",
+      "approve",
+      "rate",
+      "ruling",
+      "learn",
+      "scorecard",
+      "escalations",
+    ],
   },
   { title: "Briefs", commands: ["brief"] },
   {
@@ -80,6 +88,7 @@ export const COMMAND_EXAMPLES: Record<
     "idiom init --print-setup-prompt  # paste into any agent",
     "idiom init --yes",
     "idiom init --flows --yes  # also generate a site flow",
+    "idiom init --from-playwright  # propose flows from your Playwright tests",
     "idiom init --validate  # setup is done when this prints ready",
     "idiom init --validate --flow booking --json",
   ],

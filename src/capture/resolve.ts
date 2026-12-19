@@ -7,6 +7,7 @@ import { IdiomError } from "../errors.js";
 import { SAFE_ID, SAFE_ID_RULE, suggestSafeId } from "../flows/state-ids.js";
 import { type Flow, isWebFlow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
+import { setupStdoutPlaceholder } from "./redaction.js";
 import { isStagingDirectoryName } from "./staging.js";
 import type {
   CaptureTupleSelection,
@@ -45,6 +46,7 @@ function assertSafeUnique(values: string[], kind: string): void {
  */
 export const IDIOM_RUN_WRITTEN_PATHS = [
   ".idiom/finding-names.json",
+  ".idiom/finding-renames.jsonl",
   ".idiom/ruling-names.json",
   ".idiom/reports",
   ".idiom/cache",
@@ -506,7 +508,7 @@ export function resolveStates(options: {
         const append = state.urlFrom.append ?? "";
         const originalUrl = new URL(`${captured}${append}`, ready.origin).href;
         const navigationUrl = rebase(`${captured}${append}`).href;
-        const template = `${ready.origin}/{setup-stdout:${state.id}}${append}`;
+        const template = `${ready.origin}/${setupStdoutPlaceholder(state.id)}${append}`;
         return {
           ok: true,
           value: {

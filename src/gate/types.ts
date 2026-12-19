@@ -1,3 +1,5 @@
+import type { InteractiveSurfaceKind } from "../checks/types.js";
+import type { DraftState } from "../coverage/surfaces.js";
 import type { Loosened } from "../integrity/config.js";
 import type { ColorScheme } from "../schemas/project.js";
 import type { FileClass, StyleScope } from "./classify.js";
@@ -38,6 +40,11 @@ export type GateStatePlan = {
    * states are trimmed last, `absent` ones first. Absent in older plans.
    */
   surface?: GateStateSurface | undefined;
+  /**
+   * The state holds an approved control (`idiom approve`) and a changed
+   * route or import file owns it: trimmed after every state without one.
+   */
+  approvedChanged?: boolean | undefined;
 };
 
 export type GateStateSurface = {
@@ -59,12 +66,28 @@ export type GateSurface = {
   unidentified: Array<{ path: string; reason: string }>;
 };
 
+/**
+ * An unopened surface in a flow's newest capture whose trigger matches the
+ * changed surface: the draft state `idiom coverage --states` prints for it.
+ */
+export type GateCoverageSuggestion = {
+  flow: string;
+  kind: InteractiveSurfaceKind;
+  /** `<state label> › <surface name>`, as `coverage --states` lists it. */
+  label: string;
+  draft: DraftState;
+  /** When the draft needs a step a human has to add. */
+  note?: string | undefined;
+};
+
 /** Identified changed surface no captured state renders. */
 export type GateCoverageGap = {
   files: string[];
   tokens: string[];
   statesWithEvidence: number;
   statesWithoutEvidence: string[];
+  /** Up to three draft states that would show it; absent with no match. */
+  suggestions?: GateCoverageSuggestion[] | undefined;
 };
 
 export type GateServer =

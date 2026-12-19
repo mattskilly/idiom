@@ -15,8 +15,8 @@ This project's design law, decisions and learned rules come first; this floor ap
 
 ## Measured craft
 
-- Text meets contrast, and in dark mode no surface stays light while its neighbours darken. (`contrast`, `luminance-parity`)
-- Every control shows a visible change when it takes keyboard focus. (`focus-visible`)
+- Text meets contrast, and in dark mode no surface stays light as its neighbours darken. (`contrast`, `luminance-parity`)
+- Keyboard focus is visible, never fully hidden and never trapped. (`focus-visible`, `focus-obscured`, `keyboard-trap`)
 - Interactive targets are at least 24px square, or 44px on touch, unless the project sets one. (`target-size`)
 - Body paragraphs keep a readable line length. (`line-length`)
 - Each page has one visible h1 and headings never skip a level. (`heading-structure`)
@@ -26,9 +26,9 @@ This project's design law, decisions and learned rules come first; this floor ap
 - No text is clipped without an ellipsis, nothing overlaps, and nothing overflows its box or the viewport at any width. (`clipped-text`, `element-overlap`, `overflow-clip`, `responsive-break`)
 - Neighbouring controls, parts inside a control, field groups and toolbar items keep their gap and alignment, and labels sit centred in their box. (`adjacent-gap`, `control-gap`, `field-group`, `toolbar-layout`, `text-centering`)
 - Interface text keeps its typeface's spacing; only display type tracks tighter. (`negative-spacing`)
-- Icons come from the product's icon set, not Unicode glyphs, and each keeps one meaning. (`glyph-icon`, `icon-meaning`)
+- Icons come from the product's set, not Unicode glyphs, and keep one meaning. (`glyph-icon`, `icon-meaning`)
 - Number columns align right in tabular figures. (`numeric-align`)
-- Colours, radii and spacing come from the project's tokens and scale. (`token-drift`, `scale-conformance`)
+- Colours, radii and spacing come from the project's tokens. (`token-drift`, `scale-conformance`)
 - Form controls and scrollbars are the product's styled ones, never a browser-default file, date, colour or range input. (`native-control`, `native-scrollbar`)
 - Images load undistorted and fill their frames, web fonts load, and links resolve. (`broken-image`, `image-distortion`, `media-fill`, `font-loading`, `broken-link`)
 - The console stays free of errors. No script sniffs automation. (`console-error`, `automation-sniffing`)

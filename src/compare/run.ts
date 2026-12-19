@@ -8,7 +8,8 @@ import {
 import { projectChecksConfig } from "../checks/project-config.js";
 import type { CheckTuple } from "../checks/types.js";
 import { IdiomError } from "../errors.js";
-import { loadRunTuples, resolveStoredRun } from "../review/artifacts.js";
+import { resolveRun } from "../report/stored-run.js";
+import { loadRunTuples } from "../review/artifacts.js";
 import { validateProject } from "../validation.js";
 import {
   type AttachmentManifest,
@@ -138,14 +139,12 @@ export async function runCompare(options: {
   const flow = validated.flows[0]?.flow;
   if (flow === undefined || flow.id !== options.flow)
     throw new IdiomError(`requested flow ${options.flow} was not validated`);
-  const beforeDirectory = resolveStoredRun(
-    validated.projectDirectory,
-    options.against,
-  );
-  const afterDirectory = resolveStoredRun(
-    validated.projectDirectory,
-    options.from,
-  );
+  const beforeDirectory = (
+    await resolveRun(validated.projectDirectory, options.against)
+  ).runDirectory;
+  const afterDirectory = (
+    await resolveRun(validated.projectDirectory, options.from)
+  ).runDirectory;
   const before = await loadRunTuples(validated, flow, beforeDirectory);
   const after = await loadRunTuples(validated, flow, afterDirectory);
 

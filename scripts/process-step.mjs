@@ -9,7 +9,9 @@ import { performance } from "node:perf_hooks";
 
 /**
  * Spawns one step in its own process group and times it. `onStdoutLine`
- * returning true stops the clock early (the process keeps running). `stdin`
+ * returning true stops the clock early (the process keeps running).
+ * `onStdoutLine` and `onStderrLine` receive each line and the milliseconds
+ * since spawn at which it arrived (first-run splits its phases on these). `stdin`
  * is written then closed; without it stdin is closed at once. `logFile` tees
  * stdout and stderr to a file (agent transcripts). `quiet` keeps the lines off
  * this process's console.
@@ -17,7 +19,16 @@ import { performance } from "node:perf_hooks";
 export function runStep(
   id,
   argv,
-  { env, cwd, timeoutMs, onStdoutLine, stdin, logFile, quiet = false },
+  {
+    env,
+    cwd,
+    timeoutMs,
+    onStdoutLine,
+    onStderrLine,
+    stdin,
+    logFile,
+    quiet = false,
+  },
 ) {
   return new Promise((resolveStep) => {
     const started = performance.now();
@@ -55,18 +66,20 @@ export function runStep(
         buffer += chunk;
         const parts = buffer.split("\n");
         buffer = parts.pop() ?? "";
-        for (const line of parts) onLine(line);
+        const elapsed = performance.now() - started;
+        for (const line of parts) onLine(line, elapsed);
       });
       stream.on("end", () => {
-        if (buffer) onLine(buffer);
+        if (buffer) onLine(buffer, performance.now() - started);
       });
     };
-    lines(child.stdout, (line) => {
+    lines(child.stdout, (line, elapsed) => {
       stdout += `${line}\n`;
       if (!quiet) console.log(`[${id}] ${line}`);
-      if (onStdoutLine?.(line)) stopClock();
+      if (onStdoutLine?.(line, elapsed)) ms ??= elapsed;
     });
-    lines(child.stderr, (line) => {
+    lines(child.stderr, (line, elapsed) => {
+      onStderrLine?.(line, elapsed);
       stderr += `${line}\n`;
       if (!quiet) console.error(`[${id}] ${line}`);
       stderrTail.push(line);

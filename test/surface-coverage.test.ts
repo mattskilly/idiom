@@ -1,11 +1,14 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { InteractiveSurfaceObservation } from "../src/checks/types.js";
 import { renderStateCoverage } from "../src/coverage/states.js";
 import {
   computeSurfaceCoverage,
   type DraftState,
+  matchUnrevealedSurfaces,
   SURFACES_SHOWN,
   surfaceCoverageLines,
+  triggerFacets,
+  triggerMatches,
 } from "../src/coverage/surfaces.js";
 import { type Flow, flowSchema } from "../src/schemas/flow.js";
 import { element, observation, tupleOf } from "./revealed-support.js";
@@ -469,4 +472,141 @@ test("the state coverage table lists each surface with a pasteable draft", () =>
       omitted: 0,
     }),
   ).toEqual(["Surfaces: 2 of 2 shown open, selected or focused by a state."]);
+});
+
+describe("matching unopened surfaces to a changed surface", () => {
+  const facets = (selector: string, target?: string, name = "") =>
+    triggerFacets({ selector, target, name });
+
+  test("triggerFacets reads every selector shape the probe records", () => {
+    expect(facets("#settings-trigger")).toMatchObject({
+      ids: ["settings-trigger"],
+      classes: [],
+    });
+    expect(facets('button[data-testid="settings-toggle"]')).toMatchObject({
+      testIds: ["settings-toggle"],
+    });
+    // A `.` inside a quoted value is not a class.
+    expect(facets('button[data-test="x.y"]')).toEqual({
+      ids: [],
+      testIds: ["x.y"],
+      classes: [],
+      labels: [],
+    });
+    expect(facets('button[aria-label="Open settings"]').labels).toEqual([
+      "Open settings",
+    ]);
+    expect(
+      facets("button.panel-toggle.settings-drawer-toggle").classes,
+    ).toEqual(["panel-toggle", "settings-drawer-toggle"]);
+    expect(
+      facets(
+        "body > main > button:nth-of-type(2)",
+        "#settings-drawer",
+        "Settings",
+      ),
+    ).toEqual({
+      ids: ["settings-drawer"],
+      testIds: [],
+      classes: [],
+      labels: ["Settings"],
+    });
+    expect(
+      facets("body > main > details > summary", "details.filters[open]"),
+    ).toMatchObject({ classes: ["filters"] });
+    expect(facets(String.raw`#\31 23`).ids).toEqual(["123"]);
+  });
+
+  test("each token kind matches through a recorded field, and only there", () => {
+    const match = (
+      entry: { selector: string; target?: string; name?: string },
+      tokens: Parameters<typeof triggerMatches>[1],
+    ) => triggerMatches({ name: "", ...entry }, tokens);
+    const button = { selector: "button.settings-rows._toolbar_1x2y3_4" };
+    expect(match(button, [{ kind: "class", value: "settings-rows" }])).toEqual([
+      ".settings-rows",
+    ]);
+    expect(
+      match({ selector: "button.open" }, [{ kind: "class", value: "open" }]),
+    ).toEqual([]);
+    expect(match(button, [{ kind: "module", value: "toolbar" }])).toEqual([
+      ".toolbar",
+    ]);
+    expect(
+      match({ selector: "body > button", target: "#settings-drawer" }, [
+        { kind: "id", value: "settings-drawer" },
+      ]),
+    ).toEqual(["#settings-drawer"]);
+    expect(
+      match({ selector: 'button[data-testid="gear"]' }, [
+        { kind: "testId", value: "gear" },
+      ]),
+    ).toEqual(["[data-testid=gear]"]);
+    const component = [{ kind: "component" as const, value: "SettingsDrawer" }];
+    expect(
+      match(
+        { selector: "body > button", target: "#settings-drawer" },
+        component,
+      ),
+    ).toEqual(["<SettingsDrawer>"]);
+    expect(
+      match({ selector: "button.open-settings-drawer-toggle" }, component),
+    ).toEqual(["<SettingsDrawer>"]);
+    expect(
+      match({ selector: "body > button", name: "Settings" }, component),
+    ).toEqual(["<SettingsDrawer>"]);
+    // Unrelated triggers and role-word-only names never match.
+    expect(
+      match(
+        { selector: "button.my-settingsdrawer", target: "#profile-menu" },
+        component,
+      ),
+    ).toEqual([]);
+    expect(
+      match({ selector: "body > button", name: "Drawer" }, [
+        { kind: "component", value: "Drawer" },
+      ]),
+    ).toEqual([]);
+  });
+
+  test("a matching drawer comes back exactly as coverage --states ranks and drafts it, uncapped", () => {
+    const raw = rawFlow([state("s0")]);
+    const flow = parse(raw);
+    const drawer = surface("disclosure", "body > main > button", {
+      name: "Settings",
+      target: "#settings-drawer",
+      reveals: 2,
+    });
+    const settingsMenu = surface("menu", "#settings-menu", {
+      name: "Settings",
+      reveals: 9,
+    });
+    // Enough unrelated, heavier surfaces to push the drawer past the cap.
+    const filler = Array.from({ length: SURFACES_SHOWN - 1 }, (_, index) =>
+      surface("menu", `#other-${index}`, {
+        name: `Other ${index}`,
+        reveals: 20,
+      }),
+    );
+    const tuples = [at("s0", [...filler, drawer, settingsMenu])];
+    const tokens = [{ kind: "component" as const, value: "SettingsDrawer" }];
+    const matched = matchUnrevealedSurfaces(tuples, flow, {}, tokens);
+    expect(matched.map((entry) => entry.selector)).toEqual([
+      "#settings-menu",
+      "body > main > button",
+    ]);
+    const coverage = ran(computeSurfaceCoverage(tuples, flow));
+    expect(coverage.omitted).toBe(1);
+    const shown = coverage.unrevealed.find(
+      (entry) => entry.selector === "#settings-menu",
+    );
+    expect(matched[0]).toEqual({ ...shown, matched: ["<SettingsDrawer>"] });
+    expect(matched[1]?.suggestion).toMatchObject({
+      id: "s0-settings-open-2",
+      steps: [
+        { action: "click", selector: "body > main > button" },
+        { action: "waitFor", selector: "#settings-drawer", state: "visible" },
+      ],
+    });
+  });
 });

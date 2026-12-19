@@ -138,8 +138,12 @@ test("check-phase heap stays flat as states with large observations grow (10 vs 
   console.info(
     `observations ${mb(PAYLOAD)}/state; capture heapUsed ${mb(small.capture)} → ${mb(large.capture)}; check heapUsed ${mb(small.checks)} → ${mb(large.checks)} over ${small.units} → ${large.units} units`,
   );
-  // 30 more states would add ~30 payloads if every state's evidence stayed.
-  expect(large.checks - small.checks).toBeLessThan(3 * PAYLOAD);
+  // 30 more states would add ~30 payloads (~90 MB) if every state's evidence
+  // stayed. The delta tracks host load, not retention (2026-12-06): 3.3–4.4 MB
+  // alone, up to 7.7 MB with six copies at once, 10.2 MB in a full suite beside
+  // another. Six payloads (~18 MB) clears that and stays 5× below the
+  // regression; the structural bound below is the exact guard.
+  expect(large.checks - small.checks).toBeLessThan(6 * PAYLOAD);
   // Released structurally: no more states' observations alive than the cache holds.
   expect(large.liveObservations).toBeLessThanOrEqual(EVIDENCE_CACHE_ENTRIES);
 }, 240_000);

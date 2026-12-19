@@ -8,6 +8,13 @@ import {
   type Request,
   type Response,
 } from "playwright";
+import {
+  type ObservationArtifactV2,
+  PENDING_MAX_PHASES,
+  type PendingPhase,
+  type PendingStepAction,
+  type ScreenshotGeometry,
+} from "../checks/types.js";
 import { targetVisibility } from "../checks/visibility-dom.js";
 import {
   type FillValue,
@@ -20,9 +27,12 @@ import {
   type WebHealthAllow,
   type WebStep,
 } from "../schemas/flow.js";
+import { BodyWatch } from "./body-watch.js";
 import type { ExplanationCollector } from "./explanations.js";
 import type { MotionCollector } from "./motion.js";
 import type { ProgressCollector } from "./progress.js";
+import { holdRequests, type RequestHold, sameSite } from "./request-hold.js";
+import { ignoredRequest } from "./request-policy.js";
 import { type CapturedScreenshot, captureScreenshot } from "./screenshot.js";
 import type { TimelineCollector } from "./timeline.js";
 import {
@@ -30,7 +40,11 @@ import {
   TupleTimeoutError,
   withTimeoutDiagnostic,
 } from "./timeouts.js";
-import type { AttemptTimeouts, ConsoleRecord } from "./types.js";
+import type {
+  AttemptTimeouts,
+  ConsoleRecord,
+  PendingScreenshot,
+} from "./types.js";
 
 export type ResolvedWebHealth = {
   allow: WebHealthAllow;
@@ -103,9 +117,161 @@ export type ReachContext = {
   reachedFrom?: ReachedFrom | undefined;
   /** Runs after navigation, before the first step (the signed-out check). */
   afterNavigation?: (() => void) | undefined;
+  /**
+   * Observe the state's pending phases: for each listed step, observe the
+   * quiet page just before it (the phase's rest baseline), hold the
+   * same-site fetch/XHR requests it sends, observe once the page is otherwise
+   * quiet, screenshot, then release them.
+   */
+  pendingPhase?:
+    | {
+        /** 1-based indexes into the steps passed to `reach`, in order. */
+        steps: number[];
+        /** The state's submit step: always held, whatever the cap. */
+        primary?: number | undefined;
+        observe(
+          page: Page,
+          signal: AbortSignal,
+        ): Promise<ObservationArtifactV2 | undefined>;
+        /** Deadline for `observe`; defaults to `pendingObserveMs(elements)`. */
+        observeMs?: number | undefined;
+        /**
+         * Also screenshot each rest page (`pending-<n>-rest.png`): the
+         * phase's before-evidence, the page its boxes were measured on.
+         */
+        restScreenshot?: boolean | undefined;
+      }
+    | undefined;
 };
+
+export { PENDING_MAX_PHASES };
+/** Non-primary phases per state: earlier steps stop being held past this. */
+export const PENDING_MAX_EXTRA_PHASES = PENDING_MAX_PHASES - 1;
+/** Base allowance for a pending-phase observation. */
+export const PENDING_OBSERVE_MS = 5000;
+/** Ceiling of the scaled allowance. */
+export const PENDING_OBSERVE_MAX_MS = 20000;
+/** How long a cancelled observation may take to stop. */
+export const PENDING_CANCEL_GRACE_MS = 1000;
+/** Deadline for the pending-phase screenshot. */
+export const PENDING_SCREENSHOT_MS = 5000;
+/** The observe allowance for a page of `elements` elements: 5 s + 1 ms each, at most 20 s. */
+export function pendingObserveMs(elements: number): number {
+  return Math.min(
+    PENDING_OBSERVE_MAX_MS,
+    PENDING_OBSERVE_MS + Math.max(0, Math.round(elements)),
+  );
+}
+export const PENDING_UNSETTLED = (ms: number) =>
+  `page did not settle within ${ms} ms while its request was held`;
+export const PENDING_OBSERVE_TIMEOUT = (
+  ms: number,
+  elements: number,
+  cancelled = true,
+) =>
+  `pending-phase observation did not finish within ${ms} ms (allowance for a page of ${elements} elements); ${cancelled ? "cancelled before its request was released" : `could not be cancelled within ${PENDING_CANCEL_GRACE_MS} ms`}`;
+export const PENDING_OBSERVE_FAILED = (message: string) =>
+  `pending-phase observation failed: ${message}`;
+export const PENDING_CANCEL_UNCONFIRMED = `pending-phase observation could not be stopped within ${PENDING_CANCEL_GRACE_MS} ms; the step fails rather than report a page a pending termination may have broken`;
+export const PENDING_REST_UNSETTLED = (ms: number) =>
+  `page did not settle within ${ms} ms before the step`;
+
+/**
+ * The steps whose pending phases a state is observed in: every click, key
+ * press, fill and select the state itself declares (not one inherited from a
+ * `from` source) that is not long-running (the progress watch owns its
+ * timings). 1-based. `primary` is the last own click or key press, the
+ * state's submit, unless that step is long-running.
+ */
+export function pendingSteps(
+  steps: readonly WebStep[],
+  state: string,
+  reachedFrom?: ReachedFrom | undefined,
+): { indexes: number[]; primary: number | undefined } {
+  const indexes: number[] = [];
+  let primary: number | undefined;
+  let submitSeen = false;
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step === undefined) continue;
+    const owner =
+      reachedFrom === undefined ? state : reachedFrom.stepStates[index];
+    if (owner !== state) continue;
+    if (!pendingActions.has(step.action)) continue;
+    const longRunning = "longRunning" in step && step.longRunning === true;
+    if ((step.action === "click" || step.action === "press") && !submitSeen) {
+      submitSeen = true;
+      if (!longRunning) primary = index + 1;
+    }
+    if (!longRunning) indexes.unshift(index + 1);
+  }
+  return { indexes, primary };
+}
+
+const pendingActions = new Set<WebStep["action"]>([
+  "click",
+  "press",
+  "fill",
+  "select",
+]);
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url.split(/[?#]/)[0] ?? "";
+  }
+}
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+/** A pending phase's screenshot file in the tuple directory. */
+export function pendingScreenshotName(stepIndex: number): string {
+  return `pending-${stepIndex}.png`;
+}
+
+/** A pending phase's rest screenshot file in the tuple directory. */
+export function pendingRestScreenshotName(stepIndex: number): string {
+  return `pending-${stepIndex}-rest.png`;
+}
+
+/** The tuple-directory file of a pending or rest screenshot. */
+export function pendingShotFile(shot: {
+  stepIndex: number;
+  kind?: "rest" | undefined;
+}): string {
+  return shot.kind === "rest"
+    ? pendingRestScreenshotName(shot.stepIndex)
+    : pendingScreenshotName(shot.stepIndex);
+}
+
+/** The page just before a held step, or why it was not observed. */
+type RestOutcome =
+  | {
+      rest: ObservationArtifactV2;
+      /** The rest screenshot's bytes, when one was asked for and taken. */
+      restShot?: Buffer | undefined;
+      restScreenshotReason?: string | undefined;
+    }
+  | { restReason: string };
+
+/** `promise`'s value, or undefined when it rejects or `ms` passes first. */
+async function bounded<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<undefined>((done) => {
+        timer = setTimeout(() => done(undefined), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** A continuous byte cursor; each read opens/closes its handle, including on errors. */
 class ServerLogCursor {
@@ -178,6 +344,8 @@ class ServerLogCursor {
   }
 }
 
+export { RESPONDED_BODY_IDLE_MS } from "./body-watch.js";
+
 export interface StepHealthGuard {
   checkpoint(): Promise<void>;
   finish(): Promise<void>;
@@ -192,6 +360,12 @@ export class WebStepRunner implements StepHealthGuard {
     | undefined;
   private requests = new Map<Request, Owner>();
   private pending = new Set<Request>();
+  /** Owned requests whose response has arrived. */
+  private responded = new Set<Request>();
+  /** Responded requests the drain has already accepted as settled. */
+  private released = new Set<Request>();
+  private bodyWatch: BodyWatch | undefined;
+  private bodyWatchStarted = false;
   private diagnostic:
     | { owner: Owner; message: string; cause?: unknown }
     | undefined;
@@ -211,6 +385,9 @@ export class WebStepRunner implements StepHealthGuard {
   });
   private urls: RegExp[];
   private pointerHeld = false;
+  private hold: RequestHold | undefined;
+  private pendingRecords: PendingPhase[] = [];
+  private pendingShots: PendingScreenshot[] = [];
 
   constructor(
     private page: Page,
@@ -280,6 +457,8 @@ export class WebStepRunner implements StepHealthGuard {
   private onResponse = (response: Response) => {
     const owner = this.requests.get(response.request());
     if (owner === undefined) return;
+    if (this.pending.has(response.request()))
+      this.responded.add(response.request());
     this.activity();
     if (response.status() >= 400 && !this.allowedUrl(response.url())) {
       this.fail(`HTTP ${response.status()} ${response.url()}`, owner);
@@ -288,6 +467,8 @@ export class WebStepRunner implements StepHealthGuard {
   private onFinished = (request: Request) => {
     if (this.pending.delete(request)) this.activity();
     this.requests.delete(request);
+    this.responded.delete(request);
+    this.released.delete(request);
   };
   private onConsole = (message: ConsoleMessage) => {
     if (this.owner === undefined) return;
@@ -354,15 +535,66 @@ export class WebStepRunner implements StepHealthGuard {
     );
   }
 
-  private async drain() {
+  /**
+   * Watch body bytes per request over CDP. Without a session (a mock page, a
+   * failed attach) the drain behaves exactly as before.
+   */
+  private async watchBodies() {
+    if (this.bodyWatchStarted) return;
+    this.bodyWatchStarted = true;
+    this.bodyWatch = await BodyWatch.attach(this.page, {
+      onData: (url) => {
+        if (!this.allowedUrl(url)) this.activity();
+      },
+      isDisposed: () => this.disposed,
+    });
+  }
+
+  private stalled(request: Request, now: number): boolean {
+    return (
+      this.bodyWatch?.stalled(request, this.responded.has(request), now) ??
+      false
+    );
+  }
+
+  /**
+   * Wait until owned requests have finished and activity has been quiet for
+   * 250 ms. Requests in `exclude` (held ones) do not block. On the deadline
+   * the step fails, or, with `failOnTimeout: false`, this returns false.
+   */
+  private async drain(
+    options: {
+      exclude?: ((request: Request) => boolean) | undefined;
+      failOnTimeout?: boolean;
+    } = {},
+  ): Promise<boolean> {
     const deadline = performance.now() + this.timeouts.quiet;
     while (true) {
       await this.checkpoint();
       const now = performance.now();
-      if (this.pending.size === 0 && now - this.lastActivity >= 250) break;
+      const blocking: Request[] = [];
+      let newlyReleased = false;
+      for (const request of this.pending) {
+        if (options.exclude?.(request) === true) continue;
+        if (!this.stalled(request, now)) blocking.push(request);
+        else if (!this.released.has(request)) {
+          this.released.add(request);
+          newlyReleased = true;
+        }
+      }
+      if (newlyReleased) {
+        // One main-thread round trip: the page's continuation after its
+        // fetch resolved has run before the drain accepts the release.
+        await this.page
+          .evaluate(() => new Promise((accept) => setTimeout(accept, 0)))
+          .catch(() => undefined);
+        continue;
+      }
+      if (blocking.length === 0 && now - this.lastActivity >= 250) break;
       if (now >= deadline) {
+        if (options.failOnTimeout === false) return false;
         this.fail(
-          `step-health timeout after ${this.timeouts.quiet} ms; pending URLs: ${[...this.pending].map((request) => request.url()).join(", ") || "none (persistent activity)"}`,
+          `step-health timeout after ${this.timeouts.quiet} ms; pending URLs: ${blocking.map((request) => request.url()).join(", ") || "none (persistent activity)"}`,
           this.owner,
           new TupleTimeoutError(
             { kind: "readiness", timeoutMs: this.timeouts.quiet },
@@ -379,6 +611,260 @@ export class WebStepRunner implements StepHealthGuard {
       this.fail(messageOf(error));
     }
     await this.checkpoint();
+    return true;
+  }
+
+  /**
+   * After a held step's action: observe the pending phase once the page is
+   * otherwise quiet, screenshot it, and record it with `rest`, the page
+   * observed just before the step. Records nothing when nothing was held.
+   */
+  private async observePending(
+    hold: RequestHold,
+    pending: NonNullable<ReachContext["pendingPhase"]>,
+    step: { index: number; action: PendingStepAction; selector: string },
+    rest: RestOutcome,
+  ): Promise<void> {
+    const settled = await this.drain({
+      // Live: a held request reaches the route after the click resolves.
+      exclude: (request) => hold.isHeld(request),
+      failOnTimeout: false,
+    });
+    if (hold.held() === 0) return;
+    const base = {
+      stepIndex: step.index,
+      requests: [...hold.heldRequests()].map((request) => ({
+        method: request.method(),
+        path: pathOf(request.url()),
+      })),
+      action: step.action,
+      selector: step.selector,
+      ...(pending.primary === step.index ? { primary: true } : {}),
+    };
+    const record = (phase: PendingPhase) => this.pendingRecords.push(phase);
+    if (!settled) {
+      record({
+        status: "unavailable",
+        ...base,
+        reason: PENDING_UNSETTLED(this.timeouts.quiet),
+      });
+      return;
+    }
+    const outcome = await this.observeBounded(pending);
+    await this.checkpoint();
+    if ("timeout" in outcome) {
+      record({
+        status: "unavailable",
+        ...base,
+        reason: PENDING_OBSERVE_TIMEOUT(
+          outcome.ms,
+          outcome.elements,
+          outcome.cancelled,
+        ),
+      });
+      return;
+    }
+    if ("error" in outcome) {
+      record({
+        status: "unavailable",
+        ...base,
+        reason: PENDING_OBSERVE_FAILED(outcome.error),
+      });
+      return;
+    }
+    if (outcome.observation === undefined) return;
+    const stepIndex = step.index;
+    // The phase is observed from here on, so its rest screenshot is kept:
+    // a rest shot never exists without its phase record.
+    const { restShot, ...restFields } =
+      "restReason" in rest ? { restShot: undefined, ...rest } : rest;
+    if (restShot !== undefined)
+      this.pendingShots.push({ stepIndex, screenshot: restShot, kind: "rest" });
+    const restRecord = {
+      ...restFields,
+      ...(restShot === undefined
+        ? {}
+        : { restScreenshot: pendingRestScreenshotName(stepIndex) }),
+    };
+    try {
+      const captured = await this.pendingScreenshot();
+      this.pendingShots.push({ stepIndex, screenshot: captured.buffer });
+      record({
+        status: "observed",
+        ...base,
+        ...restRecord,
+        screenshot: pendingScreenshotName(stepIndex),
+        observation: { ...outcome.observation, screenshot: captured.geometry },
+      });
+    } catch (error) {
+      record({
+        status: "observed",
+        ...base,
+        ...restRecord,
+        screenshotReason: messageOf(error).split("\n")[0] || "failed",
+        observation: outcome.observation,
+      });
+    }
+  }
+
+  /** A pending-pass screenshot and its geometry; throws when it fails. */
+  private async pendingScreenshot(): Promise<{
+    buffer: Buffer;
+    geometry: ScreenshotGeometry;
+  }> {
+    const captured = await captureScreenshot(
+      this.page,
+      {
+        ...this.screenshotOptions,
+        // A spinner mid-hold stays as the person sees it.
+        animations: "allow",
+        timeout: PENDING_SCREENSHOT_MS,
+      },
+      { maxFullPageHeight: this.maxFullPageHeight },
+    );
+    const {
+      drift: _drift,
+      rects: _rects,
+      ...geometry
+    } = captured.geometry as ScreenshotGeometry;
+    return { buffer: captured.buffer, geometry };
+  }
+
+  /**
+   * The page just before a held step, once it is quiet: the pending phase's
+   * comparison baseline, observed the same way within the same allowance;
+   * screenshotted too when the pass asks for rest screenshots.
+   */
+  private async observeRest(
+    pending: NonNullable<ReachContext["pendingPhase"]>,
+  ): Promise<RestOutcome> {
+    const settled = await this.drain({ failOnTimeout: false });
+    const restReason = (reason: string) => ({ restReason: reason });
+    if (!settled)
+      return restReason(PENDING_REST_UNSETTLED(this.timeouts.quiet));
+    const outcome = await this.observeBounded(pending);
+    this.activity();
+    await this.checkpoint();
+    if ("timeout" in outcome)
+      return restReason(
+        `rest observation did not finish within ${outcome.ms} ms (allowance for a page of ${outcome.elements} elements)`,
+      );
+    if ("error" in outcome)
+      return restReason(`rest observation failed: ${outcome.error}`);
+    if (outcome.observation === undefined)
+      return restReason("rest observation returned nothing");
+    if (pending.restScreenshot !== true) return { rest: outcome.observation };
+    try {
+      const captured = await this.pendingScreenshot();
+      return {
+        rest: { ...outcome.observation, screenshot: captured.geometry },
+        restShot: captured.buffer,
+      };
+    } catch (error) {
+      return {
+        rest: outcome.observation,
+        restScreenshotReason: messageOf(error).split("\n")[0] || "failed",
+      };
+    }
+  }
+
+  /**
+   * Observe the page with the pending pass's `observe`, after two frames,
+   * within the allowance for its size. On the deadline the observation is
+   * cancelled: aborted, and a running evaluate terminated. The termination
+   * is followed at once by an evaluate of Idiom's own, so a termination that
+   * finds nothing running lands on that, never on the page's next script;
+   * when the termination is not confirmed within the grace the step fails,
+   * so no request is released into a page that may still have one pending.
+   */
+  private async observeBounded(
+    pending: NonNullable<ReachContext["pendingPhase"]>,
+  ): Promise<
+    | { observation: ObservationArtifactV2 | undefined }
+    | { error: string }
+    | { timeout: true; ms: number; elements: number; cancelled: boolean }
+  > {
+    await bounded(
+      this.page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      ),
+      1000,
+    );
+    // One cheap count sizes the allowance; a failed count leaves the base.
+    const elements =
+      (await bounded(
+        this.page.evaluate(() => document.getElementsByTagName("*").length),
+        1000,
+      )) ?? 0;
+    const ms = pending.observeMs ?? pendingObserveMs(elements);
+    // Opened before observing: attaching waits on a busy renderer, so a
+    // session opened only at the timeout could not interrupt it.
+    const session = await this.page
+      .context()
+      .newCDPSession(this.page)
+      .catch(() => undefined);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settledObserve = false;
+    const observing = pending.observe(this.page, controller.signal).then(
+      (observation) => ({ observation }) as const,
+      (error: unknown) => ({ error: messageOf(error) }) as const,
+    );
+    void observing.then(() => {
+      settledObserve = true;
+    });
+    try {
+      const outcome = await Promise.race([
+        observing,
+        new Promise<{ timeout: true }>((done) => {
+          timer = setTimeout(() => done({ timeout: true }), ms);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (!("timeout" in outcome)) return outcome;
+      // No further evaluate starts; a running one is terminated, so
+      // nothing still reads the page once the request is released.
+      controller.abort(new Error("pending-phase observation timed out"));
+      let cancelled = settledObserve;
+      if (!cancelled) {
+        let consumed = false;
+        if (session !== undefined) {
+          const terminated = session
+            .send("Runtime.terminateExecution")
+            .then(() => true);
+          // Sent before awaiting anything: a termination that finds nothing
+          // running is used up here, not by the page's next script.
+          void session
+            .send("Runtime.evaluate", { expression: "void 0" })
+            .catch(() => undefined);
+          consumed =
+            (await bounded(terminated, PENDING_CANCEL_GRACE_MS)) === true;
+        }
+        cancelled =
+          (await bounded(
+            observing.then(() => true),
+            PENDING_CANCEL_GRACE_MS,
+          )) === true;
+        if (!consumed) this.fail(PENDING_CANCEL_UNCONFIRMED);
+      }
+      return { timeout: true, ms, elements, cancelled };
+    } finally {
+      clearTimeout(timer);
+      await session?.detach().catch(() => undefined);
+    }
+  }
+
+  /** The pending phases observed by the last `reach`, in step order. */
+  get pendingPhases(): PendingPhase[] {
+    return this.pendingRecords;
+  }
+
+  /** The pending-phase screenshots taken by the last `reach`. */
+  get pendingScreenshots(): PendingScreenshot[] {
+    return this.pendingShots;
   }
 
   async reach(
@@ -387,6 +873,8 @@ export class WebStepRunner implements StepHealthGuard {
     context?: ReachContext,
   ): Promise<number | null> {
     this.signal?.throwIfAborted();
+    this.pendingRecords = [];
+    this.pendingShots = [];
     this.onActivity?.("navigation");
     const response = await navigate(
       this.page,
@@ -405,6 +893,11 @@ export class WebStepRunner implements StepHealthGuard {
         `web step ${index + 1} ${step.action}${"selector" in step ? ` ${step.selector}` : ""}`,
       );
       await this.checkpoint();
+      // Requests are owned from the moment `owner` is set, so the body watch
+      // must already see `requestWillBeSent` for each one. Attached after, a
+      // same-URL request started during the attach is matched only by an
+      // older idle entry and released as stalled before its own body arrives.
+      if (index === 0) await this.watchBodies();
       this.owner = {
         index: index + 1,
         action: step.action,
@@ -422,6 +915,15 @@ export class WebStepRunner implements StepHealthGuard {
       }
       this.activity();
       await this.checkpoint();
+      const pending = this.pendingFor(context?.pendingPhase, index + 1);
+      // The phase's baseline: the page just before this step, observed
+      // before the hold and before the step's own windows start.
+      const rest =
+        pending !== undefined &&
+        "selector" in step &&
+        pendingActions.has(step.action)
+          ? await this.observeRest(pending)
+          : undefined;
       const mutation = [
         "click",
         "dblclick",
@@ -470,6 +972,20 @@ export class WebStepRunner implements StepHealthGuard {
       // the pointer through releasePointer, and an extra mouse-up is harmless.
       if (holdsPointer(step)) this.pointerHeld = true;
       try {
+        if (pending !== undefined) {
+          const page = this.page;
+          this.hold = await holdRequests(page, (request) => {
+            const type = request.resourceType();
+            const url = request.url();
+            return (
+              this.owner !== undefined &&
+              (type === "fetch" || type === "xhr") &&
+              !this.allowedUrl(url) &&
+              !ignoredRequest(request) &&
+              sameSite(page.url(), url)
+            );
+          });
+        }
         const action = runAction(
           this.page,
           step,
@@ -481,6 +997,27 @@ export class WebStepRunner implements StepHealthGuard {
         // Actionability/assertion waits cannot count toward post-action quiet.
         this.activity();
         await this.checkpoint();
+        if (
+          pending !== undefined &&
+          rest !== undefined &&
+          this.hold !== undefined &&
+          "selector" in step
+        ) {
+          try {
+            await this.observePending(
+              this.hold,
+              pending,
+              {
+                index: index + 1,
+                action: step.action as PendingStepAction,
+                selector: step.selector,
+              },
+              rest,
+            );
+          } finally {
+            await this.releaseHold();
+          }
+        }
         await this.drain();
         await watch?.markSettled();
         if (window)
@@ -510,10 +1047,39 @@ export class WebStepRunner implements StepHealthGuard {
         await watch?.dispose();
         await explanationWindow?.finish(failed ? "step failed" : undefined);
         await explanationWindow?.dispose();
+        await this.releaseHold();
         this.motionWindow = undefined;
       }
     }
     return this.status;
+  }
+
+  /**
+   * The pending pass when this step is held: listed, and either the primary
+   * or within the cap on non-primary phases recorded so far.
+   */
+  private pendingFor(
+    pending: ReachContext["pendingPhase"],
+    stepIndex: number,
+  ): ReachContext["pendingPhase"] {
+    if (pending === undefined || !pending.steps.includes(stepIndex))
+      return undefined;
+    if (pending.primary === stepIndex) return pending;
+    const extra = this.pendingRecords.filter(
+      (record) => record.stepIndex !== pending.primary,
+    ).length;
+    return extra < PENDING_MAX_EXTRA_PHASES ? pending : undefined;
+  }
+
+  /** Answer every held request and remove the hold's route. */
+  private async releaseHold(): Promise<void> {
+    const hold = this.hold;
+    this.hold = undefined;
+    const released = (hold?.held() ?? 0) > 0;
+    await hold?.dispose();
+    // Answering held requests is new activity: quiet is measured from here.
+    // Nothing held adds no wait.
+    if (released) this.activity();
   }
 
   /** Final URL of the last navigation's document response, after redirects. */
@@ -553,8 +1119,13 @@ export class WebStepRunner implements StepHealthGuard {
     this.page.off("pageerror", this.onPageError);
     this.requests.clear();
     this.pending.clear();
+    this.responded.clear();
+    this.released.clear();
+    await this.bodyWatch?.detach();
+    this.bodyWatch = undefined;
     // After the listeners: the release is not part of any step's health.
     await this.releasePointer();
+    await this.releaseHold();
   }
 }
 

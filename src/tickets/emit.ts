@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { repairPresentation } from "../repair/presentation.js";
 import { assertEvidencePaths } from "../review/artifacts.js";
@@ -89,7 +89,10 @@ export async function emitClusterTickets(
     target.root,
     join(catalog.projectDirectory, ".autobuild/tickets"),
   ]);
-  const decisions = await readDecisionLog(catalog.projectDirectory);
+  const decisions = await readNamedDecisionLog(
+    catalog.projectDirectory,
+    catalog.names,
+  );
   const selected =
     options.selection === undefined
       ? options.findingIds === undefined || options.findingIds.length === 0

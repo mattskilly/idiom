@@ -7,8 +7,12 @@ import { resolve } from "node:path";
 import { gateCommand } from "../autobuild/wiring.js";
 import { formatDuration } from "../capture/timings.js";
 import { RunFailure } from "../errors.js";
+import {
+  coverageGapDetail,
+  coverageGapFix,
+} from "../gate/coverage-gap-text.js";
 import { type GatePlanOptions, planGate } from "../gate/plan.js";
-import type { GateFile } from "../gate/types.js";
+import type { GateCoverageSuggestion, GateFile } from "../gate/types.js";
 import type { GateVerdictKind } from "./gate-verdicts.js";
 import {
   type GateWiring,
@@ -41,6 +45,8 @@ export type GateDoctorPlan =
       states: Array<{ flow: string; state: string; rank: string }>;
       /** Changed UI files no declared or captured state renders. */
       notCovered: string[];
+      /** Draft states that would show the uncovered surface, when any match. */
+      coverageSuggestions?: GateCoverageSuggestion[] | undefined;
       estimateMs?: number | undefined;
       budgetMs?: number | undefined;
       noHistory?: boolean | undefined;
@@ -134,6 +140,9 @@ function summarizePlan(
       rank,
     })),
     notCovered,
+    ...(planned.coverageGap?.suggestions === undefined
+      ? {}
+      : { coverageSuggestions: planned.coverageGap.suggestions }),
     estimateMs: planned.estimate.totalMs,
     budgetMs: planned.budgetMs,
     noHistory: planned.estimate.noHistory,
@@ -237,7 +246,10 @@ export function gateDoctorProblems(parts: {
       problems.push({
         kind: "not-covered",
         line: `gate: not covered: ${shown}${more > 0 ? `, +${more} more` : ""}`,
-        fix: `add a state whose url renders ${plan.notCovered.length === 1 ? plan.notCovered[0] : "each file"}, or capture the states without one`,
+        fix:
+          plan.coverageSuggestions === undefined
+            ? `add a state whose url renders ${plan.notCovered.length === 1 ? plan.notCovered[0] : "each file"}, or capture the states without one`
+            : coverageGapFix({ suggestions: plan.coverageSuggestions }),
       });
     }
     if (
@@ -440,6 +452,13 @@ export function renderGateDoctor(report: GateDoctorReport): string {
     for (const path of plan.notCovered)
       if (!plan.changedUiFiles.some((file) => file.path === path))
         lines.push(`  ${path}: not covered`);
+    if (plan.coverageSuggestions !== undefined) {
+      lines.push("Suggested states:");
+      for (const line of coverageGapDetail({
+        suggestions: plan.coverageSuggestions,
+      }))
+        lines.push(`  ${line}`);
+    }
     if (!plan.skipped) {
       lines.push(
         `Selected: ${plan.states.length ? plan.states.map((state) => `${state.flow}/${state.state} (${state.rank})`).join(", ") : "none"}`,

@@ -108,4 +108,9 @@ export const categoryMaxSeverity: Record<string, FindingSeverity> = {
   "invented-content": "minor",
   "component-content": "major",
   "a11y-tree-change": "major",
+  "keyboard-trap": "major",
+  "focus-obscured": "major",
+  "row-align": "minor",
+  "oversized-control": "minor",
+  "approved-look": "major",
 };

@@ -417,6 +417,27 @@ export const intermediateWidthsSchema = z.union([
 ]);
 export type IntermediateWidths = z.infer<typeof intermediateWidthsSchema>;
 
+/** `{ playwright: "tests/account.spec.ts:12" }`: the checkpoint's file and line. */
+export const playwrightSourceSchema = z
+  .object({
+    playwright: z
+      .string()
+      .regex(
+        /^[^\s].*:\d+$/,
+        "must be <file>:<line>, the checkpoint's location",
+      ),
+    project: nonblank.optional(),
+    // Checkpoints in hooks lie outside the owning test's source range.
+    test: z
+      .string()
+      .regex(/^[^\s].*:\d+$/)
+      .optional(),
+    // Generated tests can share a declaration line; Playwright identifies each.
+    testId: nonblank.optional(),
+  })
+  .strict();
+export type PlaywrightSource = z.infer<typeof playwrightSourceSchema>;
+
 export const webStateSchema = z
   .object({
     design: designDeclarationSchema.optional(),
@@ -468,10 +489,34 @@ export const webStateSchema = z
     // A Playwright storage state for this state alone (a second role);
     // overrides the flow's target.storageState.
     storageState: nonblank.optional(),
+    // Reached by running this Playwright test up to the checkpoint
+    // (`idiom init --from-playwright`), not by steps.
+    source: playwrightSourceSchema.optional(),
   })
   .strict()
   .superRefine((state, context) => {
     siblingIssue(state, context);
+    if (state.source !== undefined) {
+      if (state.steps.length > 0)
+        context.addIssue({
+          code: "custom",
+          path: ["source"],
+          message:
+            "a Playwright-sourced state is reached by its test; remove steps",
+        });
+      if (state.from !== undefined)
+        context.addIssue({
+          code: "custom",
+          path: ["source"],
+          message: "source and from cannot be combined",
+        });
+      if (state.urlFrom !== undefined)
+        context.addIssue({
+          code: "custom",
+          path: ["source"],
+          message: "source needs url, not urlFrom",
+        });
+    }
     const sources = (["url", "urlFrom", "from"] as const).filter(
       (field) => state[field] !== undefined,
     );
@@ -1184,6 +1229,26 @@ const webFlowSchema = z
       });
     for (const issue of heldDragIssues(flow))
       context.addIssue({ code: "custom", ...issue });
+    const sourced = new Set(
+      flow.states
+        .filter((state) => state.source !== undefined)
+        .map((state) => state.id),
+    );
+    for (const [index, state] of flow.states.entries())
+      if (state.from !== undefined && sourced.has(state.from))
+        context.addIssue({
+          code: "custom",
+          path: ["states", index, "from"],
+          message: `${JSON.stringify(state.from)} is reached by its Playwright test; a state cannot load from it`,
+        });
+    if (flow.toggles !== undefined)
+      for (const id of sourced)
+        if (flow.toggleStates === undefined || flow.toggleStates.includes(id))
+          context.addIssue({
+            code: "custom",
+            path: ["toggles"],
+            message: `cannot combine with ${JSON.stringify(id)}, which is reached by its Playwright test; list other states in toggleStates`,
+          });
     const toggles = flow.toggles;
     if (toggles === undefined) {
       for (const field of [

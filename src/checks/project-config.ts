@@ -1,6 +1,7 @@
 import { join } from "node:path";
+import { readApprovedLooks } from "../approved/store.js";
 import { loadBriefChecks } from "../brief/store.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { designChoicesFrom } from "../design/decide.js";
 import { readEffectiveLaw } from "../rulings/effective.js";
 import type { Project } from "../schemas/project.js";
@@ -46,7 +47,7 @@ async function scaleRulings(
  * reference choices and design-system answers, so review, check, fix,
  * baseline and verify all emit the same candidates for the same decisions.
  * A recorded add-step extends the effective scale for its context only.
- * Decided design briefs feed brief-mismatch.
+ * Decided design briefs feed brief-mismatch; approved looks feed approved-look.
  */
 export async function projectChecksConfig(validated: {
   projectDirectory: string;
@@ -56,17 +57,21 @@ export async function projectChecksConfig(validated: {
   };
 }): Promise<ChecksConfig> {
   const designChoices = designChoicesFrom(
-    await readDecisionLog(
+    await readNamedDecisionLog(
       validated.stateProjectDirectory ?? validated.projectDirectory,
     ),
   );
   const briefs = await loadBriefChecks(
     validated.stateProjectDirectory ?? validated.projectDirectory,
   );
+  const approvedLooks = await readApprovedLooks(
+    validated.stateProjectDirectory ?? validated.projectDirectory,
+  );
   return {
     ...checksConfigFrom(validated.project.checks),
     ...(designChoices.length ? { designChoices } : {}),
     ...(briefs.length ? { briefs } : {}),
+    ...(approvedLooks.length ? { approvedLooks } : {}),
     scaleQuestions: {
       rulings:
         validated.project.design === undefined

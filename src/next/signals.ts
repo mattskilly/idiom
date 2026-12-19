@@ -14,7 +14,8 @@ import {
   projectPrefix,
 } from "../changed/design-context.js";
 import { classifyByPath } from "../changed/non-ui.js";
-import { decisionViews, readDecisionLog } from "../decisions/log.js";
+import { decisionViews } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { type DigestRecord, readDigestRecord } from "../digest/record.js";
 import { flowTrend } from "../digest/trend.js";
 import {
@@ -392,7 +393,7 @@ async function collectReports(
 ): Promise<NextSignals["report"]> {
   const [records, views] = await Promise.all([
     digestRecords(join(projectDirectory, ".idiom", "reports")),
-    readDecisionLog(projectDirectory)
+    readNamedDecisionLog(projectDirectory)
       .then(decisionViews)
       .catch(() => decisionViews([])),
   ]);

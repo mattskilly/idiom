@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { access, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isCompleteRun } from "../capture/run-lifecycle.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { IdiomError } from "../errors.js";
 import { findProjectDirectory, resolveProjectArgument } from "../project.js";
 import type { Decision } from "../schemas/decision.js";
@@ -336,7 +336,7 @@ export async function loadReviewCatalog(options: {
   const lineages = buildLineages(
     all,
     names,
-    await readDecisionLog(projectDirectory),
+    await readNamedDecisionLog(projectDirectory, names),
   );
   return {
     projectDirectory,

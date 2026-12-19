@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { readDecisionLogEntries } from "../../decisions/log.js";
+import { readNamedDecisionLogEntries } from "../../decisions/named.js";
 import { evidenceCatches, readLearnedLog } from "../../learn/misses.js";
 import { readRules, ruleMatches } from "../../rules/index.js";
 import { parseRulingBlocks } from "../../rulings/law.js";
@@ -41,7 +41,7 @@ export async function loadDirectorSources(
   const rules = await readRules(projectDirectory).catch(
     (): Rules => ({ version: 1, overrides: [] }),
   );
-  const rulings = await readDecisionLogEntries(projectDirectory)
+  const rulings = await readNamedDecisionLogEntries(projectDirectory)
     .then((entries) =>
       entries.flatMap((entry) =>
         entry.decision === "ruling" ? [entry.resolution] : [],

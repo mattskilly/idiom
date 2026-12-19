@@ -5,11 +5,11 @@ import { type ObserveOptions, observePage } from "../checks/observe.js";
 import type {
   ActionTimelineArtifact,
   FailedImageRequest,
-  FocusVisibleObservation,
   GeometryScan,
   LinkObservation,
   MotionArtifact,
   ObservationArtifact,
+  PendingPhase,
   ProbeArtifact,
   ProgressArtifact,
   ScreenshotGeometry,
@@ -23,6 +23,10 @@ import {
 } from "../stress/dom.js";
 import { captureA11yTree } from "./a11y-tree.js";
 import { settleAnimations } from "./animation-settle.js";
+import {
+  captureApprovedLooks,
+  discoverApprovableControls,
+} from "./approved-look.js";
 import { ExplanationCollector, mergeExplanations } from "./explanations.js";
 import {
   disposeLoadingObservation,
@@ -49,6 +53,8 @@ import type {
   ConsoleRecord,
   ExpectationMismatch,
   FlowState,
+  PendingScreenshot,
+  TextSettingScreenshot,
   TupleFailureStage,
   TupleResult,
 } from "./types.js";
@@ -61,6 +67,29 @@ const orphanInkTolerance = 8;
 export type AxeFactory = (page: Page) => {
   analyze(): Promise<unknown>;
 };
+
+/**
+ * The pending and rest screenshots the recorded observations name: none
+ * when the phases never reached the observations (an earlier failure).
+ */
+function pendingShots(
+  observations: ObservationArtifact | undefined,
+  shots: PendingScreenshot[],
+): { pendingScreenshots?: PendingScreenshot[] } {
+  const phases =
+    observations?.version === 2 ? (observations.pendingPhases ?? []) : [];
+  const kept = shots.filter((shot) =>
+    phases.some(
+      (phase) =>
+        phase.status === "observed" &&
+        phase.stepIndex === shot.stepIndex &&
+        (shot.kind === "rest"
+          ? phase.restScreenshot !== undefined
+          : phase.screenshot !== undefined),
+    ),
+  );
+  return kept.length === 0 ? {} : { pendingScreenshots: kept };
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -89,6 +118,10 @@ export async function collectPageEvidence(options: {
    * dispose lifts it before anything after the evidence runs.
    */
   pointerHeld?: (() => boolean) | undefined;
+  /** The state's pending phases, observed while reaching it. */
+  pendingPhases?: (() => PendingPhase[]) | undefined;
+  /** Screenshots of those pending phases. */
+  pendingScreenshots?: (() => PendingScreenshot[]) | undefined;
   assertDestination?: (() => void) | undefined;
   /**
    * Throws SignedOutError when the page sits on the flow's login URL. Runs
@@ -129,7 +162,7 @@ export async function collectPageEvidence(options: {
     | undefined;
   /** Keyboard focus sweep; runs in the probe branch before the click probe. */
   focusSweep?:
-    | (() => Promise<GeometryScan<FocusVisibleObservation>>)
+    | (() => Promise<import("./focus.js").FocusSweepResult>)
     | undefined;
   progress?: (() => ProgressArtifact | undefined) | undefined;
   /** Scrollbar gutter measurement; runs after saved evidence, before the probe. */
@@ -137,6 +170,13 @@ export async function collectPageEvidence(options: {
     | (() => Promise<
         import("../checks/chrome-defaults-dom.js").NativeScrollbarMeasurement
       >)
+    | undefined;
+  /**
+   * Text-setting passes (WCAG 1.4.12 spacing, 1.4.4 200% text); run after
+   * saved evidence, before the probe, and must leave the page as found.
+   */
+  textSettings?:
+    | (() => Promise<import("./text-settings.js").TextSettingsResult>)
     | undefined;
   /** Automation reads recorded during capture; collected once, after the probe. */
   automationReads?:
@@ -157,6 +197,7 @@ export async function collectPageEvidence(options: {
   let dom: string | undefined;
   let screenshot: Buffer | undefined;
   let screenshotGeometry: ScreenshotGeometry | undefined;
+  let pendingScreenshots: PendingScreenshot[] = [];
   let observedSize: { width: number; height: number } | undefined;
   let axe: unknown;
   let nonHtml = false;
@@ -426,6 +467,26 @@ export async function collectPageEvidence(options: {
       ).catch(() => undefined);
       if (a11yTree) observations = { ...observations, a11yTree };
     }
+    if (
+      observations.version === 2 &&
+      !nonHtml &&
+      options.observe?.approvedLooks?.length
+    ) {
+      // A failed walk only leaves approved-look unavailable.
+      const approvedLooks = await captureApprovedLooks(
+        options.page,
+        options.observe.approvedLooks,
+      ).catch(() => undefined);
+      if (approvedLooks) observations = { ...observations, approvedLooks };
+    }
+    if (observations.version === 2 && !nonHtml && options.observe?.approveAll) {
+      // A failed walk sets nothing; `idiom approve --all` then fails whole.
+      const approvedLookDiscovery = await discoverApprovableControls(
+        options.page,
+      ).catch(() => undefined);
+      if (approvedLookDiscovery)
+        observations = { ...observations, approvedLookDiscovery };
+    }
     if (observations.version === 2)
       observations = {
         ...observations,
@@ -433,6 +494,11 @@ export async function collectPageEvidence(options: {
         ...(explanations ? { explanations: explanations.evidence() } : {}),
         ...(options.progress ? { progress: options.progress() } : {}),
       };
+    const pendingPhases = options.pendingPhases?.() ?? [];
+    if (observations.version === 2 && pendingPhases.length > 0) {
+      observations = { ...observations, pendingPhases };
+      pendingScreenshots = options.pendingScreenshots?.() ?? [];
+    }
     if (observations.version === 2 && options.imageFailures !== undefined)
       observations = {
         ...observations,
@@ -725,6 +791,30 @@ export async function collectPageEvidence(options: {
       probeBlocked =
         "probe skipped: scrollbar measurement could not restore the resting state";
   }
+  let textSettingScreenshots: TextSettingScreenshot[] = [];
+  if (
+    failure === undefined &&
+    !nonHtml &&
+    options.textSettings !== undefined &&
+    observations?.version === 2
+  ) {
+    activity("text settings");
+    try {
+      const { records, screenshots, restored } = await options.textSettings();
+      observations = { ...observations, textSettings: records };
+      textSettingScreenshots = screenshots;
+      if (!restored && probeBlocked === undefined)
+        probeBlocked =
+          "probe skipped: text-setting pass could not restore the resting state";
+    } catch {
+      // Each pass records its own failure; a throw here is an abort or a
+      // page that went away, and the resting state is then unknown.
+      options.signal?.throwIfAborted();
+      if (probeBlocked === undefined)
+        probeBlocked =
+          "probe skipped: text-setting pass could not restore the resting state";
+    }
+  }
   if (
     failure === undefined &&
     probeBlocked !== undefined &&
@@ -745,17 +835,23 @@ export async function collectPageEvidence(options: {
     try {
       activity("probe");
       if (options.focusSweep !== undefined) {
-        let focusVisible: GeometryScan<FocusVisibleObservation>;
+        let swept: Omit<import("./focus.js").FocusSweepResult, "pageChanged">;
         try {
-          focusVisible = await options.focusSweep();
+          const { pageChanged: _, ...result } = await options.focusSweep();
+          swept = result;
         } catch (error) {
-          focusVisible = {
+          const failed: GeometryScan<never> = {
             status: "partial",
             reason: `focus sweep failed: ${errorMessage(error).split("\n")[0]}`,
             records: [],
           };
+          swept = {
+            focusVisible: failed,
+            keyboardTrap: failed,
+            focusObscured: failed,
+          };
         }
-        observations = { ...observations, focusVisible };
+        observations = { ...observations, ...swept };
       }
       const probe = await options.probe();
       observations = {
@@ -827,6 +923,7 @@ export async function collectPageEvidence(options: {
       dom,
       screenshot,
       screenshotGeometry,
+      ...pendingShots(observations, pendingScreenshots),
       console: records,
       axe,
       observations,
@@ -845,6 +942,8 @@ export async function collectPageEvidence(options: {
     dom: dom as string,
     screenshot: screenshot as Buffer,
     screenshotGeometry,
+    ...pendingShots(observations, pendingScreenshots),
+    ...(textSettingScreenshots.length === 0 ? {} : { textSettingScreenshots }),
     console: records,
     axe,
     observations,

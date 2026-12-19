@@ -7,6 +7,7 @@ import { reservePort } from "../../src/capture/port.js";
 import { run } from "../../src/cli.js";
 import { initProject } from "../../src/commands/init.js";
 import { fixtureCommand } from "./fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./static-fixture.js";
 
 const exec = promisify(execFile);
 
@@ -81,12 +82,19 @@ export async function baseFixture() {
       setup: [],
       intent: [],
       states: [
-        { id: "s0", description: "Home", url: "/r0", expect: {} },
+        {
+          id: "s0",
+          description: "Home",
+          url: "/r0",
+          expect: {},
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+        },
         {
           id: "s1",
           description: "Detail",
           url: "/r1",
           expect: { selectorPresent: ["#a", "#b"] },
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
         },
       ],
     }),

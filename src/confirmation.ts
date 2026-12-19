@@ -2,6 +2,7 @@ import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 export type InitConfirmationRequest =
   | { kind: "apply-wiring"; prompt: string; path: string; diff: string }
+  | { kind: "apply-ci-recipe"; prompt: string; path: string; diff: string }
   | { kind: "offer-system-learning"; prompt: string; path: string }
   | {
       kind: "apply-system-learning";
@@ -59,6 +60,12 @@ export type InitConfirmationRequest =
   | { kind: "offer-state-id-rename"; prompt: string; path: string }
   | {
       kind: "apply-recorded-flow";
+      prompt: string;
+      path: string;
+      diff: string;
+    }
+  | {
+      kind: "apply-playwright-flows";
       prompt: string;
       path: string;
       diff: string;

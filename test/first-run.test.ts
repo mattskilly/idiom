@@ -6,8 +6,10 @@ import * as lib from "../scripts/first-run-lib.mjs";
 
 const {
   appendRun,
+  BROWSER_INSTALL_START_LINE,
   BUDGET_MS,
   cleanEnvironment,
+  IDIOM_START_LINE,
   evaluateRun,
   formatTable,
   installCommand,
@@ -15,6 +17,8 @@ const {
   parseGettingStarted,
   parseQuickSummary,
   quickCommand,
+  splitPhases,
+  withMarkerPreload,
 } = lib;
 
 const repositoryRoot = join(import.meta.dirname, "..");
@@ -387,6 +391,11 @@ describe("record", () => {
     );
   });
 
+  test("appendRun keeps the record's top-level notes", () => {
+    const existing = JSON.stringify({ version: 1, notes: ["n"], runs: [] });
+    expect(JSON.parse(appendRun(existing, run)).notes).toEqual(["n"]);
+  });
+
   test("appendRun refuses an unknown record version", () => {
     expect(() => appendRun('{"version":2,"runs":[]}', run)).toThrow(
       /unsupported first-run record version: 2/,
@@ -403,5 +412,99 @@ describe("record", () => {
     expect(
       formatTable({ ...run, passed: false, failure: "no finding appeared" }),
     ).toContain("first-run: FAILED — no finding appeared");
+  });
+
+  test("formatTable prints a step's phases, or why they were not split", () => {
+    const phases = [
+      { id: "package-fetch", ms: 12_300 },
+      { id: "browser-install", ms: 8000 },
+      { id: "review", ms: 24_100 },
+    ];
+    const split = formatTable({ ...run, steps: [{ ...run.steps[0], phases }] });
+    expect(split).toMatch(/\n {4}package-fetch +12\.3s\n/);
+    expect(split).toMatch(/\n {4}review +24\.1s\n/);
+    expect(
+      formatTable({
+        ...run,
+        steps: [
+          { ...run.steps[0], phasesNote: "no Idiom process start marker" },
+        ],
+      }),
+    ).toContain("    phases: not split — no Idiom process start marker");
+  });
+});
+
+describe("phases", () => {
+  const END = "Browser installed (Chromium for Playwright 1.62.1) in 8.0s.";
+  const lines = (...pairs: Array<[string, number]>) =>
+    pairs.map(([line, ms]) => ({ line, ms }));
+
+  test("a self-installing run splits into fetch, install and review that sum to the total", () => {
+    const result = splitPhases({
+      stderrLines: lines(
+        ["npm warn exec The following package was not found", 200],
+        [IDIOM_START_LINE, 12_340.4],
+        [BROWSER_INSTALL_START_LINE, 13_000],
+        ["Downloading Chromium …", 14_000],
+        [END, 21_000.6],
+        [IDIOM_START_LINE, 25_000],
+        [END, 26_000],
+      ),
+      totalMs: 45_432.7,
+    });
+    expect(result.problem).toBeNull();
+    expect(result.phases).toEqual([
+      { id: "package-fetch", ms: 12_340 },
+      { id: "browser-install", ms: 8001 },
+      { id: "review", ms: 45_433 - 12_340 - 8001 },
+    ]);
+  });
+
+  test("a run without an install has a zero install phase", () => {
+    expect(
+      splitPhases({
+        stderrLines: lines([IDIOM_START_LINE, 3000]),
+        totalMs: 30_000,
+      }).phases,
+    ).toEqual([
+      { id: "package-fetch", ms: 3000 },
+      { id: "browser-install", ms: 0 },
+      { id: "review", ms: 27_000 },
+    ]);
+  });
+
+  test.each([
+    [
+      "no start marker",
+      lines([BROWSER_INSTALL_START_LINE, 1], [END, 2]),
+      /no Idiom process start/,
+    ],
+    [
+      "an install that never ends",
+      lines([IDIOM_START_LINE, 1], [BROWSER_INSTALL_START_LINE, 2]),
+      /start without its end/,
+    ],
+    [
+      "an install before Idiom started",
+      lines([BROWSER_INSTALL_START_LINE, 1], [IDIOM_START_LINE, 2], [END, 3]),
+      /before Idiom's process/,
+    ],
+    [
+      "a marker after the summary",
+      lines([IDIOM_START_LINE, 1], [BROWSER_INSTALL_START_LINE, 2], [END, 99]),
+      /after the summary/,
+    ],
+  ])("%s is a problem, not numbers", (_name, stderrLines, problem) => {
+    const result = splitPhases({ stderrLines, totalMs: 50 });
+    expect(result.phases).toBeNull();
+    expect(result.problem).toMatch(problem);
+  });
+
+  test("the marker preload goes in NODE_OPTIONS with its path quoted", () => {
+    const env = withMarkerPreload({ HOME: "/h" }, "/tmp/a b/marker.cjs");
+    expect(env).toEqual({
+      HOME: "/h",
+      NODE_OPTIONS: '--require "/tmp/a b/marker.cjs"',
+    });
   });
 });

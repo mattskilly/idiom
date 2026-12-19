@@ -8,7 +8,7 @@ import {
 import type { RecordedIntroduction } from "../attribution/record.js";
 import { causeText, rangeText } from "../attribution/render.js";
 import type { ClusterInputs } from "../commands/check.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { severityGateEligible } from "../findings/gate.js";
 import { acceptanceText } from "../findings/presentation.js";
 import {
@@ -149,7 +149,10 @@ export async function fileNightly(
   const dryRun = options.dryRun === true;
   const now = options.now ?? (() => new Date());
   const catalog = await loadReviewCatalog(options);
-  const decisions = await readDecisionLog(catalog.projectDirectory);
+  const decisions = await readNamedDecisionLog(
+    catalog.projectDirectory,
+    catalog.names,
+  );
   const result: NightlyFilingResult = {
     ledgerPath: options.ledgerPath,
     dryRun,

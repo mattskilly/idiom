@@ -96,11 +96,16 @@ function observations(options: {
   probe?: Probe | undefined;
   focus?: "ran" | "partial" | "absent";
   reducedMotion?: boolean | undefined;
+  textSettings?: unknown[] | undefined;
 }): CheckTuple["observations"] {
   const probe = options.probe;
   return {
     version: 2,
     elements: [],
+    textSettings: options.textSettings ?? [
+      { setting: "spacing", status: "observed", elapsedMs: 1, observation: {} },
+      { setting: "resize", status: "observed", elapsedMs: 1, observation: {} },
+    ],
     ...(options.reducedMotion === undefined
       ? {}
       : {
@@ -299,13 +304,15 @@ test("a full capture observes every dimension except the other reduced-motion mo
     "dark scheme",
     "reduced motion on",
     "reduced motion off",
+    "text spacing (WCAG 1.4.12)",
+    "200% text (WCAG 1.4.4)",
     "fast network",
     "slow network replay",
     "failure replay",
     "probe reached controls",
     "focus sweep",
   ]);
-  expect(home).toMatchObject({ observed: 10, applicable: 11, percent: 91 });
+  expect(home).toMatchObject({ observed: 12, applicable: 13, percent: 92 });
   // No state declares data, so all four data dimensions are not applicable.
   expect(coverage.data.map((entry) => entry.status)).toEqual([
     "not-applicable",
@@ -314,10 +321,10 @@ test("a full capture observes every dimension except the other reduced-motion mo
     "not-applicable",
   ]);
   expect(coverage).toMatchObject({
-    observed: 10,
-    applicable: 11,
+    observed: 12,
+    applicable: 13,
     notApplicable: 4,
-    percent: 91,
+    percent: 92,
   });
   expect(coverage.missing).toEqual([
     {
@@ -345,7 +352,7 @@ test("not applicable dimensions are excluded from the denominator", () => {
   );
   expect(states(quiet)?.applicable).toBe((states(full)?.applicable ?? 0) - 2);
   expect(states(quiet)?.observed).toBe((states(full)?.observed ?? 0) - 2);
-  expect(states(quiet)?.percent).toBe(Math.round((8 * 100) / 9));
+  expect(states(quiet)?.percent).toBe(Math.round((10 * 100) / 11));
   expect(quiet.notApplicable).toBe(full.notApplicable + 2);
   expect(quiet.missing.map((gap) => gap.label)).toEqual(["reduced motion off"]);
 });
@@ -384,7 +391,7 @@ test("an unsupported probe makes replays and the probe not applicable", () => {
       status: "not-applicable",
       reason: "the probe is not supported for this target",
     });
-  expect(coverage.states[0]).toMatchObject({ observed: 6, applicable: 7 });
+  expect(coverage.states[0]).toMatchObject({ observed: 8, applicable: 9 });
 });
 
 test("an Electron flow without a run record treats the probe as unsupported", () => {
@@ -650,6 +657,53 @@ test("reduced motion falls back to the observation, then asks for a recapture", 
     );
 });
 
+test("text settings are observed, off with the config remedy, unavailable, or not recorded", () => {
+  const base = {
+    flow: flow([{ id: "home" }]),
+    record: record({ flow: "editor", declared: grid("home") }),
+  };
+  const withSettings = (textSettings: unknown[]) =>
+    grid("home").map(([s, v, c]) =>
+      tuple(s, v, c, {
+        observations: observations({ focus: "ran", textSettings }),
+      }),
+    );
+  const spacing = "text spacing (WCAG 1.4.12)";
+  const resize = "200% text (WCAG 1.4.4)";
+  const off = computeFlowStateCoverage({
+    ...base,
+    project: project({ capture: { textSpacing: false, textResize: false } }),
+    tuples: withSettings([]),
+  });
+  expect(dimension(off, "home", spacing)).toMatchObject({
+    status: "missing",
+    reason: "off",
+    remedy: 'set "capture": { "textSpacing": true } in project.json',
+  });
+  expect(dimension(off, "home", resize)?.remedy).toBe(
+    'set "capture": { "textResize": true } in project.json',
+  );
+  const failed = computeFlowStateCoverage({
+    ...base,
+    project: project(),
+    tuples: withSettings([
+      {
+        setting: "spacing",
+        status: "unavailable",
+        elapsedMs: 1,
+        reason: "boom",
+      },
+    ]),
+  });
+  expect(dimension(failed, "home", spacing)).toMatchObject({
+    status: "missing",
+    reason: "boom",
+  });
+  expect(dimension(failed, "home", resize)?.remedy).toBe(
+    "recapture with this Idiom version: idiom capture editor",
+  );
+});
+
 test("the focus sweep reports a disabled check and an incomplete scan", () => {
   const disabled = computeFlowStateCoverage({
     project: project({ checks: { focusVisible: { enabled: false } } }),
@@ -713,10 +767,10 @@ test("state coverage wording describes coverage, never quality", () => {
     expect(text, name).toContain("not a measure of quality");
   }
   expect(outputs.line).toBe(
-    "State coverage: 10 of 11 applicable dimensions observed (91%), 4 not applicable; not observed: reduced motion off. This is coverage of what was reviewed, not a measure of quality; run `idiom coverage --states` for the changes that cover the rest.",
+    "State coverage: 12 of 13 applicable dimensions observed (92%), 4 not applicable; not observed: reduced motion off. This is coverage of what was reviewed, not a measure of quality; run `idiom coverage --states` for the changes that cover the rest.",
   );
   expect(outputs.complete).toBe(
-    "State coverage: 10 of 11 applicable dimensions observed (91%), 4 not applicable. This is coverage of what was reviewed, not a measure of quality.",
+    "State coverage: 12 of 13 applicable dimensions observed (92%), 4 not applicable. This is coverage of what was reviewed, not a measure of quality.",
   );
   expect(outputs.uncaptured).toContain(
     "not captured yet; run `idiom capture editor`",
@@ -725,7 +779,7 @@ test("state coverage wording describes coverage, never quality", () => {
   expect(outputs.check.trimEnd().split("\n").at(-1)).toBe(outputs.line);
   expect(outputs.html).toContain("<dt>State coverage</dt>");
   expect(outputs.table).toContain(
-    "| home | 10 | 11 | 91 | reduced motion off |",
+    "| home | 12 | 13 | 92 | reduced motion off |",
   );
   expect(outputs.table).toContain("- reduced motion off (home): capture once");
   // Reports without state coverage keep their old shape.

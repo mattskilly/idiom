@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Privacy</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  label { display: flex; align-items: center; justify-content: space-between; width: 320px; padding: 6px 0; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .slider { display: block; width: 36px; height: 20px; border-radius: 10px; background: #2563eb; }
+  .slider.big { width: 64px; height: 40px; border-radius: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Privacy</h1>
+  <section aria-label="Sharing">
+    <label>Analytics <span><input class="sr-only" type="checkbox" switch><span class="slider big"></span></span></label>
+    <label>Crash reports <span><input class="sr-only" type="checkbox" switch><span class="slider"></span></span></label>
+  </section>
+</main>
+</body>
+</html>

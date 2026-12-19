@@ -112,6 +112,11 @@ All unlisted rules within a known category use its category default.
 | `invented-content` | All rules | 4 | Hierarchy, density, type, copy and brand alignment. |
 | `component-content` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
 | `a11y-tree-change` | All rules | 4 | General consistency, semantics or contextual quality. |
+| `keyboard-trap` | All rules | 4 | General consistency, semantics or contextual quality. |
+| `focus-obscured` | All rules | 4 | General consistency, semantics or contextual quality. |
+| `row-align` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
+| `oversized-control` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
+| `approved-look` | All rules | 7 | Visible misalignment, off-system sizing or unexplained controls. |
 | `hierarchy` | All rules | 4 | General consistency, semantics or contextual quality. |
 | `density` | All rules | 4 | General consistency, semantics or contextual quality. |
 | `brand-alignment` | All rules | 4 | General consistency, semantics or contextual quality. |

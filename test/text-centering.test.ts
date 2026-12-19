@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { ObservationArtifact } from "../src/checks/types.js";
+import { findingFingerprint } from "../src/review/fingerprint.js";
 import { reviewFixture } from "./benchmark-support.js";
 
 let browser: Browser;
@@ -139,4 +140,54 @@ test("a learned law sets the tolerance inside its surface only, through ancestry
   expect(plain.map((c) => c.selectorHint)).toEqual(["#inside"]);
   expect(plain[0]?.explanation).toContain("2 elements share this geometry");
   expect(plain[0]?.explanation).not.toContain("law:");
+});
+
+test("label text keeps adjacent blocks as separate words", async () => {
+  let observations: ObservationArtifact | undefined;
+  await reviewFixture(
+    browser,
+    '<!doctype html><html><body><button id="stacked" style="padding:8px">' +
+      '<span style="display:block">private-slug</span>' +
+      '<span style="display:block">Bold</span></button></body></html>',
+    {
+      onObservations: (value) => {
+        observations = value;
+      },
+    },
+  );
+  if (observations === undefined || observations.version !== 2)
+    throw new Error("expected v2 observations");
+  const stacked = observations.elements.find(
+    (element) => element.selector === "#stacked",
+  );
+  expect(stacked?.signals?.labelInk?.text).toBe("private-slug Bold");
+});
+
+test("label text never feeds a finding's identity", async () => {
+  const identity = async (text?: string) =>
+    centering(
+      await reviewFixture(browser, await fixture(), {
+        onObservations: (value) => {
+          if (text === undefined || value.version !== 2) return;
+          const ink = value.elements.find(
+            (element) => element.selector === "#chip",
+          )?.signals?.labelInk;
+          if (ink === undefined) throw new Error("missing #chip label");
+          ink.text = text;
+        },
+      }),
+    ).map((c) => ({
+      selectorHint: c.selectorHint,
+      // The identity verify matches on.
+      fingerprint: findingFingerprint({
+        category: c.category,
+        flow: "f",
+        state: "editor",
+        rule: c.rule,
+        selectorHint: c.fingerprintHint ?? c.selectorHint,
+      }),
+    }));
+  const before = await identity();
+  expect(before.map(({ selectorHint }) => selectorHint)).toContain("#chip");
+  expect(await identity("But ton")).toEqual(before);
 });

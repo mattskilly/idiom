@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Every control</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px; background: #fff; color: #222; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  input, select { border: 1px solid #888; border-radius: 4px; padding: 4px 8px; font: inherit; }
+  [role="toolbar"] { display: flex; gap: 4px; margin-bottom: 16px; }
+  [role="toolbar"] button { border: 1px solid #ccc; background: #fafafa; padding: 4px 10px; font: inherit; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, 96px); gap: 12px; }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 8px; border-radius: 8px; background: #f4f4f4; color: #222; text-decoration: none; }
+  .preview { width: 48px; height: 48px; display: block; }
+  .label { font-size: 14px; }
+</style>
+</head>
+<body>
+<main tabindex="-1">
+  <h1>Every control</h1>
+  <form id="signup" onsubmit="return false">
+    <label for="email">Email</label>
+    <input id="email" type="email">
+    <label for="password">Password</label>
+    <input id="password" type="password">
+    <label for="plan">Plan</label>
+    <select id="plan"><option>Free</option><option>Team</option></select>
+    <button type="submit">Sign up</button>
+  </form>
+  <div role="toolbar" aria-label="Formatting">
+    <button type="button">Bold</button>
+    <button type="button">Italic</button>
+    <button type="button">Underline</button>
+  </div>
+  <div class="grid">
+    <a class="tile" href="#tile-1"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 1</span></a>
+    <a class="tile" href="#tile-2"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 2</span></a>
+    <a class="tile" href="#tile-3"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 3</span></a>
+    <a class="tile" href="#tile-4"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 4</span></a>
+    <a class="tile" href="#tile-5"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 5</span></a>
+    <a class="tile" href="#tile-6"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 6</span></a>
+    <a class="tile" href="#tile-7" style="border-radius: 0; background: #fee"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 7</span></a>
+    <a class="tile" href="#tile-8"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 8</span></a>
+    <a class="tile" href="#tile-9"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 9</span></a>
+    <a class="tile" href="#tile-10"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 10</span></a>
+    <a class="tile" href="#tile-11"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 11</span></a>
+    <a class="tile" href="#tile-12"><img class="preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23cde'/%3E%3C/svg%3E"><span class="label">Tile 12</span></a>
+  </div>
+  <div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div tabindex="0" style="display: block; width: 40px; height: 20px; background: #ddd"></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>
+</main>
+</body>
+</html>

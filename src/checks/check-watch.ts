@@ -5,7 +5,13 @@ export type CheckUnit =
   | {
       kind: "tuple";
       tuple: CheckTuple;
-      pass: "deterministic" | "signal" | "revealed" | "intermediate" | "stress";
+      pass:
+        | "deterministic"
+        | "signal"
+        | "revealed"
+        | "intermediate"
+        | "stress"
+        | "text-settings";
     }
   | {
       kind: "run";

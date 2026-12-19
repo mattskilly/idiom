@@ -51,14 +51,16 @@ export default defineConfig({
   // Development builds write the untracked build/; `bun run build:release` writes the tracked dist/ from this same config.
   // cli.js is the bin: a launcher that checks the Node version with no imports, then loads main.js.
   // playwright.js is the `@mattskilly/idiom/playwright` entry; `@playwright/test` stays a bare import of the user's copy (a peer, so external).
+  // playwright-reporter.js is `@mattskilly/idiom/playwright/reporter`, the reporter `idiom init --from-playwright` and `idiom check` attach; it imports only types from Playwright.
   entry: {
     cli: "src/entry.ts",
     main: "src/cli.ts",
     playwright: "src/playwright/public.ts",
+    "playwright-reporter": "src/playwright/reporter.ts",
   },
   format: ["esm"],
   target: "node22",
-  // Three self-contained files: releases commit only dist/cli.js, dist/main.js and dist/playwright.js, so dynamic imports must not split into chunks.
+  // Four self-contained files: releases commit only dist/cli.js, dist/main.js, dist/playwright.js and dist/playwright-reporter.js, so dynamic imports must not split into chunks.
   splitting: false,
   outDir: "build",
   clean: true,

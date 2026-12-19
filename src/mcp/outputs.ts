@@ -27,8 +27,16 @@
  *   loses or retypes a top-level key the schema does not match.
  */
 import { z } from "zod";
+import type { ApprovedControlMatch } from "../brief/approved-controls.js";
 import type { BriefPlan } from "../brief/plan.js";
 import type { noModelTriage } from "../brief/triage.js";
+import type {
+  ApprovalListing,
+  ApproveAllResult,
+  ApproveResult,
+  removeAllApprovalsCommand,
+  removeApprovalCommand,
+} from "../commands/approve.js";
 import type {
   BaselineAdvanceResult,
   baselineRecordCommand,
@@ -333,6 +341,28 @@ const doctorOutput = doctorJsonContract
         }),
       )
       .optional(),
+    liveRunRecovery: z
+      .looseObject({
+        recovered: z.array(
+          z.looseObject({
+            runId: z.string(),
+            reason: z.enum(["stopped", "other-host-idle"]),
+            host: z.string().optional(),
+            findingCount: z.number().int().nonnegative(),
+            unfinished: z.array(z.string()),
+            reportPath: z.string().optional(),
+          }),
+        ),
+        failed: z.array(
+          z.looseObject({
+            runId: z.string().optional(),
+            step: z.enum(["project", "scan", "lock", "recovery"]).optional(),
+            message: z.string(),
+            ledgerUnreadable: z.literal(true).optional(),
+          }),
+        ),
+      })
+      .optional(),
     update: updateNoticeContract.optional(),
   })
   .describe(
@@ -530,6 +560,28 @@ export const mcpOutputSchemas = {
       choice: text,
     },
   ),
+  idiom_approve: output(
+    "The recorded approval or approvals (as idiom approve --json), or what was removed",
+    {
+      file: text,
+      flow: text.optional(),
+      state: text.optional(),
+      target: text.optional(),
+      match: text.optional(),
+      selector: text.optional(),
+      looks: list.optional(),
+      replaced: z.union([flag, count]).optional(),
+      group: record.optional(),
+      reason: text.optional(),
+      approvals: list.optional(),
+      skipped: list.optional(),
+      removed: z.union([flag, count, list]).optional(),
+      truncated: flag.optional(),
+    },
+  ),
+  idiom_approved: output("Approved looks, as idiom approve --list --json", {
+    approvals: list,
+  }),
   idiom_tickets: output(
     "Ticket proposals written to triage: directory, created paths, per-cluster outcomes, and ineligible or malformed findings",
     {
@@ -622,6 +674,7 @@ export const mcpOutputSchemas = {
       context: record.optional(),
       answerShape: record.optional(),
       rules: list.optional(),
+      approvedControls: list.optional(),
       warnings: z.array(text),
     },
   ),
@@ -831,6 +884,20 @@ export type _LearnOutput = Holds<Tie<"idiom_learn", Stamped<LearnToolData>>>;
 export type _ChooseOutput = Holds<
   Tie<"idiom_choose", Stamped<DecideResult & { choice: string }>>
 >;
+export type _ApproveOutput = Holds<
+  Tie<
+    "idiom_approve",
+    Stamped<
+      | ApproveResult
+      | ApproveAllResult
+      | Result<typeof removeApprovalCommand>
+      | Result<typeof removeAllApprovalsCommand>
+    >
+  >
+>;
+export type _ApprovedOutput = Holds<
+  Tie<"idiom_approved", Stamped<{ approvals: ApprovalListing[] }>>
+>;
 export type _SetupPromptOutput = Holds<
   Tie<
     "idiom_setup_prompt",
@@ -896,7 +963,7 @@ export type _BriefTriageOutput = Holds<
             BriefTriageResult,
             "verdict" | "reason" | "questions"
           >)
-      ) & { warnings: string[] }
+      ) & { approvedControls?: ApprovedControlMatch[]; warnings: string[] }
     >
   >
 >;

@@ -1,12 +1,16 @@
-import { availableParallelism } from "node:os";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { glob } from "tinyglobby";
 import { expect, test } from "vitest";
-import config, { suiteConfig } from "../vitest.config.js";
+import config, { suiteConfig, suiteHost } from "../vitest.config.js";
+import { profileConfig } from "../vitest.profile.config.js";
 import { resourceScanner } from "./support/suite-dependencies.js";
 import {
+  fileBudgetSeconds,
+  fileConcurrency,
   heavyForks,
   injectedResources,
+  slowFiles,
   suiteExclude,
   suiteFor,
   suiteInclude,
@@ -55,9 +59,21 @@ test("every discovered test selects exactly one project; new files start bounded
   expect(suiteConfig.test).not.toHaveProperty("maxWorkers");
   expect(suiteConfig.test.poolOptions.forks).toEqual({
     minForks: 1,
-    maxForks: heavyForks(availableParallelism()),
+    maxForks: heavyForks(suiteHost.cores, suiteHost.free),
   });
-  expect([2, 4, 8, 11, 64].map(heavyForks)).toEqual([2, 2, 4, 4, 4]);
+  expect(suiteConfig.test.poolOptions.forks.maxForks).toBeGreaterThanOrEqual(2);
+  expect(suiteConfig.test.poolOptions.forks.maxForks).toBeLessThanOrEqual(6);
+  expect([2, 4, 8, 11, 64].map((cores) => heavyForks(cores))).toEqual([
+    2, 2, 5, 6, 6,
+  ]);
+  expect([5, 3, 1].map((free) => heavyForks(11, free))).toEqual([6, 3, 2]);
+  expect(suiteConfig.test.reporters).toEqual([
+    "default",
+    "./test/support/duration-reporter.ts",
+  ]);
+  expect(existsSync(resolve(root, "./test/support/duration-reporter.ts"))).toBe(
+    true,
+  );
   expect(suiteConfig.test.poolOptions).not.toHaveProperty("threads");
   for (const project of projects) {
     expect(project.test.environment).toBe("node");
@@ -70,11 +86,54 @@ test("every discovered test selects exactly one project; new files start bounded
       "./test/support/autobuild-env-setup.ts",
     ]);
   }
+  // In-file overlap (benchmark's concurrent tests, the sweep's pool) stays
+  // bounded and lighter than another fork.
+  expect(fileConcurrency).toBeGreaterThanOrEqual(2);
+  expect(fileConcurrency).toBeLessThanOrEqual(4);
+  expect(projects[1]?.test).toHaveProperty("maxConcurrency", fileConcurrency);
+  expect(projects[0]?.test).not.toHaveProperty("maxConcurrency");
   expect(suiteConfig.test.globalSetup).toEqual([
     "./test/support/signal-guard-global.ts",
   ]);
 });
 
+test("slow-file exceptions are reviewed heavy files over the budget", () => {
+  expect(new Set(slowFiles.map((entry) => entry.test)).size).toBe(
+    slowFiles.length,
+  );
+  for (const entry of slowFiles) {
+    expect(existsSync(resolve(root, entry.test))).toBe(true);
+    expect(suiteFor(entry.test)).toBe("heavy");
+    expect(entry.seconds).toBeGreaterThan(fileBudgetSeconds);
+    expect(entry.reason.length).toBeGreaterThan(20);
+  }
+});
+
+test("the profile config runs the same suite with recorders added", () => {
+  const strip = (project: { test: { setupFiles: string[] } }) => {
+    const { setupFiles: _setupFiles, ...rest } = project.test;
+    return rest;
+  };
+  const [unit, heavy] = suiteConfig.test.projects;
+  const [profileUnit, profileHeavy] = profileConfig.test.projects;
+  expect(profileConfig.test.projects.map(strip)).toEqual(
+    suiteConfig.test.projects.map(strip),
+  );
+  expect(profileUnit?.test.setupFiles).toEqual(unit?.test.setupFiles);
+  expect(profileHeavy?.test.setupFiles).toEqual([
+    ...(heavy?.test.setupFiles ?? []),
+    "./test/support/launch-recorder-setup.ts",
+  ]);
+  expect(profileConfig.test.poolOptions).toEqual(suiteConfig.test.poolOptions);
+  expect(profileConfig.test.reporters.slice(0, 2)).toEqual(
+    suiteConfig.test.reporters,
+  );
+  expect(profileConfig.test.reporters[2]?.[0]).toBe("json");
+  expect(profileConfig.test.reporters).toHaveLength(3);
+});
+
+// CPU-bound import-graph scan: 3.2 s alone, 20.9 s at load average ~60
+// (2026-12-06), in the thread pool a busy host starves first.
 test("reviewed unit files cannot acquire real browser, server or process dependencies", () => {
   const scan = resourceScanner(root);
   const violations: Array<{ test: string; file: string; resource: string }> =
@@ -106,7 +165,7 @@ test("reviewed unit files cannot acquire real browser, server or process depende
   expect(
     injectedResources.filter((entry) => !used.has(exceptionKey(entry))),
   ).toEqual([]);
-});
+}, 120_000);
 
 function uses(files: Record<string, string>) {
   return resourceScanner("/repo", (file) => files[file])("test/new.test.ts");

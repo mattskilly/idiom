@@ -68,7 +68,15 @@ const contained = (root, path) => {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
 
-export function createBudget(ms = 140) {
+// Test seams, like IDIOM_TURN_END_HOOK_TIMEOUT_MS: a saturated host can spend
+// the budget on process start and git alone. Unset, the shipped limits apply.
+const budgetFrom = (name, fallback) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+export const hookBudgetMs = () => budgetFrom("IDIOM_HOOK_BUDGET_MS", 140);
+
+export function createBudget(ms = hookBudgetMs()) {
   const controller = new AbortController();
   const end = performance.now() + ms;
   const timer = setTimeout(() => controller.abort(), ms);
@@ -1418,7 +1426,9 @@ export async function runPostToolUse(options = {}) {
   // A separate, longer budget: the reminder never waits on the brief, and a
   // brief failure never loses the reminder.
   let extra;
-  const brief = createBudget(BRIEF_BUDGET_MS);
+  const brief = createBudget(
+    budgetFrom("IDIOM_HOOK_BRIEF_BUDGET_MS", BRIEF_BUDGET_MS),
+  );
   try {
     extra = await writeTimeBrief({
       context: floorOnly ? undefined : context,

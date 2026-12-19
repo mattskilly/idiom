@@ -19,9 +19,9 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
 import {
-  BRIEF_BUDGET_MS,
   createBudget,
   DEFAULT_UI_GLOBS,
+  hookBudgetMs,
   initialChanges,
   matchesUI,
   mutateState,
@@ -43,10 +43,17 @@ import { projectSchema } from "../src/schemas/project.js";
 import { commit, git } from "./baseline-support.js";
 
 const exec = promisify(execFile);
-// Every test retries ({ retry: 2 }): hooks fail open once their 140ms budget
-// is spent, and a saturated verify host can spend it on process start and git
-// alone, dropping a Stop block at random. Each test builds a fresh fixture, so
-// a whole-test retry is safe.
+// Hooks fail open once their 140ms budget is spent, and a saturated verify
+// host can spend it on process start and git alone, dropping a Stop block at
+// random. Spawned hooks therefore run with a 10s budget (the
+// IDIOM_HOOK_BUDGET_MS test seam) unless a test is about the real deadline and
+// clears it. That seam alone carries load tolerance: no test retries, so a
+// timing dependency that is still raced against the real clock fails here.
+const TEST_HOOK_BUDGET_MS = 10_000;
+const budgetEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+  IDIOM_HOOK_BUDGET_MS: String(TEST_HOOK_BUDGET_MS),
+  ...env,
+});
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -161,7 +168,7 @@ async function hook(
       const child = execFile(
         process.execPath,
         [join(import.meta.dirname, `../plugins/claude/hooks/${entry}.mjs`)],
-        { cwd: root, env },
+        { cwd: root, env: budgetEnv(env) },
         (error, stdout, stderr) =>
           error ? reject(error) : accept({ stdout, stderr }),
       );
@@ -210,13 +217,9 @@ test.each([
   "view.liquid",
   "view.pug",
   "src\\components\\Card.tsx",
-])("defaults match %s", { retry: 2 }, (path) =>
-  expect(matchesUI(path)).toBe(true),
-);
+])("defaults match %s", (path) => expect(matchesUI(path)).toBe(true));
 
-test("globs are segment-aware, escape literal route brackets and replace defaults", {
-  retry: 2,
-}, () => {
+test("globs are segment-aware, escape literal route brackets and replace defaults", () => {
   expect(matchesUI("Card.tsx", ["**/*.tsx"])).toBe(true);
   expect(matchesUI("pages/[id]/page.ts", ["pages/[id]/p?ge.ts"])).toBe(true);
   expect(matchesUI("pages/id/page.ts", ["pages/[id]/*.ts"])).toBe(false);
@@ -243,9 +246,7 @@ test("globs are segment-aware, escape literal route brackets and replace default
   expect(DEFAULT_UI_GLOBS).toContain("**/app/**/layout.ts");
 });
 
-test("strict project config and lightweight parser agree on agent configuration", {
-  retry: 2,
-}, async () => {
+test("strict project config and lightweight parser agree on agent configuration", async () => {
   const root = await fixture();
   const original = JSON.parse(
     await readFile(join(root, ".idiom/project.json"), "utf8"),
@@ -273,7 +274,6 @@ test("strict project config and lightweight parser agree on agent configuration"
 
 test.each(["Edit", "Write", "MultiEdit"])(
   "%s emits provider context suggesting changed checks for configured flows",
-  { retry: 2 },
   async (tool) => {
     const root = await fixture();
     await writeFile(
@@ -298,9 +298,7 @@ test.each(["Edit", "Write", "MultiEdit"])(
   },
 );
 
-test("flow lists are explicitly bounded and missing flows direct configuration", {
-  retry: 2,
-}, async () => {
+test("flow lists are explicitly bounded and missing flows direct configuration", async () => {
   const root = await fixture();
   for (const file of (
     await exec("git", ["ls-files", ".idiom/flows"], { cwd: root })
@@ -322,9 +320,7 @@ test("flow lists are explicitly bounded and missing flows direct configuration",
   expect(message.length).toBeLessThan(1300);
 });
 
-test("non-UI, unrelated tools, malformed input, uninitialized and opt-out are silent and don't write state", {
-  retry: 2,
-}, async () => {
+test("non-UI, unrelated tools, malformed input, uninitialized and opt-out are silent and don't write state", async () => {
   const root = await fixture();
   expect((await edit(root, "Bash")).output).toBeUndefined();
   expect((await edit(root, "Edit", "src/server.ts")).output).toBeUndefined();
@@ -348,9 +344,7 @@ test("non-UI, unrelated tools, malformed input, uninitialized and opt-out are si
   expect((await stop(empty)).output).toBeUndefined();
 });
 
-test("custom and empty globs replace defaults in actual hooks", {
-  retry: 2,
-}, async () => {
+test("custom and empty globs replace defaults in actual hooks", async () => {
   const root = await fixture();
   await configure(root, { uiGlobs: ["**/*.custom"] });
   expect((await edit(root)).output).toBeUndefined();
@@ -361,9 +355,7 @@ test("custom and empty globs replace defaults in actual hooks", {
   expect((await stop(root)).output).toBeUndefined();
 });
 
-test("outside paths and escaping symlinks are rejected, including missing children", {
-  retry: 2,
-}, async () => {
+test("outside paths and escaping symlinks are rejected, including missing children", async () => {
   const root = await fixture();
   const outside = await temporary();
   await writeFile(join(outside, "Card.tsx"), "external");
@@ -388,9 +380,7 @@ test("outside paths and escaping symlinks are rejected, including missing childr
   }
 });
 
-test("nested cwd and Git subprojects use project-relative evidence, including canonical path aliases", {
-  retry: 2,
-}, async () => {
+test("nested cwd and Git subprojects use project-relative evidence, including canonical path aliases", async () => {
   const root = await fixture();
   expect(
     (
@@ -411,9 +401,7 @@ test("nested cwd and Git subprojects use project-relative evidence, including ca
   expect((await context(project)).root).toBe(project);
 });
 
-test("initial clean tree allows; tracked differences and untracked UI each block", {
-  retry: 2,
-}, async () => {
+test("initial clean tree allows; tracked differences and untracked UI each block", async () => {
   const root = await fixture();
   expect((await stop(root)).output).toBeUndefined();
   await writeFile(join(root, "server.ts"), "backend");
@@ -425,9 +413,7 @@ test("initial clean tree allows; tracked differences and untracked UI each block
   expect((await stop(other)).output.decision).toBe("block");
 });
 
-test("single-block Stop persists across edits and commits, with independent sessions and successful-check epochs", {
-  retry: 2,
-}, async () => {
+test("single-block Stop persists across edits and commits, with independent sessions and successful-check epochs", async () => {
   const root = await fixture();
   await edit(root);
   expect(
@@ -451,9 +437,7 @@ test("single-block Stop persists across edits and commits, with independent sess
   expect((await stop(root)).output).toBeUndefined();
 });
 
-test("successful check on a dirty file invalidates on another edit, but staging, mtime and backend edits don't", {
-  retry: 2,
-}, async () => {
+test("successful check on a dirty file invalidates on another edit, but staging, mtime and backend edits don't", async () => {
   const root = await fixture();
   const path = join(root, "src/components/Card.tsx");
   await writeFile(path, "dirty checked");
@@ -471,7 +455,6 @@ test("successful check on a dirty file invalidates on another edit, but staging,
 
 test.each(["add", "delete", "rename"])(
   "%s invalidates the UI digest",
-  { retry: 2 },
   async (operation) => {
     const root = await fixture();
     await checked(root);
@@ -488,17 +471,13 @@ test.each(["add", "delete", "rename"])(
   },
 );
 
-test("a first-check rename from a UI extension to a backend filename still owes a check", {
-  retry: 2,
-}, async () => {
+test("a first-check rename from a UI extension to a backend filename still owes a check", async () => {
   const root = await fixture();
   await git(root, "mv", "src/components/Card.tsx", "src/server.ts");
   expect((await stop(root)).output.decision).toBe("block");
 });
 
-test("corrupt evidence is never a successful check and ignore updates preserve existing lines", {
-  retry: 2,
-}, async () => {
+test("corrupt evidence is never a successful check and ignore updates preserve existing lines", async () => {
   const root = await fixture();
   await writeFile(
     join(root, ".idiom/.gitignore"),
@@ -523,9 +502,7 @@ test("corrupt evidence is never a successful check and ignore updates preserve e
   ).toContain("state.json");
 });
 
-test("Git-ignored observed files remain in subsequent successful-check fingerprints", {
-  retry: 2,
-}, async () => {
+test("Git-ignored observed files remain in subsequent successful-check fingerprints", async () => {
   const root = await fixture();
   await writeFile(join(root, ".gitignore"), "ignored.tsx\n");
   await writeFile(join(root, "ignored.tsx"), "before");
@@ -536,9 +513,7 @@ test("Git-ignored observed files remain in subsequent successful-check fingerpri
   expect((await stop(root)).output.decision).toBe("block");
 });
 
-test("non-Git trees need observed edits before their first check", {
-  retry: 2,
-}, async () => {
+test("non-Git trees need observed edits before their first check", async () => {
   const root = await fixture(false);
   expect((await stop(root)).output).toBeUndefined();
   await edit(root);
@@ -549,9 +524,7 @@ test("non-Git trees need observed edits before their first check", {
   expect((await stop(root, "two")).output.decision).toBe("block");
 });
 
-test("linked worktrees have independent evidence and cannot borrow configuration across their boundary", {
-  retry: 2,
-}, async () => {
+test("linked worktrees have independent evidence and cannot borrow configuration across their boundary", async () => {
   const root = await fixture();
   const container = await temporary();
   const linked = join(container, "linked");
@@ -570,9 +543,7 @@ test("linked worktrees have independent evidence and cannot borrow configuration
   expect((await edit(nested)).output).toBeUndefined();
 });
 
-test("state mutations fail open under contention or persistence failure, without a block or lost acknowledgment", {
-  retry: 2,
-}, async () => {
+test("state mutations fail open under contention or persistence failure, without a block or lost acknowledgment", async () => {
   const root = await fixture();
   await edit(root);
   await writeFile(join(root, ".idiom/agent-hooks/lock"), "held");
@@ -589,9 +560,7 @@ test("state mutations fail open under contention or persistence failure, without
   expect((await stop(broken)).output).toBeUndefined();
 });
 
-test("aged orphan locks recover edit recording, single-block Stop and successful-check publication", {
-  retry: 2,
-}, async () => {
+test("aged orphan locks recover edit recording, single-block Stop and successful-check publication", async () => {
   const root = await fixture();
   const ctx = await context(root);
   const lockPath = join(ctx.directory, "lock");
@@ -618,9 +587,7 @@ test("aged orphan locks recover edit recording, single-block Stop and successful
   await expect(readFile(lockPath)).rejects.toThrow();
 });
 
-test("a hook killed while holding its mutation lock cannot disable later Stop reminders", {
-  retry: 2,
-}, async () => {
+test("a hook killed while holding its mutation lock cannot disable later Stop reminders", async () => {
   const root = await fixture();
   await writeFile(join(root, "src/components/Card.tsx"), "unchecked");
   const runtime = pathToFileURL(
@@ -648,9 +615,7 @@ test("a hook killed while holding its mutation lock cannot disable later Stop re
   await expect(readFile(lockPath)).rejects.toThrow();
 });
 
-test("a displaced writer cannot publish or remove its successor's lock", {
-  retry: 2,
-}, async () => {
+test("a displaced writer cannot publish or remove its successor's lock", async () => {
   const root = await fixture();
   const ctx = await context(root);
   const budget = createBudget(5000);
@@ -670,9 +635,7 @@ test("a displaced writer cannot publish or remove its successor's lock", {
   }
 });
 
-test("concurrent checks preserve newer evidence and intervening edits; expired updates publish nothing and release locks", {
-  retry: 2,
-}, async () => {
+test("concurrent checks preserve newer evidence and intervening edits; expired updates publish nothing and release locks", async () => {
   const root = await fixture();
   const ctx = await context(root);
   const budget = createBudget(5000);
@@ -720,9 +683,7 @@ test("concurrent checks preserve newer evidence and intervening edits; expired u
   }
 });
 
-test("bounded pending/session metadata stays readable and retains the newest acknowledgment", {
-  retry: 2,
-}, async () => {
+test("bounded pending/session metadata stays readable and retains the newest acknowledgment", async () => {
   const root = await fixture(false);
   const ctx = await context(root);
   const budget = createBudget(5000);
@@ -759,9 +720,7 @@ test("bounded pending/session metadata stays readable and retains the newest ack
 // target from docs/mcp.md and the Stop block are asserted strictly.
 const HOOK_TIMING_LOAD_PER_CORE = 1.5;
 
-test("whole Node edit and Stop invocations remain below 200ms on a modest monorepo", {
-  retry: 2,
-}, async (context) => {
+test("whole Node edit and Stop invocations remain below 200ms on a modest monorepo", async (context) => {
   const root = await fixture();
   await mkdir(join(root, "packages/backend"), { recursive: true });
   await Promise.all(
@@ -775,19 +734,50 @@ test("whole Node edit and Stop invocations remain below 200ms on a modest monore
     ),
   );
   await commit(root, "monorepo");
-  const timings: number[] = [];
-  const decisions: unknown[] = [];
-  for (let i = 0; i < 3; i++) {
-    timings.push((await edit(root)).elapsed);
-    const result = await stop(root, `timing-${i}`);
-    // An undefined output is the documented fail-open deadline expiry.
-    decisions.push(result.output?.decision);
-    timings.push(result.elapsed);
-  }
-  const wall = timings.map((value) => value.toFixed(1)).join(", ");
-  console.log(`Node hook wall times (ms): ${wall}`);
-  const missed = decisions.some((decision) => decision !== "block");
-  const slow = Math.max(...timings) >= 200;
+  // The real 140ms budget: this test measures it.
+  const env = await hookEnv({
+    IDIOM_NO_TURN_END: "1",
+    IDIOM_HOOK_BUDGET_MS: "",
+  });
+  const measure = async (round: number) => {
+    const timings: number[] = [];
+    const decisions: unknown[] = [];
+    for (let i = 0; i < 3; i++) {
+      timings.push(
+        (
+          await hook(
+            root,
+            "post-tool-use",
+            {
+              tool_name: "Edit",
+              tool_input: { file_path: "src/components/Card.tsx" },
+            },
+            env,
+          )
+        ).elapsed,
+      );
+      const result = await hook(
+        root,
+        "stop",
+        { session_id: `timing-${round}-${i}` },
+        env,
+      );
+      // An undefined output is the documented fail-open deadline expiry.
+      decisions.push(result.output?.decision);
+      timings.push(result.elapsed);
+    }
+    const wall = timings.map((value) => value.toFixed(1)).join(", ");
+    console.log(`Node hook wall times (ms), round ${round}: ${wall}`);
+    const missed = decisions.some((decision) => decision !== "block");
+    const slow = Math.max(...timings) >= 200;
+    return { timings, decisions, wall, missed, slow };
+  };
+  // A load spike shorter than the one-minute load average can starve one
+  // round without moving the average past the threshold; one fresh round
+  // separates that from a hook that is actually slow, which misses both.
+  let measured = await measure(0);
+  if (measured.missed || measured.slow) measured = await measure(1);
+  const { timings, decisions, wall, missed, slow } = measured;
   if (missed || slow) {
     const cores = availableParallelism();
     const [oneMinute = 0] = loadavg();
@@ -805,15 +795,40 @@ test("whole Node edit and Stop invocations remain below 200ms on a modest monore
   expect(Math.max(...timings)).toBeLessThan(200);
 });
 
-test("slow Git is killed by the internal deadline without publishing evidence or stranding a lock", {
-  retry: 2,
-}, async () => {
+test("the hook budget seam is off by default and bounded to positive numbers", () => {
+  const saved = process.env.IDIOM_HOOK_BUDGET_MS;
+  try {
+    for (const value of [undefined, "", "0", "-5", "soon"]) {
+      if (value === undefined) delete process.env.IDIOM_HOOK_BUDGET_MS;
+      else process.env.IDIOM_HOOK_BUDGET_MS = value;
+      expect(hookBudgetMs()).toBe(140);
+    }
+    process.env.IDIOM_HOOK_BUDGET_MS = "10000";
+    expect(hookBudgetMs()).toBe(10_000);
+    const budget = createBudget();
+    try {
+      expect(budget.remaining()).toBeGreaterThan(140);
+    } finally {
+      budget.close();
+    }
+  } finally {
+    if (saved === undefined) delete process.env.IDIOM_HOOK_BUDGET_MS;
+    else process.env.IDIOM_HOOK_BUDGET_MS = saved;
+  }
+});
+
+test("slow Git is killed by the internal deadline without publishing evidence or stranding a lock", async () => {
   const root = await fixture();
   await writeFile(join(root, "src/components/Card.tsx"), "changed");
   const bin = await temporary();
   await writeFile(join(bin, "git"), "#!/bin/sh\nexec /bin/sleep 5\n");
   await chmod(join(bin, "git"), 0o755);
-  const result = await hook(root, "stop", {}, { ...process.env, PATH: bin });
+  const result = await hook(
+    root,
+    "stop",
+    {},
+    { ...process.env, PATH: bin, IDIOM_HOOK_BUDGET_MS: "" },
+  );
   expect(result.output).toBeUndefined();
   // The fake Git sleeps 5s; the hook's 140ms budget plus Node startup and the
   // SIGKILL round trip sits near 200ms on a loaded machine, so bound well
@@ -866,9 +881,7 @@ async function oneFlow(root: string) {
   );
 }
 
-test("the first UI edit per session and flow appends the brief; later edits emit only the reminder", {
-  retry: 2,
-}, async () => {
+test("the first UI edit per session and flow appends the brief; later edits emit only the reminder", async () => {
   const root = await fixture();
   await oneFlow(root);
   const args = await stubCli(root, cannedBrief("flow checkout"));
@@ -900,9 +913,7 @@ test("the first UI edit per session and flow appends the brief; later edits emit
   expect((await args()).split("\n")).toHaveLength(2);
 });
 
-test("with several flows the brief is mapped from the file and sent once per flow", {
-  retry: 2,
-}, async () => {
+test("with several flows the brief is mapped from the file and sent once per flow", async () => {
   const root = await fixture();
   await oneFlow(root);
   await writeFile(
@@ -924,9 +935,7 @@ test("with several flows the brief is mapped from the file and sent once per flo
   expect((await args()).split("\n")).toHaveLength(2);
 });
 
-test("an oversized brief degrades to the floor and output stays within 8 KB", {
-  retry: 2,
-}, async () => {
+test("an oversized brief degrades to the floor and output stays within 8 KB", async () => {
   const root = await fixture();
   await oneFlow(root);
   await stubCli(root, cannedBrief("flow checkout", "x".repeat(20_000)));
@@ -940,9 +949,7 @@ test("an oversized brief degrades to the floor and output stays within 8 KB", {
   expect(text).not.toContain("xxxx");
 });
 
-test("with no Idiom project a UI edit gets the floor alone, once per session", {
-  retry: 2,
-}, async () => {
+test("with no Idiom project a UI edit gets the floor alone, once per session", async () => {
   const empty = await temporary();
   const env = await briefOn();
   const first = await editWith(empty, env, "Card.tsx");
@@ -958,9 +965,7 @@ test("with no Idiom project a UI edit gets the floor alone, once per session", {
   ).toBeUndefined();
 });
 
-test("a missing or hung CLI is silent: the reminder plus the floor, within budget", {
-  retry: 2,
-}, async () => {
+test("a missing or hung CLI is silent: the reminder plus the floor, within budget", async () => {
   const root = await fixture();
   await oneFlow(root);
   const missing = await editWith(root, await briefOn({ PATH: "/nonexistent" }));
@@ -988,9 +993,7 @@ test("a missing or hung CLI is silent: the reminder plus the floor, within budge
   expect(again).not.toContain(FLOOR_HEADING);
 });
 
-test("a CLI that answers after the budget still leaves the floor", {
-  retry: 2,
-}, async () => {
+test("a CLI that answers after the budget still leaves the floor", async () => {
   const root = await fixture();
   await oneFlow(root);
   const bin = join(root, "node_modules/.bin");
@@ -1021,7 +1024,7 @@ async function projectHook(
       const child = execFile(
         process.execPath,
         [join(import.meta.dirname, "../build/cli.js"), ...args],
-        { cwd, env },
+        { cwd, env: budgetEnv(env) },
         (error, stdout, stderr) =>
           error ? reject(error) : accept({ stdout, stderr }),
       );
@@ -1050,9 +1053,7 @@ async function noPluginEnv(overrides: NodeJS.ProcessEnv = {}) {
   });
 }
 
-test("idiom hook post-tool-use delivers what the plugin hook does, without the plugin", {
-  retry: 2,
-}, async () => {
+test("idiom hook post-tool-use delivers what the plugin hook does, without the plugin", async () => {
   const root = await fixture();
   await oneFlow(root);
   const env = await noPluginEnv();
@@ -1072,9 +1073,7 @@ test("idiom hook post-tool-use delivers what the plugin hook does, without the p
   ).toBeUndefined();
 });
 
-test("the plugin and project hooks deliver once per edit, and the floor once per session", {
-  retry: 2,
-}, async () => {
+test("the plugin and project hooks deliver once per edit, and the floor once per session", async () => {
   const root = await fixture();
   await oneFlow(root);
   const env = await noPluginEnv();
@@ -1097,9 +1096,7 @@ test("the plugin and project hooks deliver once per edit, and the floor once per
   ).toHaveLength(1);
 });
 
-test("the project hook stands down for an enabled plugin and is silent on anything else", {
-  retry: 2,
-}, async () => {
+test("the project hook stands down for an enabled plugin and is silent on anything else", async () => {
   const root = await fixture();
   const file = "src/components/Card.tsx";
   const config = await temporary();
@@ -1131,9 +1128,7 @@ test("the project hook stands down for an enabled plugin and is silent on anythi
     ).toBeUndefined();
 });
 
-test("against the real CLI the project's design law precedes the floor, within 8 KB", {
-  retry: 2,
-}, async (context) => {
+test("against the real CLI the project's design law precedes the floor, within 8 KB", async () => {
   // No flow manifests: the hook asks for the project-wide brief.
   const root = await fixture();
   await writeFile(
@@ -1152,16 +1147,12 @@ test("against the real CLI the project's design law precedes the floor, within 8
   );
   await chmod(join(bin, "idiom"), 0o755);
   await exec(join(bin, "idiom"), ["--version"], { cwd: root });
-  const result = await editWith(root, await briefOn());
+  // This test is about the brief's order and size, not its budget.
+  const result = await editWith(
+    root,
+    await briefOn({ IDIOM_HOOK_BRIEF_BUDGET_MS: "30000" }),
+  );
   const text = contextOf(result);
-  const late = !text.includes("teal-ink") && result.elapsed >= BRIEF_BUDGET_MS;
-  const [oneMinute = 0] = loadavg();
-  const perCore = oneMinute / availableParallelism();
-  if (late && perCore > HOOK_TIMING_LOAD_PER_CORE) {
-    const message = `real-CLI brief skipped under host load ${perCore.toFixed(2)}/core (threshold ${HOOK_TIMING_LOAD_PER_CORE}): the brief outran its ${BRIEF_BUDGET_MS}ms budget after ${result.elapsed.toFixed(0)}ms`;
-    console.warn(message);
-    context.skip(message);
-  }
   expect(text).toContain("Primary buttons are always teal-ink on paper.");
   expect(text.indexOf("teal-ink")).toBeLessThan(
     text.indexOf("## Idiom design floor"),
@@ -1211,9 +1202,7 @@ const logged = async (log: string) =>
 const turnEndStop = (root: string, env: NodeJS.ProcessEnv, extra = {}) =>
   hook(root, "stop", { session_id: "one", ...extra }, env);
 
-test("turn-end: a blocking result passes through as exactly a block decision", {
-  retry: 2,
-}, async () => {
+test("turn-end: a blocking result passes through as exactly a block decision", async () => {
   const { root, log } = await turnEndFixture();
   const reason = "idiom: FAIL 1 of 2 states\nRound 1 of 3.";
   const { output } = await turnEndStop(
@@ -1226,9 +1215,7 @@ test("turn-end: a blocking result passes through as exactly a block decision", {
   ]);
 });
 
-test("turn-end: non-blocking lines reach the user as a system message; idle prints nothing", {
-  retry: 2,
-}, async () => {
+test("turn-end: non-blocking lines reach the user as a system message; idle prints nothing", async () => {
   const { root, log } = await turnEndFixture();
   const line = "idiom: SKIPPED: no app answering at x; UI changes not checked";
   expect(
@@ -1249,9 +1236,7 @@ test("turn-end: non-blocking lines reach the user as a system message; idle prin
   ).toBeUndefined();
 });
 
-test("turn-end: continuation Stops run due automated checks; settled and malformed Stops stay silent", {
-  retry: 2,
-}, async () => {
+test("turn-end: continuation Stops run due automated checks; settled and malformed Stops stay silent", async () => {
   const { root, log } = await turnEndFixture();
   const env = turnEndEnv(log, {
     status: "fail",
@@ -1279,9 +1264,7 @@ test("turn-end: continuation Stops run due automated checks; settled and malform
   expect(await logged(log)).toHaveLength(3);
 });
 
-test("turn-end: opt-outs, no flows, a failing or garbled CLI and a reminder result fall back to the reminder", {
-  retry: 2,
-}, async () => {
+test("turn-end: opt-outs, no flows, a failing or garbled CLI and a reminder result fall back to the reminder", async () => {
   const reminder = expect.stringContaining("explain why");
   const block = { status: "fail", block: true, line: "x", reason: "r" };
   const cases: Array<
@@ -1366,9 +1349,7 @@ test("turn-end: opt-outs, no flows, a failing or garbled CLI and a reminder resu
   }
 });
 
-test("turn-end: a loop switched off in this change is stated once per session per config", {
-  retry: 2,
-}, async () => {
+test("turn-end: a loop switched off in this change is stated once per session per config", async () => {
   const line =
     "idiom: turn-end check is off; config loosened: checks.turnEnd.enabled true → false (turn-end unjudged)";
   const result = {
@@ -1416,7 +1397,6 @@ test("turn-end: a loop switched off in this change is stated once per session pe
 });
 
 test("turn-end: a CLI that outlives the hook deadline is killed by PID and reported, never a block", {
-  retry: 2,
   timeout: 20_000,
 }, async () => {
   // The second child ignores SIGTERM: the hook must SIGKILL it before it exits.
@@ -1439,9 +1419,7 @@ test("turn-end: a CLI that outlives the hook deadline is killed by PID and repor
   }
 });
 
-test("turn-end: a failing complete check keeps session rounds; a passing one starts a new epoch", {
-  retry: 2,
-}, async () => {
+test("turn-end: a failing complete check keeps session rounds; a passing one starts a new epoch", async () => {
   const root = await fixture();
   const ctx = await context(root);
   const budget = createBudget(5000);
@@ -1477,9 +1455,7 @@ test("turn-end: a failing complete check keeps session rounds; a passing one sta
   }
 });
 
-test("turn-end: due only for unchecked or open work, never for a settled tree", {
-  retry: 2,
-}, () => {
+test("turn-end: due only for unchecked or open work, never for a settled tree", () => {
   const base = {
     version: 1,
     identity: "i",
@@ -1528,9 +1504,7 @@ test("turn-end: due only for unchecked or open work, never for a settled tree", 
   expect(turnEndDue(open, "d", false, "one")).toBe(true);
 });
 
-test("turn-end: strict project config and the lightweight parser agree on checks.turnEnd", {
-  retry: 2,
-}, async () => {
+test("turn-end: strict project config and the lightweight parser agree on checks.turnEnd", async () => {
   const root = await fixture();
   const original = JSON.parse(
     await readFile(join(root, ".idiom/project.json"), "utf8"),
@@ -1545,9 +1519,7 @@ test("turn-end: strict project config and the lightweight parser agree on checks
   }
 });
 
-test("turn-end: with no project, Stop spawns nothing unless a dev server answers", {
-  retry: 2,
-}, async () => {
+test("turn-end: with no project, Stop spawns nothing unless a dev server answers", async () => {
   const root = await temporary();
   await git(root, "init", "-q", "-b", "main");
   await writeFile(join(root, "page.tsx"), "x");
@@ -1643,9 +1615,7 @@ test("turn-end origin: waitForOrigin awaits a late listener and gives up at its 
   expect(performance.now() - started).toBeLessThan(1500);
 });
 
-test("turn-end origin: with no project, a supplied origin reaches the CLI, even one that answers late", {
-  retry: 2,
-}, async () => {
+test("turn-end origin: with no project, a supplied origin reaches the CLI, even one that answers late", async () => {
   const root = await temporary();
   await git(root, "init", "-q", "-b", "main");
   await writeFile(join(root, "page.tsx"), "x");
@@ -1671,9 +1641,7 @@ test("turn-end origin: with no project, a supplied origin reaches the CLI, even 
   ]);
 });
 
-test("turn-end origin: an unanswered or malformed origin falls back to the common dev ports", {
-  retry: 2,
-}, async () => {
+test("turn-end origin: an unanswered or malformed origin falls back to the common dev ports", async () => {
   const root = await temporary();
   await git(root, "init", "-q", "-b", "main");
   await writeFile(join(root, "page.tsx"), "x");
@@ -1696,9 +1664,7 @@ test("turn-end origin: an unanswered or malformed origin falls back to the commo
   else expect(seen).toEqual([]);
 });
 
-test("against the real CLI a read flow's brief carries only the read kind lines, within 8 KB", {
-  retry: 2,
-}, async () => {
+test("against the real CLI a read flow's brief carries only the read kind lines, within 8 KB", async () => {
   const root = await fixture();
   await writeFile(
     join(root, ".idiom/flows/docs.json"),
@@ -1718,7 +1684,10 @@ test("against the real CLI a read flow's brief carries only the read kind lines,
     `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dirname, "../build/cli.js")}' "$@"\n`,
   );
   await chmod(join(bin, "idiom"), 0o755);
-  const result = await editWith(root, await briefOn());
+  const result = await editWith(
+    root,
+    await briefOn({ IDIOM_HOOK_BRIEF_BUDGET_MS: "30000" }),
+  );
   const text = contextOf(result);
   expect(text).toContain("## Idiom design floor");
   expect(text).toContain("### On read surfaces");

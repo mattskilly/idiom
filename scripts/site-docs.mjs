@@ -39,6 +39,10 @@ export const docsGroups = [
     label: "Guides",
     pages: [
       {
+        slug: "use-idiom-in-playwright-tests",
+        source: "site/docs/use-idiom-in-playwright-tests.md",
+      },
+      {
         slug: "design-qa-for-claude-code",
         source: "site/docs/design-qa-for-claude-code.md",
       },
@@ -48,6 +52,10 @@ export const docsGroups = [
       },
       { slug: "steer", source: "site/docs/steer.md" },
       { slug: "storybook", source: "site/docs/storybook.md" },
+      {
+        slug: "run-idiom-in-any-ci",
+        source: "site/docs/run-idiom-in-any-ci.md",
+      },
       {
         slug: "design-compare",
         source: "docs/design-compare.md",

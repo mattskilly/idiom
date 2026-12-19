@@ -8,6 +8,7 @@ import { parse } from "yaml";
 // @ts-expect-error The site build script runs directly in Node.
 import { docsGroups as groups } from "../scripts/site-docs.mjs";
 import { deterministicCheckIds } from "../src/checks/types.js";
+import { TO_PASS_IDIOM_OPTIONS } from "../src/playwright/options.js";
 
 type DocsGroup = {
   label: string;
@@ -44,6 +45,50 @@ afterAll(async () => {
 });
 
 describe("docs", () => {
+  test("the Playwright guide is published in Guides with the matcher option reference", async () => {
+    const slug = "use-idiom-in-playwright-tests";
+    expect(
+      docsGroups.find((group) => group.label === "Guides")?.pages,
+    ).toContainEqual({ slug, source: `site/docs/${slug}.md` });
+    const sitemap = await readFile(join(dist, "sitemap.xml"), "utf8");
+    const llms = await readFile(join(dist, "llms.txt"), "utf8");
+    const html = await readFile(htmlFile(slug), "utf8");
+    expect(sitemap).toContain(`<loc>https://idiom.build/docs/${slug}</loc>`);
+    expect(llms).toContain(`](https://idiom.build/docs/${slug}.md)`);
+    expect(html).toContain("<h1>Use Idiom in Playwright tests</h1>");
+    expect(html).toContain('href="/docs/commands#playwright-tests"');
+    expect(html).toContain(
+      'href="/docs/commands#propose-flows-from-your-playwright-tests"',
+    );
+    expect(await readFile(htmlFile("commands"), "utf8")).toContain(
+      'id="propose-flows-from-your-playwright-tests"',
+    );
+    const commands = await readFile(markdownFile("commands"), "utf8");
+    const matcher = commands
+      .split("## Playwright tests\n")[1]
+      ?.split("\n## ")[0];
+    expect(matcher).toBeDefined();
+    expect(matcher).toContain(`](https://idiom.build/docs/${slug})`);
+    for (const option of TO_PASS_IDIOM_OPTIONS)
+      expect(matcher, option).toContain(`| \`${option}\` |`);
+  });
+
+  test("the any-CI guide is published in Guides", async () => {
+    const slug = "run-idiom-in-any-ci";
+    expect(
+      docsGroups.find((group) => group.label === "Guides")?.pages,
+    ).toContainEqual({ slug, source: `site/docs/${slug}.md` });
+    const sitemap = await readFile(join(dist, "sitemap.xml"), "utf8");
+    const llms = await readFile(join(dist, "llms.txt"), "utf8");
+    const html = await readFile(htmlFile(slug), "utf8");
+    expect(sitemap).toContain(`<loc>https://idiom.build/docs/${slug}</loc>`);
+    expect(llms).toContain(`](https://idiom.build/docs/${slug}.md)`);
+    expect(html).toContain("<h1>Run Idiom in any CI</h1>");
+    expect(html).toContain(
+      'href="/docs/commands#exit-codes-and-setup-failures"',
+    );
+  });
+
   test.each(docPages)(
     "/docs/$slug is a complete page with a Markdown twin",
     async ({ slug }) => {

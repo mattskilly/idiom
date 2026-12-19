@@ -119,7 +119,12 @@ beforeAll(async () => {
   // The pack proves the allowlisted layout; the development bundle in build/
   // supplies this commit's code in that layout. At release the two are
   // byte-identical, so the release gate tests the shipped bytes.
-  for (const name of ["cli.js", "main.js", "playwright.js"]) {
+  for (const name of [
+    "cli.js",
+    "main.js",
+    "playwright.js",
+    "playwright-reporter.js",
+  ]) {
     const built = join(repositoryRoot, "build", name);
     await access(built).catch(() => {
       throw new Error(`${built} is missing: run bun run build first`);
@@ -164,10 +169,11 @@ test("the runtime entry is a launcher with no static imports", async () => {
   );
 });
 
-test("the program and the Playwright entry are self-contained files", async () => {
-  // Releases commit only dist/cli.js, dist/main.js and dist/playwright.js, so
-  // a code-split bundle would import chunks that a Git install never receives.
-  for (const name of ["main.js", "playwright.js"]) {
+test("the program and the Playwright entries are self-contained files", async () => {
+  // Releases commit only dist/cli.js, dist/main.js, dist/playwright.js and
+  // dist/playwright-reporter.js, so a code-split bundle would import chunks
+  // that a Git install never receives.
+  for (const name of ["main.js", "playwright.js", "playwright-reporter.js"]) {
     const program = await readFile(join(dirname(runtimeEntry), name), "utf8");
     expect(program, name).not.toMatch(/(?:from|import\()\s*["']\.\.?\//);
     expect(program, name).not.toMatch(/^#!/);
@@ -184,12 +190,16 @@ test("Git tracks the distribution files despite the dist/ ignore", async () => {
   expect(tracked).toEqual(
     expect.arrayContaining(["dist/cli.js", "dist/main.js"]),
   );
-  // dist/ is written only by a release, so dist/playwright.js is untracked
-  // until the first release that builds it.
+  // dist/ is written only by a release, so dist/playwright.js and
+  // dist/playwright-reporter.js are untracked until the first release that
+  // builds them.
   for (const file of tracked)
-    expect(["dist/cli.js", "dist/main.js", "dist/playwright.js"]).toContain(
-      file,
-    );
+    expect([
+      "dist/cli.js",
+      "dist/main.js",
+      "dist/playwright.js",
+      "dist/playwright-reporter.js",
+    ]).toContain(file);
 });
 
 test("the committed release bundle still runs", async () => {
@@ -212,7 +222,9 @@ test("minimal packed payload excludes repository-development inputs", async () =
   expect(files).toContain("dist/cli.js");
   expect(files).toContain("dist/main.js");
   expect(files).toContain("dist/playwright.js");
+  expect(files).toContain("dist/playwright-reporter.js");
   expect(files).toContain("types/playwright.d.ts");
+  expect(files).toContain("types/playwright-reporter.d.ts");
   expect(files).toContain("templates/project.json");
   expect(files).toContain("templates/autobuild.idiom.toml");
   expect(files).toContain("templates/idiom-verify/SKILL.md");
@@ -384,6 +396,7 @@ test("packed version ignores application metadata, Git HEAD, runtime environment
   });
 }, 60_000);
 
+// 13.7 s alone (2026-12-06); 60 s leaves headroom on a busy host.
 test("packed CLI completes documented init, validate, and capture outside the source checkout", async () => {
   const application = join(temporaryDirectory, "external-application");
   await mkdir(application);
@@ -510,8 +523,10 @@ test("packed CLI completes documented init, validate, and capture outside the so
       "home/desktop/screenshot.png",
     ]),
   );
-}, 30_000);
+}, 60_000);
 
+// 24.3 s alone (2026-12-06): four viewport and color-scheme captures through
+// the packed CLI. 120 s keeps real headroom on a busy host.
 test("packed CLI completes the zero-configuration quick path outside Git", async () => {
   const application = join(temporaryDirectory, "quick-external-application");
   await mkdir(application);
@@ -568,7 +583,7 @@ test("packed CLI completes the zero-configuration quick path outside Git", async
   } finally {
     await server.stop();
   }
-}, 30_000);
+}, 120_000);
 
 test.each(["legacy", "auto"] as const)(
   "packed Node MCP serves %s negotiation with runtime dependencies only",
@@ -597,7 +612,7 @@ test.each(["legacy", "auto"] as const)(
         );
         expect(client.getServerVersion()?.version).toBe(plugin.version);
       }
-      expect((await client.listTools()).tools).toHaveLength(28);
+      expect((await client.listTools()).tools).toHaveLength(30);
       const response = await client.callTool({
         name: "idiom_flows",
         arguments: {},
@@ -746,6 +761,10 @@ test("packed plugin resolves the existing skill and adjacent init guide and vali
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
       CLAUDE_CONFIG_DIR: application,
+      // The brief spawns the CLI; on a loaded shared host the 2.5 s budget
+      // can lapse and the hook rightly degrades to the floor. This test
+      // pins delivery of the brief, not the budget.
+      IDIOM_HOOK_BRIEF_BUDGET_MS: "30000",
     };
     delete environment.CLAUDE_PLUGIN_ROOT;
     const child = execFile(

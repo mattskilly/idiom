@@ -11,6 +11,16 @@ export const RECORD_VERSION = 1;
 /** The self-install's start line: proof the measured run installed the browser itself. */
 export const BROWSER_INSTALL_START_LINE =
   "Installing the browser Idiom captures with (one time, ~150 MB)…";
+/**
+ * The self-install's end line, as Idiom has printed it since 0.26.0
+ * (`browserInstalledLine` in src/capture/browser-install.ts).
+ */
+export const BROWSER_INSTALL_END_LINE =
+  /^Browser installed \(Chromium for Playwright \S+\) in \d+(\.\d+)?s\.$/;
+/** What the runner's preload prints on stderr when Idiom's own process starts. */
+export const IDIOM_START_LINE = "first-run: idiom process started";
+/** The recorded phases of the one line, in order; they sum to its time. */
+export const PHASE_IDS = ["package-fetch", "browser-install", "review"];
 
 const NPM_LINE = `npm install -g ${PACKAGE_NAME}`;
 const SKILLS_LINE = "npx skills add mattskilly/idiom --skill idiom";
@@ -240,6 +250,72 @@ export function cleanEnvironment({ root, nodeBin, lang, term }) {
   };
 }
 
+/**
+ * A CommonJS preload for NODE_OPTIONS=--require. Every node process in the
+ * one line's tree loads it (npx, npm, the Playwright installer); it prints
+ * IDIOM_START_LINE only in the process whose entry script resolves inside
+ * an installed @mattskilly/idiom package, and never throws.
+ */
+export function markerPreloadSource() {
+  const needle = `${["", "node_modules", ...PACKAGE_NAME.split("/"), ""].join("/")}`;
+  return `"use strict";
+try {
+  const entry = process.argv[1];
+  if (entry) {
+    const real = require("node:fs").realpathSync(entry).split("\\\\").join("/");
+    if (real.includes(${JSON.stringify(needle)})) {
+      process.stderr.write(${JSON.stringify(`${IDIOM_START_LINE}\n`)});
+    }
+  }
+} catch {}
+`;
+}
+
+/** The child environment with the marker preload added. */
+export function withMarkerPreload(env, preloadPath) {
+  return { ...env, NODE_OPTIONS: `--require ${JSON.stringify(preloadPath)}` };
+}
+
+/**
+ * Splits the one line's time into package fetch (spawn to Idiom's process
+ * start), browser self-install (its start line to its end line) and review
+ * (Idiom's start to the summary, less the install). `stderrLines` are
+ * `{ line, ms }` in arrival order; the first of each marker counts. The
+ * integer phases sum exactly to the rounded total. A missing or out-of-order
+ * marker returns a problem instead of numbers.
+ */
+export function splitPhases({ stderrLines, totalMs }) {
+  const first = (match) =>
+    stderrLines.find(({ line }) => match(line.trim()))?.ms;
+  const started = first((line) => line === IDIOM_START_LINE);
+  const installStart = first((line) => line === BROWSER_INSTALL_START_LINE);
+  const installEnd = first((line) => BROWSER_INSTALL_END_LINE.test(line));
+  const problem = (text) => ({ phases: null, problem: text });
+  if (started === undefined) return problem("no Idiom process start marker");
+  if (installStart === undefined && installEnd !== undefined)
+    return problem("browser install end without its start");
+  if (installStart !== undefined && installEnd === undefined)
+    return problem("browser install start without its end");
+  if (installStart !== undefined && installStart < started)
+    return problem("browser install started before Idiom's process");
+  if (installEnd !== undefined && installEnd < installStart)
+    return problem("browser install ended before it started");
+  if ([started, installStart, installEnd].some((ms) => ms > totalMs))
+    return problem("a marker arrived after the summary");
+  const total = Math.round(totalMs);
+  const fetch = Math.round(started);
+  const install =
+    installStart === undefined ? 0 : Math.round(installEnd - installStart);
+  return {
+    phases: [
+      { id: PHASE_IDS[0], ms: fetch },
+      { id: PHASE_IDS[1], ms: install },
+      { id: PHASE_IDS[2], ms: total - fetch - install },
+    ],
+    problem: null,
+  };
+}
+
 const QUICK_SUMMARY =
   /^Quick review: (\d+) finding\(s\), .* — Markdown: (.+?) — HTML: /m;
 
@@ -299,10 +375,13 @@ export function appendRun(existingText, run) {
 /** The printed summary: one row per step, then the total and verdict. */
 export function formatTable(run) {
   const width = Math.max(5, ...run.steps.map((step) => step.id.length));
-  const rows = run.steps.map(
-    (step) =>
-      `  ${step.id.padEnd(width)}  ${seconds(step.ms).padStart(8)}  ${step.ok ? "ok" : "FAILED"}  ${step.command}`,
-  );
+  const rows = run.steps.flatMap((step) => [
+    `  ${step.id.padEnd(width)}  ${seconds(step.ms).padStart(8)}  ${step.ok ? "ok" : "FAILED"}  ${step.command}`,
+    ...(step.phases ?? []).map(
+      (phase) => `    ${phase.id.padEnd(15)}  ${seconds(phase.ms).padStart(8)}`,
+    ),
+    ...(step.phasesNote ? [`    phases: not split — ${step.phasesNote}`] : []),
+  ]);
   const finding = run.firstFinding
     ? `${run.firstFinding.count} finding(s); first: ${run.firstFinding.ruleId ?? "?"} — ${run.firstFinding.title ?? ""}`
     : "no finding";

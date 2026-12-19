@@ -12,9 +12,16 @@
 // failure, never worked around), runs it pinned to the measured release from
 // an empty temporary HOME, npm cache and prefix with an environment built
 // from scratch (so no cached browser), serves a bundled sample page for the
-// doc's localhost placeholder, and times one line to first finding (the npx
-// fetch, the browser self-install and the review) against a two-minute
-// budget. The result is appended to the record.
+// doc's localhost placeholder, and times one line to first finding against
+// a two-minute budget. The result is appended to the record.
+//
+// The one line's time is also split into recorded phases: package-fetch
+// (spawn to Idiom's own process start, marked by a NODE_OPTIONS preload that
+// prints only inside Idiom's process), browser-install (Idiom's self-install
+// start line to its end line) and review (the rest, to the summary line).
+// The phases sum to the total; review alone is comparable with the
+// `first-finding` step of 0.25.1 and earlier, which timed `idiom quick` with
+// the browser already installed. The budget and gate 7 judge the total.
 //
 // Needs network access. Each step is spawned as its own process group; on a
 // timeout only that group, by the PID this script spawned, is killed. Never
@@ -35,10 +42,13 @@ import {
   cleanEnvironment,
   evaluateRun,
   formatTable,
+  markerPreloadSource,
   oneLineCommand,
   PACKAGE_NAME,
   parseGettingStarted,
   parseQuickSummary,
+  splitPhases,
+  withMarkerPreload,
 } from "./first-run-lib.mjs";
 import { runStep, stepNote } from "./process-step.mjs";
 
@@ -140,6 +150,8 @@ for (const directory of [
   await mkdir(directory, { recursive: true });
 }
 await writeFile(env.npm_config_userconfig, "");
+const markerPath = join(root, "first-run-marker.cjs");
+await writeFile(markerPath, markerPreloadSource());
 const work = join(root, "work");
 
 const steps = [];
@@ -161,12 +173,15 @@ try {
       version,
       tarball,
     });
+    const stderrLines = [];
     const result = await runStep("first-finding", argv, {
-      env,
+      env: withMarkerPreload(env, markerPath),
       cwd: work,
       timeoutMs: STEP_TIMEOUT_MS,
       onStdoutLine: (line) => parseQuickSummary(line) !== null,
+      onStderrLine: (line, ms) => stderrLines.push({ line, ms }),
     });
+    const split = splitPhases({ stderrLines, totalMs: result.ms });
     browserCacheInsideHome = [
       join(env.HOME, "Library", "Caches", "ms-playwright"),
       join(env.XDG_CACHE_HOME, "ms-playwright"),
@@ -211,8 +226,12 @@ try {
           : `package pinned to ${version}`,
         "-y (npx's non-interactive default)",
         "sample URL for the localhost placeholder",
+        "NODE_OPTIONS preload marks Idiom's process start (output only)",
       ],
       ms: Math.round(result.ms),
+      ...(split.phases
+        ? { phases: split.phases }
+        : { phasesNote: split.problem }),
       ok,
       ...(ok
         ? {}

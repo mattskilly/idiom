@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type Browser, chromium, type Page } from "playwright";
 import { expect, test } from "vitest";
 import { probeControls } from "../src/capture/probe.js";
+import { holdRequests } from "../src/capture/request-hold.js";
 import { duplicateEntryCheck } from "../src/checks/duplicate-entry.js";
 import { observePage } from "../src/checks/observe.js";
 import { checksConfigFrom } from "../src/checks/registry.js";
@@ -14,17 +15,24 @@ import type {
   ObservationArtifactV2,
 } from "../src/checks/types.js";
 // @ts-expect-error Fixture server is authored Node ESM.
-import { fieldAppServer, ROUTES } from "./fixtures/field-app/server.mjs";
+import * as fieldApp from "./fixtures/field-app/server.mjs";
 import { invariantTuple } from "./invariant-support.js";
 import {
   type FixtureServer,
   spawnFixtureServer,
 } from "./support/fixture-server.js";
+import { mapPool } from "./support/pool.js";
+import { fileConcurrency } from "./support/suite-groups.js";
 
+const { fieldAppServer, POST_LATENCY_MS, ROUTES } = fieldApp;
 const root = join(import.meta.dirname, "fixtures");
 const record = join(import.meta.dirname, "../docs/field-test/state-jump.json");
 const config = checksConfigFrom();
 const MAX_TRIGGERS = 8;
+/** The sweep observes the phase an unloaded run sees this long after a click. */
+const OBSERVE_MS = 500;
+/** A forwarded request that never settles fails the entry instead of hanging. */
+const SETTLE_DEADLINE_MS = 30_000;
 
 type Candidate = { rule: string; selector: string; explanation: string };
 type Entry = {
@@ -83,6 +91,46 @@ const reviewedTruePositives: Record<string, string> = {
   "field-app /activity Load deploy log → #keys-title": PUSH,
 };
 
+/**
+ * Reviewed candidates of the responded pass: the same page after its held
+ * request is released and the response has rendered, against rest.
+ */
+const WRAP =
+  "once the response renders its done message beside the button at 390 px, the message squeezes the button and its label wraps, so the control just pressed changes size after submit; the pending phase does not show it";
+const WRAP_PUSH =
+  "the button just pressed wraps to a taller label once its done message renders at 390 px, so the sections below the form move down as one group after submit; reported as specified, and declared in intendedChanges when intended";
+const reviewedResponded: Record<string, string> = {
+  "field-app /orders Add note → button.button.button--orders-note.button--primary":
+    WRAP,
+  "field-app /billing Apply coupon → button.button.button--billing-coupon.button--primary":
+    WRAP,
+  "field-app /settings Save notifications → button.button.button--primary.button--settings-notifications":
+    WRAP,
+  "field-app /settings Update password → button.button.button--primary.button--settings-password":
+    WRAP,
+  "field-app /settings Save preferences → button.button.button--primary.button--settings-preferences":
+    WRAP,
+  "field-app /billing Add seat → button.button.button--billing-seat.button--primary":
+    WRAP,
+  "field-app /team Invite teammate → button.button.button--primary.button--team-invite":
+    WRAP,
+  "field-app /billing Apply coupon → #billing-card-title": WRAP_PUSH,
+  "field-app /billing Add seat → #invoices-title": WRAP_PUSH,
+  "field-app /settings Update password → #settings-notifications-title":
+    WRAP_PUSH,
+  "field-app /settings Save notifications → #settings-preferences-title":
+    WRAP_PUSH,
+  "field-app /settings Save preferences → #sessions-title": WRAP_PUSH,
+  "field-app /team Invite teammate → #team-reinvite-title": WRAP_PUSH,
+  "field-app /orders Refunds → #detail-title": TAB,
+  "field-app /orders Pending → #detail-title": TAB,
+  "field-app /orders Show details → #carriers-title": PUSH,
+  "field-app /orders Check carrier updates → #older-title": PUSH,
+  "field-app /customers Show segments → #tickets-title": PUSH,
+  "field-app /customers Calculate lifetime value → body > main > section:nth-of-type(5) > h2":
+    PUSH,
+};
+
 async function freePort() {
   const server = createServer();
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -115,6 +163,112 @@ function tupleOf(
   };
 }
 
+/**
+ * Pins the phase a click is observed in, so the result does not depend on
+ * host load (obs_483319f2, obs_6b7d89c9). A fixture request answered before
+ * OBSERVE_MS is forwarded and the returned `settled` waits until the page has
+ * rendered its response; a slower one is held unanswered, so the sweep always
+ * sees its pending state. An unloaded run sees the same two phases, so the
+ * committed record does not change. `respond` then answers the held requests,
+ * and `settled` waits until the page has rendered them: the responded phase,
+ * reached the same way on any host. Call before the page loads: the fetch
+ * counter is an init script.
+ */
+async function pinResponses(
+  page: Page,
+  latency: (method: string, path: string) => number | undefined,
+) {
+  await page.addInitScript(() => {
+    // The counter drops a task after the app's own continuation has run:
+    // after `response.json()` settles when the app reads the body, otherwise
+    // after the response resolves.
+    const w = window as unknown as { __sweepInFlight: number };
+    w.__sweepInFlight = 0;
+    const settle = () =>
+      setTimeout(() => {
+        w.__sweepInFlight -= 1;
+      }, 0);
+    const original = window.fetch.bind(window);
+    window.fetch = (...args) => {
+      w.__sweepInFlight += 1;
+      return original(...args).then(
+        (response) => {
+          let read = false;
+          const json = response.json.bind(response);
+          response.json = () => {
+            read = true;
+            return json().finally(settle);
+          };
+          setTimeout(() => {
+            if (!read) settle();
+          }, 0);
+          return response;
+        },
+        (error) => {
+          settle();
+          throw error;
+        },
+      );
+    };
+  });
+  const hold = await holdRequests(page, (request) => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith("/api/")) return false;
+    const ms = latency(request.method(), path);
+    // Unanswered until respond(): the pending phase is observed.
+    return ms !== undefined && ms >= OBSERVE_MS;
+  });
+  return {
+    /** Every forwarded request has answered and the page has rendered it. */
+    async settled() {
+      const deadline = Date.now() + SETTLE_DEADLINE_MS;
+      for (;;) {
+        const inFlight = await page.evaluate(
+          () =>
+            (window as unknown as { __sweepInFlight?: number })
+              .__sweepInFlight ?? 0,
+        );
+        if (inFlight <= hold.held()) return;
+        if (Date.now() > deadline)
+          throw Error(
+            `${inFlight - hold.held()} forwarded request(s) never settled`,
+          );
+        await page.waitForTimeout(25);
+      }
+    },
+    /** How many requests are held unanswered. */
+    held: () => hold.held(),
+    /** Answer every held request; `settled` then waits for their render. */
+    respond: () => hold.respond(),
+    release: () => hold.dispose(),
+  };
+}
+
+/**
+ * Answer the held requests, wait until the page has run each continuation,
+ * then one frame so the rendered response has been laid out.
+ */
+async function respondAndRender(
+  page: Page,
+  pinned: Awaited<ReturnType<typeof pinResponses>>,
+) {
+  await pinned.respond();
+  await pinned.settled();
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+}
+
+/** The first button, link, tab, menu item or switch with this exact name. */
+const byName = (page: Page, name: string) =>
+  (["button", "link", "tab", "menuitem", "switch"] as const)
+    .map((role) => page.getByRole(role, { name, exact: true }))
+    .reduce((all, next) => all.or(next))
+    .first();
+
 /** Visible disclosure triggers, as selectors the page resolves uniquely. */
 async function disclosureTriggers(page: Page): Promise<string[]> {
   return page.evaluate((max) => {
@@ -135,26 +289,150 @@ async function disclosureTriggers(page: Page): Promise<string[]> {
   }, MAX_TRIGGERS);
 }
 
+// The sweep once failed under host load on three POST forms at 390 px
+// (`/orders` Add note, `/billing` Apply coupon, `/settings` Save
+// notifications). Those buttons do not change while their request is
+// pending, so they are not BUSY true positives and stay out of
+// reviewedTruePositives. Their size changes only once the response renders a
+// long done message beside them and the label wraps; a loaded host that
+// observed after the 600 ms answer saw that responded phase. pinResponses
+// holds those requests, so the sweep sees the pending phase on any host, and
+// then releases them for a separate responded pass. This test guards both:
+// pinned, a wait far past the answer still shows no jump; released, the jump
+// on the button appears and equals what an unpinned page shows once its
+// response has rendered, so holding a response for any time gives the same
+// responded result as the natural one.
+test("a click is observed in the same phase however long the host takes", {
+  timeout: 180_000,
+}, async () => {
+  const forms = [
+    [
+      "/orders",
+      "Add note",
+      "orders-note",
+      "button.button.button--orders-note.button--primary",
+    ],
+    [
+      "/billing",
+      "Apply coupon",
+      "billing-coupon",
+      "button.button.button--billing-coupon.button--primary",
+    ],
+    [
+      "/settings",
+      "Save notifications",
+      "settings-notifications",
+      "button.button.button--primary.button--settings-notifications",
+    ],
+  ] as const;
+  const viewport = { width: 390, height: 844 };
+  const browser = await chromium.launch();
+  const field = await fieldAppServer();
+  const latency = (method: string, path: string) =>
+    method === "POST" ? POST_LATENCY_MS : field.latency(path);
+  const open = async (route: string, pin: boolean) => {
+    const page = await browser.newPage({
+      viewport,
+      colorScheme: "light",
+      reducedMotion: "reduce",
+    });
+    const pinned = pin ? await pinResponses(page, latency) : undefined;
+    await page.goto(`${field.url}${route}`, { waitUntil: "load" });
+    await page.waitForTimeout(200);
+    return { page, pinned };
+  };
+  const observe = async (page: Page, state: string) =>
+    tupleOf(
+      state,
+      await observePage(page, { status: "not-configured" }),
+      viewport.width,
+      viewport.height,
+      "light",
+      state === "rest" ? {} : { from: "rest" },
+    );
+  const jumps = (rest: CheckTuple, after: CheckTuple) => {
+    const result = stateJumpCheck.run({
+      tuple: after,
+      tuples: [rest, after],
+      narrowViewport: false,
+      config,
+    });
+    expect(result.coverage.status).toBe("ran");
+    return result.candidates.map((c) => c.selectorHint);
+  };
+  try {
+    for (const [route, name, id, button] of forms) {
+      const { page: restPage } = await open(route, false);
+      const rest = await observe(restPage, "rest").finally(() =>
+        restPage.close(),
+      );
+      // Pinned: the request is held, so no wait length reaches the response.
+      const { page: held, pinned } = await open(route, true);
+      let released: string[];
+      try {
+        await byName(held, name).click();
+        await held.waitForTimeout(POST_LATENCY_MS + 900);
+        await pinned?.settled();
+        expect(jumps(rest, await observe(held, "opened")), route).toEqual([]);
+        // Released on the same page: the responded phase.
+        expect(pinned?.held(), route).toBe(1);
+        if (pinned) await respondAndRender(held, pinned);
+        released = jumps(rest, await observe(held, "responded"));
+      } finally {
+        await pinned?.release();
+        await held.close();
+      }
+      // Unpinned: wait for the rendered response, not for the clock.
+      const { page: live } = await open(route, false);
+      try {
+        await byName(live, name).click();
+        await live
+          .locator(`.form-status--${id}.ok`)
+          .waitFor({ state: "visible", timeout: 30_000 });
+        const natural = jumps(rest, await observe(live, "opened"));
+        expect(natural, route).toContain(button);
+        expect(released, route).toEqual(natural);
+      } finally {
+        await live.close();
+      }
+    }
+  } finally {
+    await field.close();
+    await browser.close();
+  }
+});
+
 // Opt-in record update (IDIOM_UPDATE_STATE_JUMP_SWEEP=1) keeps ordinary runs
 // read-only. Every pair is a real at-rest observation and a real observation
-// after clicking a disclosure or field-test trigger on a fresh load.
+// after clicking a disclosure or field-test trigger on a fresh load. Each
+// coordinate (route, viewport, scheme) opens its own pages against stateless
+// servers, so coordinates run fileConcurrency at a time; entries keep the
+// declaration order, so the record is the same as a serial run's.
 test("state-jump and navigation entry-point precision sweep over the gate and field apps", {
   timeout: 900000,
 }, async () => {
   let browser: Browser | undefined;
   let gate: FixtureServer | undefined;
-  let field: { url: string; close(): Promise<void> } | undefined;
-  const entries: Entry[] = [];
+  let field:
+    | {
+        url: string;
+        latency(path: string): number | undefined;
+        close(): Promise<void>;
+      }
+    | undefined;
+  let entries: Entry[] = [];
+  let responded: Entry[] = [];
   const cases = (
     JSON.parse(await readFile(join(root, "field-app/cases.json"), "utf8")) as {
       cases: Array<{ route: string; trigger: string }>;
     }
   ).cases;
-  const push = (entry: Omit<Entry, "reviewed">) => {
-    const reasons = entry.candidates.map(
-      (c) => reviewedTruePositives[key(entry, c.selector)],
-    );
-    entries.push({
+  const reviewed = (
+    entry: Omit<Entry, "reviewed">,
+    list = reviewedTruePositives,
+  ): Entry => {
+    const reasons = entry.candidates.map((c) => list[key(entry, c.selector)]);
+    return {
       ...entry,
       reviewed:
         entry.capture !== "ok"
@@ -164,16 +442,43 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
             : reasons.every((r) => r !== undefined)
               ? `true positive: ${[...new Set(reasons)].join("; ")}`
               : "review required",
-    });
+    };
   };
+  // The field app's fixed answer delay for a request; the gate app has no API.
+  const latency = (method: string, path: string) =>
+    method === "POST" ? POST_LATENCY_MS : field?.latency(path);
   const sweepRoute = async (
     source: string,
     base: string,
     route: string,
     viewport: { width: number; height: number },
     scheme: "light" | "dark",
+    found: Entry[],
+    respondedFound: Entry[],
   ) => {
     if (!browser) throw Error("browser");
+    const push = (entry: Omit<Entry, "reviewed">) => {
+      found.push(reviewed(entry));
+    };
+    const candidatesOf = (after: CheckTuple) => {
+      const result = stateJumpCheck.run({
+        tuple: after,
+        tuples: [restTuple, after],
+        narrowViewport: false,
+        config,
+      });
+      return {
+        capture:
+          result.coverage.status === "ran"
+            ? "ok"
+            : `${result.coverage.status}: ${result.coverage.reason ?? ""}`,
+        candidates: result.candidates.map((c) => ({
+          rule: c.rule,
+          selector: c.selectorHint,
+          explanation: c.explanation,
+        })),
+      };
+    };
     const coordinate = {
       source,
       route,
@@ -181,18 +486,21 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
       height: viewport.height,
       scheme,
     };
-    const open = async () => {
+    const open = async (
+      latency?: (method: string, path: string) => number | undefined,
+    ) => {
       if (!browser) throw Error("browser");
       const page = await browser.newPage({
         viewport,
         colorScheme: scheme,
         reducedMotion: "reduce",
       });
+      const pinned = latency ? await pinResponses(page, latency) : undefined;
       await page.goto(`${base}${route}`, { waitUntil: "load" });
       await page.waitForTimeout(200);
-      return page;
+      return { page, pinned };
     };
-    const rest = await open();
+    const { page: rest } = await open();
     let restTuple: CheckTuple;
     let triggers: string[];
     try {
@@ -215,7 +523,7 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
       ...named.map((name) => ({ label: name, name })),
     ].slice(0, MAX_TRIGGERS);
     for (const click of clicks) {
-      const page = await open();
+      const { page, pinned } = await open(latency);
       try {
         const before = page.url();
         if (click.selector !== undefined) await disclosureTriggers(page);
@@ -223,12 +531,10 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
         const target =
           click.selector !== undefined
             ? page.locator(click.selector)
-            : (["button", "link", "tab", "menuitem", "switch"] as const)
-                .map((role) => page.getByRole(role, { name, exact: true }))
-                .reduce((all, next) => all.or(next))
-                .first();
+            : byName(page, name);
         await target.click({ timeout: 2000 });
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(OBSERVE_MS);
+        await pinned?.settled();
         if (page.url() !== before) {
           push({
             ...coordinate,
@@ -246,25 +552,46 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
           scheme,
           { from: "rest" },
         );
-        const result = stateJumpCheck.run({
-          tuple: after,
-          tuples: [restTuple, after],
-          narrowViewport: false,
-          config,
-        });
-        push({
-          ...coordinate,
-          trigger: click.label,
-          capture:
-            result.coverage.status === "ran"
-              ? "ok"
-              : `${result.coverage.status}: ${result.coverage.reason ?? ""}`,
-          candidates: result.candidates.map((c) => ({
-            rule: c.rule,
-            selector: c.selectorHint,
-            explanation: c.explanation,
-          })),
-        });
+        push({ ...coordinate, trigger: click.label, ...candidatesOf(after) });
+        // The responded pass: only a click that held a request has a phase
+        // the pending pass did not already see.
+        if (!pinned || pinned.held() === 0) continue;
+        try {
+          await respondAndRender(page, pinned);
+          const answered = tupleOf(
+            "responded",
+            await observePage(page, { status: "not-configured" }),
+            viewport.width,
+            viewport.height,
+            scheme,
+            { from: "rest" },
+          );
+          respondedFound.push(
+            reviewed(
+              {
+                ...coordinate,
+                trigger: click.label,
+                ...candidatesOf(answered),
+              },
+              reviewedResponded,
+            ),
+          );
+        } catch (error) {
+          respondedFound.push(
+            reviewed(
+              {
+                ...coordinate,
+                trigger: click.label,
+                capture:
+                  error instanceof Error
+                    ? (error.message.split("\n")[0] ?? "")
+                    : String(error),
+                candidates: [],
+              },
+              reviewedResponded,
+            ),
+          );
+        }
       } catch (error) {
         push({
           ...coordinate,
@@ -276,12 +603,13 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
           candidates: [],
         });
       } finally {
+        await pinned?.release();
         await page.close();
       }
     }
     // The probe pass for navigation entry points: desktop, light, once.
     if (viewport.width < 1000 || scheme !== "light") return;
-    const page = await open();
+    const { page } = await open();
     try {
       const url = `${base}${route}`;
       const observations = await observePage(page, {
@@ -352,17 +680,51 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
     const gateProject = JSON.parse(
       await readFile(join(root, "gate-app/.idiom/project.json"), "utf8"),
     );
-    for (const state of gateFlow.states)
-      for (const viewport of gateProject.viewports)
-        for (const scheme of gateProject.colorSchemes)
-          await sweepRoute("gate-app", gateUrl, state.url, viewport, scheme);
     field = await fieldAppServer();
     const fieldUrl = field?.url;
     if (!fieldUrl) throw Error("field server");
-    for (const route of ROUTES as string[])
+    type Job = {
+      source: string;
+      base: string;
+      route: string;
+      viewport: { width: number; height: number };
+      scheme: "light" | "dark";
+      found: Entry[];
+      responded: Entry[];
+    };
+    const jobs: Job[] = [];
+    const add = (source: string, base: string, route: string) => {
       for (const viewport of gateProject.viewports)
         for (const scheme of gateProject.colorSchemes)
-          await sweepRoute("field-app", fieldUrl, route, viewport, scheme);
+          jobs.push({
+            source,
+            base,
+            route,
+            viewport,
+            scheme,
+            found: [],
+            responded: [],
+          });
+    };
+    for (const state of gateFlow.states) add("gate-app", gateUrl, state.url);
+    for (const route of ROUTES as string[]) add("field-app", fieldUrl, route);
+    try {
+      await mapPool(jobs, fileConcurrency, (job) =>
+        sweepRoute(
+          job.source,
+          job.base,
+          job.route,
+          job.viewport,
+          job.scheme,
+          job.found,
+          job.responded,
+        ),
+      );
+    } finally {
+      // Whatever finished, in declaration order, even when a job threw.
+      entries = jobs.flatMap((job) => job.found);
+      responded = jobs.flatMap((job) => job.responded);
+    }
   } finally {
     await field?.close();
     await gate?.stop();
@@ -387,6 +749,23 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
               ).length,
             },
             entries,
+            responded: {
+              description:
+                "The same pages after each click that held a slow request (the pending pass above): the held request is answered, the page renders the response, and that responded state is paired with rest through state-jump. Only clicks that held a request appear; for every other click the pending pass already saw the response.",
+              review: {
+                pairs: responded.length,
+                captureFailures: responded.filter((e) => e.capture !== "ok")
+                  .length,
+                candidates: responded.reduce(
+                  (sum, e) => sum + e.candidates.length,
+                  0,
+                ),
+                truePositives: responded.filter((e) =>
+                  e.reviewed.startsWith("true positive:"),
+                ).length,
+              },
+              entries: responded,
+            },
           },
           null,
           2,
@@ -401,4 +780,19 @@ test("state-jump and navigation entry-point precision sweep over the gate and fi
         .filter((k) => reviewedTruePositives[k] === undefined),
     ),
   ).toEqual([]);
+  expect(responded.filter((e) => e.capture !== "ok")).toEqual([]);
+  const respondedKeys = responded.flatMap((e) =>
+    e.candidates.map((c) => key(e, c.selector)),
+  );
+  expect(
+    respondedKeys.filter((k) => reviewedResponded[k] === undefined),
+  ).toEqual([]);
+  // The pass cannot go vacuous: each reflowed button is seen at 390 px.
+  const narrow = new Set(
+    responded
+      .filter((e) => e.width === 390)
+      .flatMap((e) => e.candidates.map((c) => key(e, c.selector))),
+  );
+  for (const [seeded, reason] of Object.entries(reviewedResponded))
+    if (reason === WRAP) expect([...narrow]).toContain(seeded);
 });

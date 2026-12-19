@@ -128,6 +128,50 @@ export const designDriftEvidenceSchema = z
   .strict();
 export type DesignDriftEvidence = z.infer<typeof designDriftEvidenceSchema>;
 
+/** An approved control whose look changed, or that can no longer be found. */
+export const approvedLookEvidenceSchema = z
+  .object({
+    version: z.literal(1),
+    /** The approval's id in `.idiom/approved/<flow>.json`. */
+    control: z.string().min(1),
+    target: z.string().min(1),
+    status: z.enum(["changed", "missing", "ambiguous"]),
+    changes: z.array(
+      z
+        .object({
+          property: z.string().min(1),
+          part: z.string().optional(),
+          before: z.string(),
+          after: z.string(),
+        })
+        .strict(),
+    ),
+    /** Store-relative path of the approved crop (under `.idiom/approved/`). */
+    approvedCrop: z.string().min(1).optional(),
+    /** The control now, in document CSS px; absent when it was not found. */
+    rect: z
+      .object({
+        x: z.number().finite(),
+        y: z.number().finite(),
+        width: z.number().finite(),
+        height: z.number().finite(),
+      })
+      .strict()
+      .optional(),
+    crops: z
+      .array(
+        z
+          .object({
+            label: z.enum(["Approved", "Now"]),
+            path: artifactPathSchema,
+          })
+          .strict(),
+      )
+      .optional(),
+  })
+  .strict();
+export type ApprovedLookEvidence = z.infer<typeof approvedLookEvidenceSchema>;
+
 const locusNodeSchema = z
   .object({ selector: z.string().min(1), signature: z.string().min(1) })
   .strict();
@@ -253,6 +297,11 @@ export const findingCategories = [
   "invented-content",
   "component-content",
   "a11y-tree-change",
+  "keyboard-trap",
+  "focus-obscured",
+  "row-align",
+  "oversized-control",
+  "approved-look",
 ] as const;
 
 /** Critique focus areas a page review can request (`idiom review --page --focus`). */
@@ -306,6 +355,7 @@ export const findingSchema = z
       .object({
         screenshots: z.array(z.string()),
         designDrift: designDriftEvidenceSchema.optional(),
+        approvedLook: approvedLookEvidenceSchema.optional(),
         references: z.array(z.string().trim().min(1)).optional(),
         artifacts: z.array(artifactPathSchema).optional(),
         /** The action timeline this finding was measured from. */

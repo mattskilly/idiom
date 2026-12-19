@@ -1,0 +1,10 @@
+{
+  "quickMs": 26274,
+  "cpuMs": 4.97,
+  "measuredAt": "2026-12-11T21:52:00.000Z",
+  "machine": {
+    "cpuModel": "Apple M3 Pro",
+    "cpuCount": 11
+  },
+  "note": "Three idle runs (26127, 26257, 26274 ms; cpu 4.97-5.07 ms). quickMs is the slowest run and cpuMs the idlest reading, so the ceiling errs toward passing. Re-record on an idle host with IDIOM_RECORD_QUICK_BASELINE=1 bunx vitest run test/quick-speed.test.ts."
+}

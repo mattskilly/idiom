@@ -230,6 +230,9 @@ export function buildRuleContract(
             "state-jump",
             "control-gap",
             "toolbar-layout",
+            "row-align",
+            "oversized-control",
+            "approved-look",
           ].includes(candidate.category)
             ? { units: { distance: "CSS px" } }
             : {}),

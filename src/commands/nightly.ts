@@ -1,7 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
 import type { GitRead } from "../changed/git.js";
-import { type ProbeReach, probeReachLine } from "../coverage/probe.js";
+import {
+  type ProbeReach,
+  type ProbeRetry,
+  probeNotJudgedFix,
+  probeNotJudgedLine,
+  probeReachLine,
+} from "../coverage/probe.js";
 import type { FigmaDependencies } from "../design/figma/client.js";
 import { type DigestFlow, digestFlows } from "../digest/build.js";
 import { renderDigest } from "../digest/render.js";
@@ -103,6 +109,12 @@ export type NightlyFlowResult = {
   deferred?: boolean | undefined;
   /** In-scope probe reach; absent when nothing was probed. */
   probeCoverage?: ProbeReach | undefined;
+  /** The probe reached none of its candidates: probe-dependent rules not judged. */
+  probeNotJudged?:
+    | { candidates: number; waitDisabled?: true | undefined }
+    | undefined;
+  /** The first capture's probe reached nothing under host load; it waited and retried. */
+  probeRetry?: ProbeRetry | undefined;
   error?: RunFailureJson | undefined;
 };
 
@@ -292,11 +304,14 @@ export async function nightlyCommand(
           flowFile: flowFile(flow),
         }),
       );
-      // Low probe reach is advisory: recorded for doctor, never an exit.
+      // Low probe reach is advisory: recorded for doctor, never an exit. Zero
+      // reach is an unjudged verdict; the summary's deferral carries exit 3.
       const probe = fromProbeCoverage({
         mode: "nightly",
         flow,
         reach: summary.probeCoverage,
+        retry: summary.probeRetry,
+        waitDisabled: summary.probeNotJudged?.waitDisabled,
       });
       if (probe !== undefined) observed.push(probe);
       cleared.push(...probeCleared({ flow, reach: summary.probeCoverage }));
@@ -319,6 +334,19 @@ export async function nightlyCommand(
         ...(summary.probeCoverage === undefined
           ? {}
           : { probeCoverage: summary.probeCoverage }),
+        ...(summary.probeNotJudged === undefined
+          ? {}
+          : {
+              probeNotJudged: {
+                candidates: summary.probeNotJudged.candidates,
+                ...(summary.probeNotJudged.waitDisabled
+                  ? { waitDisabled: true as const }
+                  : {}),
+              },
+            }),
+        ...(summary.probeRetry === undefined
+          ? {}
+          : { probeRetry: summary.probeRetry }),
       });
     } catch (error) {
       // One flow that cannot run never stops the others from filing.
@@ -712,10 +740,20 @@ export function renderNightly(result: NightlyResult): string {
     ...result.flows
       .filter((flow) => flow.status === "checked")
       .flatMap((flow) => [
-        `${flow.flow}: ${flow.newFindings} new finding(s)${flow.deferred ? "; deferred (host busy), incomplete" : ""}`,
+        `${flow.flow}: ${flow.newFindings} new finding(s)${flow.probeNotJudged !== undefined ? "; unjudged (probe reached nothing)" : flow.deferred ? "; deferred (host busy), incomplete" : ""}`,
         ...(flow.probeCoverage === undefined
           ? []
           : [`  ${probeReachLine(flow.probeCoverage).line}`]),
+        ...(flow.probeRetry === undefined
+          ? []
+          : [
+              `  probe waited ${Number((flow.probeRetry.waitedMs / 1000).toFixed(1))}s for an idle host and retried (load ${nightlyLoad(flow.probeRetry.firstLoad ?? flow.probeRetry.loadBefore)} → ${nightlyLoad(flow.probeRetry.loadAfter)})`,
+            ]),
+        ...(flow.probeNotJudged === undefined
+          ? []
+          : [
+              `  coverage gap: ${probeNotJudgedLine(flow.probeNotJudged.candidates)}. Fix: ${probeNotJudgedFix(flow.probeRetry, { waitDisabled: flow.probeNotJudged.waitDisabled })}`,
+            ]),
       ]),
     ...result.conditions
       .filter((condition) => condition.advisory === true)
@@ -765,4 +803,8 @@ function conditionOutcomeLine(outcome: ConditionOutcome): string {
     case "error":
       return `condition ${outcome.key}: error — ${outcome.message}`;
   }
+}
+
+function nightlyLoad(load: number | null): string {
+  return load === null ? "unknown" : String(Number(load.toFixed(2)));
 }

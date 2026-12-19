@@ -25,6 +25,7 @@ import {
   designSourceLabel,
   imageDesignExtension,
 } from "../src/schemas/design.js";
+import { defaultChecksSettings } from "../src/schemas/project.js";
 
 const fixture = join(import.meta.dirname, "fixtures/design-drift/design.html");
 test("directory entry selection, Unicode resources, MIME types and root containment", async () => {
@@ -174,6 +175,12 @@ test("failed declared designs persist unavailable coverage and block passing cap
     const configuration = createQuickConfiguration([source.url], {
       design: join(directory, "missing.html"),
       colorSchemes: ["light", "dark"],
+      // The loading window (about 5 s per tuple) is unrelated to design
+      // coverage; leaving it on made this test take about 24 s of its 30 s.
+      checks: {
+        ...defaultChecksSettings,
+        loadingStuck: { enabled: false },
+      },
     });
     const result = await captureLiteralPages({
       directory,

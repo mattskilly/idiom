@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { reservePort } from "../src/capture/port.js";
 import { initProject } from "../src/commands/init.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 const exec = promisify(execFile);
 export async function changedFixture(
@@ -76,6 +77,7 @@ export async function changedFixture(
         description: `State ${index}`,
         url: `/r${index}`,
         expect: {},
+        loadingSettleMs: STATIC_LOADING_SETTLE_MS,
       })),
     }),
   );

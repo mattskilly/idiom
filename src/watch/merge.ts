@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { advanceBaselines, advanceFailed } from "../baseline/advance.js";
+import { LockLost } from "../baseline/lock.js";
 import {
   type ClusterInputs,
   clusterInputsFromCheck,
@@ -10,6 +12,7 @@ import type { UsableFiling } from "../commands/nightly.js";
 import { RunFailure } from "../errors.js";
 import { severityGateEligible } from "../findings/gate.js";
 import { fileNightly, type NightlyOutcome } from "../nightly/file.js";
+import { reviewHint } from "../report/review-hint.js";
 import type { ReviewDependencies } from "../review/run.js";
 import { findingSchema } from "../schemas/finding.js";
 import { conditionLine } from "../unattended/condition.js";
@@ -29,6 +32,10 @@ export type WatchContext = {
   signal: AbortSignal;
   environment: NodeJS.ProcessEnv;
   review?: ReviewDependencies | undefined;
+  /** Human output only; never persisted as a watch event. */
+  onReviewHint?: ((line: string) => void) | undefined;
+  /** Re-checks watch.lock; throws `LockLost` once it was taken. */
+  assertHeld?: (() => Promise<void>) | undefined;
 };
 
 export type GateStepResult = {
@@ -66,6 +73,7 @@ const message = (error: unknown) =>
 const withSignal = (context: WatchContext): ReviewDependencies => ({
   ...context.review,
   capture: { ...context.review?.capture, signal: context.signal },
+  ...(context.assertHeld ? { beforeWrite: context.assertHeld } : {}),
 });
 
 export const defaultWatchSteps: WatchSteps = {
@@ -122,6 +130,8 @@ export const defaultWatchSteps: WatchSteps = {
     let newFindings = 0;
     let eligible = 0;
     let deferred = false;
+    /** Some deferral other than a probe that reached nothing. */
+    let hostDeferred = false;
     let notRecorded: string | undefined;
     for (const entry of result.changed.checks) {
       if (entry.status !== "checked") continue;
@@ -134,8 +144,16 @@ export const defaultWatchSteps: WatchSteps = {
       eligible += summary.findings.filter((finding) =>
         severityGateEligible(finding, context.filing.severity),
       ).length;
-      if (summary.verdict === "deferred" || summary.erroredStates?.length)
+      if (summary.verdict === "deferred" || summary.erroredStates?.length) {
         deferred = true;
+        if (
+          summary.probeNotJudged === undefined ||
+          summary.timedOutTuples?.length ||
+          summary.budgetTuples?.length ||
+          summary.erroredStates?.length
+        )
+          hostDeferred = true;
+      }
       notRecorded ??= summary.baselineNotRecorded?.message;
     }
     // A setup break (no usable baseline, a broken expectation, the app not
@@ -160,7 +178,11 @@ export const defaultWatchSteps: WatchSteps = {
     const reason = [
       conditions,
       notRecorded ??
-        (deferred ? "host busy; some states were not reviewed" : ""),
+        (hostDeferred
+          ? "host busy; some states were not reviewed"
+          : deferred
+            ? "the interaction probe reached none of a flow's controls; probe-dependent rules were not judged"
+            : ""),
     ]
       .filter((part) => part !== "")
       .join("; ");
@@ -245,7 +267,9 @@ const advances = (gate: WatchOutcome["gate"]) =>
 /**
  * One merge: prepare the tree, gate it against its first parent, file new
  * findings, advance the baseline when clean, then harvest corrections. An
- * abort propagates; any other failure is recorded and stops the chain.
+ * abort, or a lost watch.lock, propagates; any other failure is recorded and
+ * stops the chain. Each writing step first re-checks the lock, so a watcher
+ * whose lock was taken writes no reports, tickets, baselines or records.
  * Harvest never decides a merge's success.
  */
 export async function processMerge(
@@ -269,15 +293,37 @@ export async function processMerge(
   };
   const aborted = (error: unknown) =>
     context.signal.aborted ||
+    error instanceof LockLost ||
     (error as { name?: unknown } | undefined)?.name === "AbortError";
   try {
     const { treeProject } = await steps.prepare(merge, context);
     const inTree = { ...context, treeProject };
+    await context.assertHeld?.();
     const gated = await steps.gate(merge, inTree);
     outcome.gate = gated.gate;
+    if (context.onReviewHint) {
+      const seen = new Set<string>();
+      for (const record of gated.inputs.flatMap((input) => input.records)) {
+        const directory = resolve(record.runDirectory);
+        const reports = dirname(directory);
+        const idiom = dirname(reports);
+        if (
+          seen.has(directory) ||
+          basename(directory) !== record.runId ||
+          basename(reports) !== "reports" ||
+          basename(idiom) !== ".idiom"
+        )
+          continue;
+        seen.add(directory);
+        context.onReviewHint(
+          reviewHint(record.runId, { project: dirname(idiom) }),
+        );
+      }
+    }
     if (gated.gate.status === "failed")
       outcome.error = `gate failed: ${gated.gate.reason ?? "unknown"}`;
     if (gated.inputs.some((input) => input.records.length > 0)) {
+      await context.assertHeld?.();
       const filed = await steps.file(gated.inputs, inTree);
       outcome.tickets = filed.map((item) => ({
         kind: item.kind,
@@ -288,9 +334,10 @@ export async function processMerge(
       if (errors.length > 0)
         outcome.error ??= `${errors.length} filing(s) failed: ${errors[0]?.message ?? "unknown"}`;
     }
-    if (advances(gated.gate))
+    if (advances(gated.gate)) {
+      await context.assertHeld?.();
       outcome.baseline = await steps.advance(merge, inTree);
-    else
+    } else
       outcome.baseline = {
         status: "not-advanced",
         reason: gated.gate.status,
@@ -301,6 +348,7 @@ export async function processMerge(
   }
   if (outcome.error === undefined) {
     try {
+      await context.assertHeld?.();
       outcome.harvest = await steps.harvest(context);
     } catch (error) {
       if (aborted(error)) throw error;

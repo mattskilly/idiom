@@ -1,11 +1,22 @@
 import { createHash } from "node:crypto";
 import type { ExpectationMismatch } from "../capture/types.js";
 import {
+  PROBE_DEPENDENT_RULES,
   type ProbeReach,
+  type ProbeRetry,
+  probeNotJudgedFix,
+  probeNotJudgedLine,
   probeReachLine,
   probeReachLow,
+  probeReachZero,
+  probeRetryLine,
 } from "../coverage/probe.js";
 import { IdiomError, RunFailure } from "../errors.js";
+import {
+  coverageGapDetail,
+  coverageGapFix,
+} from "../gate/coverage-gap-text.js";
+import type { GateCoverageSuggestion } from "../gate/types.js";
 import { type Loosened, loosenedLine } from "../integrity/config.js";
 import {
   type InteractionContract,
@@ -101,15 +112,37 @@ export function breakingConditions<
 }
 
 /**
- * The probe reached under 25% of its candidates on a flow: an advisory
- * condition. A busy host is the usual cause, so it never fails the run.
+ * The probe reached none of a flow's candidates: probe-dependent rules were
+ * not judged, an unjudged verdict. Reached some but under 25%: an advisory
+ * condition; a busy host is the usual cause, so it never fails the run.
  */
 export function fromProbeCoverage(options: {
   mode: UnattendedMode;
   flow: string;
   reach: ProbeReach | undefined;
+  /** The probe's idle-host wait and retry, when the run made one. */
+  retry?: ProbeRetry | undefined;
+  /** `checks.probe.idleWaitMs` is 0: the probe did not wait and retry. */
+  waitDisabled?: boolean | undefined;
 }): Condition | undefined {
   const { reach } = options;
+  // Zero reach judged nothing: a verdict (exit 3), never advisory.
+  if (probeReachZero(reach))
+    return {
+      key: probeKey(options.flow),
+      cause: "probe",
+      mode: options.mode,
+      flows: [options.flow],
+      subcause: "probe-not-judged",
+      verdict: "unjudged",
+      what: `${probeNotJudgedLine(reach.candidates)}; probe-dependent rules not judged: ${PROBE_DEPENDENT_RULES.join(", ")}`,
+      fix: probeNotJudgedFix(options.retry, {
+        waitDisabled: options.waitDisabled,
+      }),
+      ...(options.retry === undefined
+        ? {}
+        : { detail: [probeRetryLine(options.retry)] }),
+    };
   if (reach === undefined || !probeReachLow(reach)) return undefined;
   return {
     key: probeKey(options.flow),
@@ -395,6 +428,7 @@ export function fromCoverageGap(options: {
   flows: string[];
   files: string[];
   tokens: string[];
+  suggestions?: GateCoverageSuggestion[] | undefined;
 }): Condition {
   const tokens = `${options.tokens.slice(0, 6).join(" ")}${options.tokens.length > 6 ? " …" : ""}`;
   return {
@@ -405,8 +439,11 @@ export function fromCoverageGap(options: {
     subcause: "surface-not-covered",
     verdict: "not-covered",
     what: `no captured state renders the changed surface of ${options.files.join(", ")}${tokens ? ` (${tokens})` : ""}; gate verdict not covered`,
-    fix: "add a state that shows it, or capture the states without one",
-    detail: options.files.map((file) => `file: ${file}`),
+    fix: coverageGapFix(options),
+    detail: [
+      ...options.files.map((file) => `file: ${file}`),
+      ...coverageGapDetail(options),
+    ],
   };
 }
 

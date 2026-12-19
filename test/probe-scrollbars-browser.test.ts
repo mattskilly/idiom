@@ -31,6 +31,7 @@ import type {
 import { flowSchema } from "../src/schemas/flow.js";
 import { type ColorScheme, projectSchema } from "../src/schemas/project.js";
 import { tupleFor } from "./motion-support.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 /**
  * Probe clicks see real layout scrollbars, through the production capture
@@ -165,7 +166,15 @@ const stateFor = (path: string) => {
     title: "Plans",
     intent: [],
     setup: [],
-    states: [{ id: "plans", description: "Plans", url: path, expect: {} }],
+    states: [
+      {
+        id: "plans",
+        description: "Plans",
+        url: path,
+        expect: {},
+        loadingSettleMs: STATIC_LOADING_SETTLE_MS,
+      },
+    ],
   }).states[0];
   if (!state) throw new Error("missing state");
   return state;

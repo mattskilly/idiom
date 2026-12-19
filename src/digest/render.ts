@@ -5,6 +5,7 @@ import {
   type HumanFoundSummary,
   humanFoundLine,
 } from "../learn/misses-summary.js";
+import { reviewHint } from "../report/review-hint.js";
 import { comparePriority } from "../review/ranking.js";
 import type { DigestCounts, DigestFlow, DigestItem } from "./build.js";
 import type { DigestCoverageProblem } from "./record.js";
@@ -120,11 +121,18 @@ export function renderDigest(
   for (const flow of flows)
     for (const key of Object.keys(total) as Array<keyof DigestCounts>)
       total[key] += flow.counts[key];
-  const reports = flows.map((flow) =>
-    several
+  const reports = flows.map((flow) => {
+    const report = several
       ? `Report (${flow.flow}): ${flow.run.reportPath}`
-      : `Report: ${flow.run.reportPath}`,
-  );
+      : `Report: ${flow.run.reportPath}`;
+    const open =
+      flow.newFindings.length +
+        flow.counts.newMinor +
+        flow.counts.unchanged +
+        flow.counts.notCompared >
+      0;
+    return `${report}${open ? `; ${reviewHint(flow.run.id)}` : ""}`;
+  });
   const humanFound = options.humanFound
     ? [humanFoundLine(options.humanFound, options.now ?? new Date())]
     : [];

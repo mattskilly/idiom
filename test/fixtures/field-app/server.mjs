@@ -301,7 +301,8 @@ const API = {
     }),
   ],
 };
-const POST_LATENCY_MS = 600;
+/** Every POST answers after this delay. */
+export const POST_LATENCY_MS = 600;
 
 export async function fieldAppServer(port = 0) {
   const read = (name) => readFile(new URL(`./${name}`, import.meta.url));

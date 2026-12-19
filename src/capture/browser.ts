@@ -9,9 +9,16 @@ import {
   type Route,
 } from "playwright";
 import { inferredComponentInputs } from "../checks/design-components.js";
+import { observePage } from "../checks/observe.js";
 import { checksConfigFrom } from "../checks/registry.js";
 import type { ActionTimelineArtifact } from "../checks/types.js";
 import { navigateDesign } from "../design/source.js";
+import type { TestListing } from "../playwright/reporter.js";
+import {
+  createSourceCapture,
+  type SourceCapturer,
+} from "../playwright/source-capture.js";
+import type { WebStep } from "../schemas/flow.js";
 import {
   a11yTreeCaptureOptions,
   briefMarks,
@@ -23,7 +30,9 @@ import {
   jumpOkMarks,
   legibilityOptions,
   type Project,
+  revealedLegibilityOptions,
 } from "../schemas/project.js";
+import { stateCombination } from "./artifacts.js";
 import {
   AUTOMATION_READ_BINDING,
   AutomationReadRecorder,
@@ -64,14 +73,22 @@ import {
   recordClickRequests,
   recordProbeRequest,
 } from "./probe.js";
+import { measureProbeSlowdown } from "./probe-slowdown.js";
 import { ProgressCollector } from "./progress.js";
 import {
   dismissalProbeOptions,
   revealedObserver,
   revealedProbeOptions,
 } from "./revealed.js";
+import { captureScreenshot } from "./screenshot.js";
 import { captureLaunchOptions, ScrollbarController } from "./scrollbars.js";
 import { SignedOutError, signedOutCheck } from "./storage-state.js";
+import {
+  explicitTextSettings,
+  observeTextSettings,
+  type TextSetting,
+  textSettingsFor,
+} from "./text-settings.js";
 import { TimelineCollector } from "./timeline.js";
 import { attemptTimeouts, navigate } from "./timeouts.js";
 import type {
@@ -84,6 +101,7 @@ import type {
 } from "./types.js";
 import {
   consoleIsAllowed,
+  pendingSteps,
   pressKey,
   type ReachContext,
   runAction,
@@ -147,6 +165,92 @@ function hideWebdriver(): void {
     configurable: true,
     get: () => false,
   });
+}
+
+/**
+ * The pending-phase pass for a tuple's primary reach: the state is a
+ * declared capture (not a design reference, stress profile, intermediate
+ * width or toggle combination) and declares a click, key press, fill or
+ * select of its own. Each phase is measured against the page just before its
+ * step, and that page is screenshotted as the phase's before-evidence,
+ * `from` or not.
+ */
+function pendingPhaseFor(
+  tuple: BrowserTuple,
+  steps: readonly WebStep[],
+): ReachContext["pendingPhase"] {
+  const state = tuple.state;
+  if (
+    tuple.designReference ||
+    tuple.stress !== undefined ||
+    tuple.viewport.stress !== undefined ||
+    tuple.viewport.intermediate === true ||
+    stateCombination(state) !== undefined
+  )
+    return undefined;
+  const reachedFrom = "reachedFrom" in state ? state.reachedFrom : undefined;
+  const chosen = pendingSteps(steps, state.id, reachedFrom);
+  if (chosen.indexes.length === 0) return undefined;
+  const tokens = tuple.tokens ?? { status: "not-configured" as const };
+  const options = observeOptionsFor(tuple, false);
+  const marks = "marks" in options ? options.marks : undefined;
+  return {
+    steps: chosen.indexes,
+    ...(chosen.primary === undefined ? {} : { primary: chosen.primary }),
+    restScreenshot: true,
+    observe: async (page, signal) => {
+      const observation = await observePage(
+        page,
+        tokens,
+        undefined,
+        state.mask,
+        marks === undefined ? { signal } : { marks, signal },
+      );
+      return observation.version === 2 ? observation : undefined;
+    },
+  };
+}
+
+/**
+ * The text-setting passes for a page: a lean observation (the revealed and
+ * pending observers' option set) and a screenshot under each setting.
+ */
+function textSettingsPass(options: {
+  page: Page;
+  settings: TextSetting[];
+  project: Project;
+  state: FlowState;
+  tokens: Parameters<typeof observePage>[1];
+  observe: ReturnType<typeof observeOptionsFor>;
+  screenshotOptions: Parameters<Page["screenshot"]>[0];
+  signal?: AbortSignal | undefined;
+}) {
+  if (options.settings.length === 0) return undefined;
+  const marks = "marks" in options.observe ? options.observe.marks : undefined;
+  const textOcclusion = options.project.checks.textOcclusion.enabled;
+  return () =>
+    observeTextSettings(options.page, {
+      settings: options.settings,
+      signal: options.signal,
+      observe: async (page) => {
+        const observation = await observePage(
+          page,
+          options.tokens,
+          undefined,
+          options.state.mask,
+          {
+            ...(marks === undefined ? {} : { marks }),
+            ...(textOcclusion ? { textOcclusion } : {}),
+            signal: options.signal,
+          },
+        );
+        return observation.version === 2 ? observation : undefined;
+      },
+      screenshot: (page) =>
+        captureScreenshot(page, options.screenshotOptions, {
+          maxFullPageHeight: options.project.capture.maxFullPageHeight,
+        }),
+    });
 }
 
 /** Whether capture records and masks automation reads for this tuple. */
@@ -250,6 +354,8 @@ export function observeOptionsFor(
     | "invariants"
     | "shell"
     | "briefSelectors"
+    | "approvedLookTargets"
+    | "approveAll"
     | "published"
   >,
   hasLinkChecker: boolean,
@@ -294,6 +400,10 @@ export function observeOptionsFor(
         legibility: legibilityOptions(tuple.project.checks),
         textOcclusion: tuple.project.checks.textOcclusion.enabled,
         a11yTree: a11yTreeCaptureOptions(tuple.project.checks),
+        ...(tuple.approvedLookTargets?.length
+          ? { approvedLooks: tuple.approvedLookTargets }
+          : {}),
+        ...(tuple.approveAll ? { approveAll: true } : {}),
         ...(tuple.published ? { images: true } : {}),
         emptyState: tuple.project.checks.emptyState,
         bandEdges: tuple.project.checks.bandEdges?.enabled === true,
@@ -413,7 +523,9 @@ async function captureInContext(
     const target = page;
     const screenshotOptions = {
       ...deterministicScreenshotOptions(tuple.project),
-      timeout: tuple.state.screenshotTimeoutMs ?? 30000,
+      ...(tuple.state.screenshotTimeoutMs === undefined
+        ? {}
+        : { timeout: tuple.state.screenshotTimeoutMs }),
     };
     const explanations =
       tuple.project.checks.explanation === "visible"
@@ -486,16 +598,20 @@ async function captureInContext(
           currentUrl: () => target.url(),
         });
     let documentResponseUrl: string | undefined;
+    /** The primary reach's duration plus settle; seeds the restore estimate. */
+    let reachMs: number | undefined;
     const reach = async (
       active: WebStepRunner | undefined,
       activePage = target,
       through = steps,
+      pendingPhase?: ReachContext["pendingPhase"],
     ) => {
       if (active !== undefined)
         return active.reach(tuple.navigationUrl, through, {
           ...reachContext(tuple.state),
           // A login redirect fails fast instead of waiting out a step.
           ...(activePage === target ? { afterNavigation: assertSignedIn } : {}),
+          ...(pendingPhase === undefined ? {} : { pendingPhase }),
         });
       const response = await navigate(
         activePage,
@@ -588,16 +704,31 @@ async function captureInContext(
       animationSettleMs: tuple.project.capture.animationSettleMs,
       statusExpectation: tuple.state.expect.status ?? 200,
       reachStage: "navigation",
-      reach: () =>
-        tuple.designReference
-          ? navigateDesign(target, tuple.designReference)
-          : reach(runner),
+      reach: async () => {
+        if (tuple.designReference)
+          return navigateDesign(target, tuple.designReference);
+        const begun = clock();
+        try {
+          return await reach(
+            runner,
+            target,
+            steps,
+            pendingPhaseFor(tuple, steps),
+          );
+        } finally {
+          reachMs =
+            Math.max(0, clock() - begun) +
+            (tuple.state.settleMs ?? tuple.project.capture.settleMs);
+        }
+      },
       documentUrl: () =>
         tuple.designReference
           ? undefined
           : (runner?.documentUrl ?? documentResponseUrl),
       healthGuard: runner,
       pointerHeld: () => runner?.holdingPointer === true,
+      pendingPhases: () => runner?.pendingPhases ?? [],
+      pendingScreenshots: () => runner?.pendingScreenshots ?? [],
       assertDestination:
         "path" in tuple.state.expect && tuple.state.expect.path !== undefined
           ? () => {
@@ -655,6 +786,19 @@ async function captureInContext(
         tuple.designReference || tuple.project.checks.devServer === "allow"
           ? undefined
           : () => detectDevServer(page as Page),
+      textSettings:
+        tuple.designReference || tuple.stress !== undefined
+          ? undefined
+          : textSettingsPass({
+              page: page as Page,
+              settings: textSettingsFor(tuple.project, tuple.viewport),
+              project: tuple.project,
+              state: tuple.state,
+              tokens: tuple.tokens ?? { status: "not-configured" },
+              observe: observeOptionsFor(tuple, false),
+              screenshotOptions,
+              signal: tuple.signal,
+            }),
       nativeScrollbars:
         !tuple.designReference && tuple.project.checks.nativeScrollbar.enabled
           ? () =>
@@ -699,12 +843,21 @@ async function captureInContext(
             try {
               await target.route("**/*", readonly);
               if (safety) unprotect = await protectProbeFocus(target, safety);
-              return await sweepFocusVisible(target, {
-                maxStops: tuple.project.checks.probe.maxControls,
-                ignore: [
-                  ...tuple.project.checks.focusVisible.ignore,
-                  ...tuple.project.checks.probe.skip,
-                ],
+              const checks = tuple.project.checks;
+              const swept = await sweepFocusVisible(target, {
+                maxStops: checks.probe.maxControls,
+                ignore: [...checks.focusVisible.ignore, ...checks.probe.skip],
+                keyboardTrap: {
+                  enabled: checks.keyboardTrap.enabled,
+                  ignore: [...checks.keyboardTrap.ignore, ...checks.probe.skip],
+                },
+                focusObscured: {
+                  enabled: checks.focusObscured.enabled,
+                  ignore: [
+                    ...checks.focusObscured.ignore,
+                    ...checks.probe.skip,
+                  ],
+                },
                 // A page budget keeps at least two thirds for the clicks.
                 budgetMs:
                   tuple.probePageBudgetMs === undefined
@@ -715,6 +868,21 @@ async function captureInContext(
                       ),
                 monotonicNow: runtime.monotonicNow,
               });
+              // The keyboard trap's Escape test closed or changed something:
+              // reach the state again so the probe sees the captured page.
+              if (swept.pageChanged) {
+                const replay = createRunner(false, target);
+                try {
+                  await reach(replay, target);
+                  await target.waitForTimeout(
+                    tuple.state.settleMs ?? tuple.project.capture.settleMs,
+                  );
+                  await replay?.finish();
+                } finally {
+                  await replay?.dispose();
+                }
+              }
+              return swept;
             } finally {
               await unprotect?.();
               await target.unroute("**/*", readonly).catch(() => undefined);
@@ -747,7 +915,10 @@ async function captureInContext(
               onActivity: tuple.onActivity,
               onProbeProgress: tuple.onProbeProgress,
               controlTimeoutMs: settings.controlTimeoutMs,
+              measureSlowdown: (probed) =>
+                measureProbeSlowdown(probed, { signal: tuple.signal }),
               stateTimeoutMs,
+              reachMs,
               monotonicNow: runtime.monotonicNow,
               replacePage: () => context.newPage(),
               preparePage: async (activePage) => {
@@ -768,6 +939,9 @@ async function captureInContext(
                     revealedObserver({
                       tokens: tuple.tokens ?? { status: "not-configured" },
                       masks: tuple.state.mask,
+                      legibility: revealedLegibilityOptions(
+                        tuple.project.checks,
+                      ),
                       marks: [
                         ...checkMarks(tuple.project.checks),
                         ...briefMarks(tuple.briefSelectors),
@@ -857,6 +1031,11 @@ async function closeWithin(
   clearTimeout(timer);
 }
 
+/** A state `idiom init --from-playwright` proposed: reached by its test. */
+function isPlaywrightSourced(tuple: BrowserTuple): boolean {
+  return "source" in tuple.state && tuple.state.source !== undefined;
+}
+
 export function createBrowserLauncher(
   overrides: Partial<BrowserRuntime> = {},
 ): BrowserLauncher {
@@ -896,6 +1075,8 @@ export function createBrowserLauncher(
     };
     options?.signal?.addEventListener("abort", abort, { once: true });
     const filmstripBudgets = new Map<string, FilmstripBudget>();
+    const playwrightListings = new Map<string, Promise<TestListing>>();
+    let sourceCapture: SourceCapturer | undefined;
     let links: LinkChecker | undefined;
     const linkCheckerFor = (tuple: BrowserTuple) => {
       const settings = tuple.project.checks.links;
@@ -1057,6 +1238,25 @@ export function createBrowserLauncher(
       version: browser.version(),
       planProbes: true,
       async capture(tuple) {
+        if (isPlaywrightSourced(tuple)) {
+          if (options?.projectDirectory === undefined)
+            return {
+              ok: false,
+              stage: "navigation",
+              message:
+                "a Playwright-sourced state needs its project directory to run its test",
+              console: [],
+              mismatches: [],
+              startedAt: runtime.now().toISOString(),
+              endedAt: runtime.now().toISOString(),
+            };
+          sourceCapture ??= createSourceCapture({
+            projectDirectory: options.projectDirectory,
+            listings: playwrightListings,
+            now: runtime.now,
+          });
+          return sourceCapture.capture(tuple);
+        }
         const startedAt = runtime.now().toISOString();
         let context: BrowserContext | undefined;
         try {
@@ -1090,6 +1290,7 @@ export function createBrowserLauncher(
         }
       },
       async measure(tuple, selectors) {
+        if (isPlaywrightSourced(tuple)) return undefined;
         let context: BrowserContext | undefined;
         let runner: WebStepRunner | undefined;
         try {
@@ -1161,6 +1362,7 @@ export function createBrowserLauncher(
       async close() {
         options?.signal?.removeEventListener("abort", abort);
         await links?.dispose();
+        await sourceCapture?.close();
         await browser.close();
       },
     };
@@ -1282,7 +1484,9 @@ export async function captureLivePage(options: {
       tokens: options.tokens ?? { status: "not-configured" },
       screenshotOptions: {
         ...deterministicScreenshotOptions(project),
-        timeout: state.screenshotTimeoutMs ?? 30000,
+        ...(state.screenshotTimeoutMs === undefined
+          ? {}
+          : { timeout: state.screenshotTimeoutMs }),
       },
       maxFullPageHeight: project.capture.maxFullPageHeight,
       now: options.now ?? (() => new Date()),
@@ -1301,6 +1505,24 @@ export async function captureLivePage(options: {
         project.checks.devServer === "allow"
           ? undefined
           : () => detectDevServer(page),
+      // A test's page has no declared viewport: only passes set to `true`.
+      textSettings: textSettingsPass({
+        page,
+        settings: explicitTextSettings(project),
+        project,
+        state,
+        tokens: options.tokens ?? { status: "not-configured" },
+        observe: observeOptionsFor(
+          { state, project, designComponents: options.designComponents },
+          false,
+        ),
+        screenshotOptions: {
+          ...deterministicScreenshotOptions(project),
+          ...(state.screenshotTimeoutMs === undefined
+            ? {}
+            : { timeout: state.screenshotTimeoutMs }),
+        },
+      }),
       nativeScrollbars:
         project.checks.nativeScrollbar.enabled && controller !== undefined
           ? () => measureNativeScrollbars(page, controller)

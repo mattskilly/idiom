@@ -49,6 +49,8 @@ export type HookState = {
   check?: CheckMetadata & { digest: string; completedAt: number; id: string };
 };
 export const DEFAULT_UI_GLOBS: string[];
+/** The hook work budget: 140 ms unless the IDIOM_HOOK_BUDGET_MS test seam is set. */
+export function hookBudgetMs(): number;
 export function createBudget(ms?: number): Budget;
 export function validGlob(pattern: unknown): boolean;
 export function globRegex(pattern: string): RegExp;

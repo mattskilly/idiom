@@ -166,6 +166,71 @@ async function studioProject(): Promise<{ project: string; commit: string }> {
   return { project, commit: stdout.trim() };
 }
 
+test("a check in a linked worktree is kept in the primary checkout whatever its exit; a failed keep only adds a line", async () => {
+  const { project } = await studioProject();
+  const linked = join(
+    await mkdtemp(join(tmpdir(), "idiom-check-linked-")),
+    "tree",
+  );
+  directories.push(join(linked, ".."));
+  await run("git", ["worktree", "add", "-q", "-b", "build/x", linked], {
+    cwd: project,
+  });
+  const { stdout: head } = await run("git", ["rev-parse", "HEAD"], {
+    cwd: linked,
+  });
+  const from = "2026-10-22T12-00-00-000Z";
+  await storedRun(linked, from, head.trim());
+  const check = async (copy?: () => Promise<void>) => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runCli(
+      [
+        "node",
+        "idiom",
+        "check",
+        "studio-lab",
+        "--all",
+        "--project",
+        linked,
+        "--from",
+        from,
+        "--fail-on",
+        "major",
+      ],
+      {
+        stdout: (message) => stdout.push(message),
+        stderr: (message) => stderr.push(message),
+        ...(copy === undefined ? {} : { keptRuns: { copy } }),
+      },
+    );
+    return { code, stdout: stdout.join(""), stderr: stderr.join("") };
+  };
+  const kept = join(project, ".idiom", "reports", ".builds", from);
+  const failed = await check(async () => {
+    throw new Error("no space left on device");
+  });
+  expect(failed.code).toBe(1);
+  expect(
+    failed.stderr.match(/check run not kept in the primary checkout/g),
+  ).toHaveLength(1);
+  await expect(readFile(join(kept, "build.json"), "utf8")).rejects.toThrow();
+
+  const passed = await check();
+  expect(passed.code).toBe(1);
+  expect(passed.stdout).toBe(failed.stdout);
+  expect(passed.stderr).not.toContain("not kept");
+  expect(
+    JSON.parse(await readFile(join(kept, "build.json"), "utf8")),
+  ).toMatchObject({
+    branch: "build/x",
+    commit: head.trim(),
+  });
+  expect(await readFile(join(kept, from, "report.html"), "utf8")).toContain(
+    "<html",
+  );
+}, 60_000);
+
 test("stored checks use measured touch signals and fall back to width for old captures", async () => {
   const { project, commit } = await studioProject();
   const configPath = join(project, ".idiom/project.json");
@@ -264,6 +329,9 @@ test("check lists open deterministic findings, most severe first, with the fix",
   );
   expect(terms?.screenshot).toMatch(/\/crops\/[0-9a-f]{16}\.png$/);
   const text = renderCheckSummary(summary);
+  expect(text).toContain(
+    `idiom report --review ${summary.runDirectory.split("/").at(-1)}`,
+  );
   expect(text).toContain("Top issues (");
   expect(text).toContain("Done when:");
   expect(text).toContain("idiom decide --finding finding-");
@@ -1086,7 +1154,10 @@ test("check records every coordinate's occurrences alike in recorded and --all m
   expect(rendered).toContain(
     "Trend for studio-lab (last 2 runs, oldest first; open blocker/major/minor, acknowledged and rejected excluded):",
   );
-  expect(rendered.at(-1)).toMatch(/^Full report: /);
+  expect(rendered.at(-2)).toMatch(/^Full report: /);
+  expect(rendered.at(-1)).toMatch(
+    /^Review findings next to the evidence: idiom report --review /,
+  );
   expect(JSON.parse(JSON.stringify(later)).trend.flow).toBe("studio-lab");
   const stdout: string[] = [];
   const io = {

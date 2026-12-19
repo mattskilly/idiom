@@ -13,13 +13,11 @@ import type {
   FindingCandidate,
 } from "../checks/types.js";
 import type { IdentifiedDecision } from "../decisions/attribution.js";
-import {
-  judgments,
-  readIdentifiedDecisions,
-  ruleRejection,
-} from "../decisions/log.js";
+import { judgments, ruleRejection } from "../decisions/log.js";
+import { readNamedIdentifiedDecisions } from "../decisions/named.js";
 import { severityGateEligible } from "../findings/gate.js";
-import { loadRunTuples, resolveStoredRun } from "../review/artifacts.js";
+import { resolveRun } from "../report/stored-run.js";
+import { loadRunTuples } from "../review/artifacts.js";
 import { findingFingerprintIdentity } from "../review/fingerprint.js";
 import { evaluateRules } from "../rules/index.js";
 import type { Finding } from "../schemas/finding.js";
@@ -291,7 +289,7 @@ export async function explainSilence(options: {
   const stateDirectory = validated.stateProjectDirectory;
   const projectDirectory = validated.projectDirectory;
   // Captures are found beneath the project directory (learn's capture search).
-  const runDirectory = resolveStoredRun(projectDirectory, capture.runId);
+  const { runDirectory } = await resolveRun(projectDirectory, capture.runId);
   let loaded: Awaited<ReturnType<typeof loadRunTuples>>;
   try {
     loaded = await loadRunTuples(validated, flow.flow, runDirectory);
@@ -428,7 +426,7 @@ export async function explainSilence(options: {
       : {}),
   });
   const identities = [identity.fingerprint, ...identity.aliases];
-  const decisions = await readIdentifiedDecisions(
+  const decisions = await readNamedIdentifiedDecisions(
     stateDirectory ?? projectDirectory,
   ).catch(() => []);
   let baseline: { record: BaselineRecord; tupleKey: string } | undefined;

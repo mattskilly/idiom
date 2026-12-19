@@ -6,7 +6,10 @@ import { blockingFindings } from "../src/fix/handoff/blocking.js";
 import { measuredValue, suggestedFix } from "../src/fix/handoff/fix.js";
 import { roundProgress } from "../src/fix/handoff/progress.js";
 import { rankFindingIds } from "../src/fix/handoff/rank.js";
-import { renderSummary } from "../src/fix/handoff/render.js";
+import {
+  renderHandoffMarkdown,
+  renderSummary,
+} from "../src/fix/handoff/render.js";
 import { findingSelector } from "../src/fix/handoff/selector.js";
 import type { HandoffFinding, HandoffRound } from "../src/fix/handoff/types.js";
 import {
@@ -377,6 +380,19 @@ test("renderSummary is at most 15 lines with every field per finding and no raw 
   expect(text).toContain("Fixed and committed: finding-1.");
   expect(text).toContain("idiom-fix-report");
   expect(text).not.toMatch(/[{}]/);
+});
+
+test("the handoff says when a selector had a private route segment redacted", () => {
+  const text = renderHandoffMarkdown(
+    round(0, "repair", [
+      handoffFinding("plain"),
+      handoffFinding("hidden", { selector: ".{setup-stdout:derived}-card" }),
+    ]),
+  );
+  expect(text).toContain("- Selector: `.plain`\n");
+  expect(text).toMatch(
+    /- Selector: `\.\{setup-stdout:derived\}-card` \(redacted: .*will not match the page/,
+  );
 });
 
 test("blockingFindings is the gate's own failing set", () => {

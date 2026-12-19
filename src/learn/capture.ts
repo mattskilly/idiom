@@ -4,7 +4,8 @@ import {
   assertCompleteRun,
   completeRunNames,
 } from "../capture/run-lifecycle.js";
-import { isSimpleRunId, resolveStoredRun } from "../review/artifacts.js";
+import { resolveRun } from "../report/stored-run.js";
+import { isSimpleRunId } from "../review/artifacts.js";
 
 export type StateCapture = {
   runId: string;
@@ -57,7 +58,7 @@ export async function runsToRead(
   from: string | undefined,
 ): Promise<Array<{ runId: string; runDirectory: string }>> {
   if (from !== undefined) {
-    const runDirectory = resolveStoredRun(projectDirectory, from);
+    const { runDirectory } = await resolveRun(projectDirectory, from);
     await assertCompleteRun(runDirectory);
     return [{ runId: from, runDirectory }];
   }

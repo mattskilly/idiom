@@ -15,8 +15,20 @@ export const MAX_STITCH_BYTES = 1024 ** 3;
 
 type ScreenshotOptions = Parameters<Page["screenshot"]>[0];
 
-/** The screenshot allowance per tuple when the state sets none. */
+/** The default screenshot allowance for one shot. */
 export const SCREENSHOT_ALLOWANCE_MS = 30000;
+export const SCREENSHOT_ADDITIONAL_TILE_MS = 30000;
+export const SCREENSHOT_MAX_ALLOWANCE_MS = 120000;
+
+/** Default shared allowance for a positive integer number of actual shots. */
+export function defaultScreenshotAllowanceMs(tileCount: number): number {
+  return Math.min(
+    SCREENSHOT_MAX_ALLOWANCE_MS,
+    SCREENSHOT_ALLOWANCE_MS + SCREENSHOT_ADDITIONAL_TILE_MS * (tileCount - 1),
+  );
+}
+
+export const SCREENSHOT_ALLOWANCE_DESCRIPTION = `Screenshots get a default ${SCREENSHOT_ALLOWANCE_MS} ms for one shot plus ${SCREENSHOT_ADDITIONAL_TILE_MS} ms per additional tile, capped at ${SCREENSHOT_MAX_ALLOWANCE_MS} ms, with one shared allowance across all tiles.`;
 
 /**
  * The least time a screenshot is started with: a viewport shot, an untiled
@@ -126,11 +138,16 @@ export async function captureScreenshot(
     componentRoot?: string | undefined;
   } = {},
 ): Promise<CapturedScreenshot> {
-  const allowance = options?.timeout ?? SCREENSHOT_ALLOWANCE_MS;
-  const minShot = Math.min(SCREENSHOT_MIN_SHOT_MS, allowance);
-  // Set once the page is measured: measuring is not screenshot time, and a
-  // first shot must always start with the whole allowance.
-  let deadline = Number.POSITIVE_INFINITY;
+  let allowance: number;
+  let minShot: number;
+  let deadline: number;
+  // Measuring and strategy selection are not screenshot time. Resolve the
+  // allowance once the actual number of shots is known, then share one deadline.
+  const start = (tileCount: number) => {
+    allowance = options?.timeout ?? defaultScreenshotAllowanceMs(tileCount);
+    minShot = Math.min(SCREENSHOT_MIN_SHOT_MS, allowance);
+    deadline = performance.now() + allowance;
+  };
   const shot = async (
     extra: ScreenshotOptions = {},
     progress?: { done: number; total: number },
@@ -198,7 +215,7 @@ export async function captureScreenshot(
           Math.ceil(root.bottom),
         ),
       );
-      deadline = performance.now() + allowance;
+      start(1);
       return {
         buffer: await shot({
           fullPage: true,
@@ -208,8 +225,8 @@ export async function captureScreenshot(
       };
     }
   }
-  deadline = performance.now() + allowance;
-  if (options?.fullPage !== true)
+  if (options?.fullPage !== true) {
+    start(1);
     return {
       buffer: await shot(),
       geometry: {
@@ -219,6 +236,7 @@ export async function captureScreenshot(
         height: innerHeight,
       },
     };
+  }
   const { width } = size;
   const height = Math.min(size.height, policy.maxFullPageHeight ?? 16000);
   const crop = height < size.height ? { croppedFromHeight: size.height } : {};
@@ -231,16 +249,19 @@ export async function captureScreenshot(
   if (
     Math.ceil(height * scale) <= MAX_SURFACE_PX ||
     width * scale * height * scale * 4 > MAX_STITCH_BYTES
-  )
+  ) {
+    start(1);
     return {
       buffer: await fullShot(),
       geometry: { strategy: "full-page", scale, width, height, ...crop },
     };
+  }
   // Wider than the limit is not tiled horizontally; the spec covers height.
   const tile = tileHeightCss(scale);
   let output: PNG | undefined;
   let tiles = 0;
   const total = Math.ceil(height / tile);
+  start(total);
   for (let y = 0; y < height; y += tile) {
     const image = PNG.sync.read(
       await shot(

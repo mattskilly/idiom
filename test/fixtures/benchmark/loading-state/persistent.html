@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><title>Persistent</title><style>body{font:16px sans-serif;margin:24px}</style></head><body>
+<main><h1>Persistent</h1><button id="load" type="button">Load items</button><ul id="list"></ul><p id="out"></p>
+<button id="one" type="button">One</button><button id="two" type="button">Two</button><button id="three" type="button">Three</button></main>
+<script>
+// Each click leaves the page changed, so the probe restores before the next.
+document.querySelector("#load").addEventListener("click", async () => {
+  const response = await fetch("/api/items");
+  const items = await response.json();
+  document.querySelector("#list").innerHTML = items.map((item) => `<li>${item}</li>`).join("");
+});
+for (const id of ["one", "two", "three"])
+  document.querySelector(`#${id}`).addEventListener("click", () => {
+    document.querySelector("#out").textContent = `Clicked ${id}`;
+  });
+</script></body></html>

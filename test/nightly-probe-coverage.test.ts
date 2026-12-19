@@ -53,3 +53,49 @@ test("nightly prints each flow's coverage line and a warning for advisory condit
   // The exit filter leaves an advisory-only night clean.
   expect(breakingConditions(result().conditions)).toEqual([]);
 });
+
+test("nightly shows a zero-reach flow as unjudged, with its retry and the coverage gap", () => {
+  const lines = renderNightly(
+    result({
+      flows: [
+        {
+          flow: "checkout",
+          status: "checked",
+          newFindings: 0,
+          deferred: true,
+          probeCoverage: {
+            reached: 0,
+            candidates: 98,
+            routesProbed: 0,
+            routes: 3,
+          },
+          probeNotJudged: { candidates: 98 },
+          probeRetry: {
+            waitedMs: 60_000,
+            loadBefore: 24,
+            loadAfter: 18.5,
+            idle: false,
+            threshold: 1.5,
+            coreCount: 8,
+            firstReach: {
+              reached: 0,
+              candidates: 98,
+              routesProbed: 0,
+              routes: 3,
+            },
+            firstLoad: 31,
+            firstRunDirectory: "/runs/first",
+          },
+        },
+      ],
+      conditions: [],
+      conditionOutcomes: [],
+    }),
+  ).split("\n");
+  expect(lines.slice(0, 4)).toEqual([
+    "checkout: 0 new finding(s); unjudged (probe reached nothing)",
+    "  warning: probe coverage: 0% of candidates reached (0 of 3 routes probed at least once)",
+    "  probe waited 60s for an idle host and retried (load 31 → 18.5)",
+    "  coverage gap: not judged: the interaction probe reached none of 98 controls. Fix: waited 60s for an idle host and retried; re-run when the host is idle, or raise checks.probe.flowBudgetMs (or --probe-budget <ms>)",
+  ]);
+});

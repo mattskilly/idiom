@@ -12,6 +12,69 @@
   ],
   "commands": [
     {
+      "path": "approve",
+      "status": "experimental",
+      "arguments": [
+        {
+          "name": "flow",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "state",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "target",
+          "required": false,
+          "variadic": false
+        }
+      ],
+      "options": [
+        {
+          "long": "--all",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--json",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--list",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--reason",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--remove",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        }
+      ]
+    },
+    {
       "path": "baseline",
       "status": "stable",
       "arguments": [],
@@ -740,6 +803,14 @@
           "negate": false
         },
         {
+          "long": "--artifact-url",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
           "long": "--baseline",
           "short": null,
           "takesValue": true,
@@ -936,6 +1007,14 @@
           "short": null,
           "takesValue": true,
           "valueOptional": true,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--summary-md",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
           "mandatory": false,
           "negate": false
         },
@@ -1661,6 +1740,14 @@
           "negate": false
         },
         {
+          "long": "--ci",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
           "long": "--design-review",
           "short": null,
           "takesValue": false,
@@ -1691,6 +1778,15 @@
           "valueOptional": false,
           "mandatory": false,
           "negate": false
+        },
+        {
+          "long": "--from-playwright",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false,
+          "experimental": true
         },
         {
           "long": "--git-hook",
@@ -2404,6 +2500,14 @@
           "negate": false
         },
         {
+          "long": "--list",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
           "long": "--off",
           "short": null,
           "takesValue": false,
@@ -2420,7 +2524,31 @@
           "negate": false
         },
         {
+          "long": "--review",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--shortcuts",
+          "short": null,
+          "takesValue": true,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
           "long": "--show",
+          "short": null,
+          "takesValue": false,
+          "valueOptional": false,
+          "mandatory": false,
+          "negate": false
+        },
+        {
+          "long": "--status",
           "short": null,
           "takesValue": false,
           "valueOptional": false,
@@ -3164,6 +3292,21 @@
   },
   "json": [
     {
+      "id": "approve",
+      "command": "approve",
+      "status": "experimental"
+    },
+    {
+      "id": "approve --list",
+      "command": "approve",
+      "status": "experimental"
+    },
+    {
+      "id": "approve --remove",
+      "command": "approve",
+      "status": "experimental"
+    },
+    {
       "id": "baseline accept",
       "command": "baseline accept",
       "status": "experimental"
@@ -3286,6 +3429,11 @@
               "routes": {
                 "type": "number",
                 "minimum": 0
+              },
+              "slowdown": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 4
               }
             },
             "required": [
@@ -3901,7 +4049,12 @@
                     "toolbar-layout",
                     "invented-content",
                     "component-content",
-                    "a11y-tree-change"
+                    "a11y-tree-change",
+                    "keyboard-trap",
+                    "focus-obscured",
+                    "row-align",
+                    "oversized-control",
+                    "approved-look"
                   ]
                 },
                 "rule": {
@@ -5141,6 +5294,11 @@
                             "routes": {
                               "type": "number",
                               "minimum": 0
+                            },
+                            "slowdown": {
+                              "type": "number",
+                              "minimum": 1,
+                              "maximum": 4
                             }
                           },
                           "required": [
@@ -5756,7 +5914,12 @@
                                   "toolbar-layout",
                                   "invented-content",
                                   "component-content",
-                                  "a11y-tree-change"
+                                  "a11y-tree-change",
+                                  "keyboard-trap",
+                                  "focus-obscured",
+                                  "row-align",
+                                  "oversized-control",
+                                  "approved-look"
                                 ]
                               },
                               "rule": {
@@ -6451,6 +6614,11 @@
               "routes": {
                 "type": "number",
                 "minimum": 0
+              },
+              "slowdown": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 4
               }
             },
             "required": [
@@ -7095,6 +7263,45 @@
                             "type": "array",
                             "items": {
                               "type": "string"
+                            }
+                          },
+                          "suggestions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "flow": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "draft": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id"
+                                  ],
+                                  "additionalProperties": {}
+                                },
+                                "note": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "flow",
+                                "kind",
+                                "label",
+                                "draft"
+                              ],
+                              "additionalProperties": {}
                             }
                           }
                         },
@@ -8412,6 +8619,11 @@
                                 "routes": {
                                   "type": "number",
                                   "minimum": 0
+                                },
+                                "slowdown": {
+                                  "type": "number",
+                                  "minimum": 1,
+                                  "maximum": 4
                                 }
                               },
                               "required": [
@@ -9027,7 +9239,12 @@
                                       "toolbar-layout",
                                       "invented-content",
                                       "component-content",
-                                      "a11y-tree-change"
+                                      "a11y-tree-change",
+                                      "keyboard-trap",
+                                      "focus-obscured",
+                                      "row-align",
+                                      "oversized-control",
+                                      "approved-look"
                                     ]
                                   },
                                   "rule": {
@@ -9722,6 +9939,11 @@
                   "routes": {
                     "type": "number",
                     "minimum": 0
+                  },
+                  "slowdown": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 4
                   }
                 },
                 "required": [
@@ -10200,6 +10422,10 @@
                         "autobuild-implement",
                         "autobuild-code-review",
                         "github",
+                        "ci-gitlab",
+                        "ci-circleci",
+                        "ci-bitbucket",
+                        "ci-generic",
                         "agents",
                         "claude",
                         "cursor",
@@ -10623,6 +10849,45 @@
                       "type": "string"
                     }
                   },
+                  "coverageSuggestions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "flow": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "draft": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id"
+                          ],
+                          "additionalProperties": {}
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "flow",
+                        "kind",
+                        "label",
+                        "draft"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
                   "estimateMs": {
                     "type": "number"
                   },
@@ -10952,6 +11217,10 @@
                                 "autobuild-implement",
                                 "autobuild-code-review",
                                 "github",
+                                "ci-gitlab",
+                                "ci-circleci",
+                                "ci-bitbucket",
+                                "ci-generic",
                                 "agents",
                                 "claude",
                                 "cursor",
@@ -11209,6 +11478,10 @@
                         "autobuild-implement",
                         "autobuild-code-review",
                         "github",
+                        "ci-gitlab",
+                        "ci-circleci",
+                        "ci-bitbucket",
+                        "ci-generic",
                         "agents",
                         "claude",
                         "cursor",
@@ -11852,7 +12125,12 @@
                                 "toolbar-layout",
                                 "invented-content",
                                 "component-content",
-                                "a11y-tree-change"
+                                "a11y-tree-change",
+                                "keyboard-trap",
+                                "focus-obscured",
+                                "row-align",
+                                "oversized-control",
+                                "approved-look"
                               ]
                             },
                             "rule": {
@@ -13192,6 +13470,39 @@
       }
     },
     {
+      "id": "finding-renames",
+      "path": ".idiom/finding-renames.jsonl",
+      "direction": "output",
+      "status": "stable-additive",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^finding-[1-9]\\d*$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^finding-[1-9]\\d*$"
+          },
+          "fingerprint": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "fingerprint"
+        ],
+        "additionalProperties": {}
+      }
+    },
+    {
       "id": "findings",
       "path": "<run directory>/findings.json",
       "direction": "output",
@@ -13565,7 +13876,12 @@
                 "toolbar-layout",
                 "invented-content",
                 "component-content",
-                "a11y-tree-change"
+                "a11y-tree-change",
+                "keyboard-trap",
+                "focus-obscured",
+                "row-align",
+                "oversized-control",
+                "approved-look"
               ]
             },
             "severity": {
@@ -13985,6 +14301,118 @@
                     "appValue",
                     "designSelector",
                     "appSelector"
+                  ],
+                  "additionalProperties": false
+                },
+                "approvedLook": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "control": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "target": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "changed",
+                        "missing",
+                        "ambiguous"
+                      ]
+                    },
+                    "changes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "property": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "part": {
+                            "type": "string"
+                          },
+                          "before": {
+                            "type": "string"
+                          },
+                          "after": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "property",
+                          "before",
+                          "after"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "approvedCrop": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "rect": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number"
+                        },
+                        "height": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "crops": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string",
+                            "enum": [
+                              "Approved",
+                              "Now"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "control",
+                    "target",
+                    "status",
+                    "changes"
                   ],
                   "additionalProperties": false
                 },
@@ -17301,6 +17729,31 @@
                     "storageState": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "source": {
+                      "type": "object",
+                      "properties": {
+                        "playwright": {
+                          "type": "string",
+                          "pattern": "^[^\\s].*:\\d+$"
+                        },
+                        "project": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "test": {
+                          "type": "string",
+                          "pattern": "^[^\\s].*:\\d+$"
+                        },
+                        "testId": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "playwright"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -18051,6 +18504,36 @@
               "hideWebdriver": {
                 "type": "boolean"
               },
+              "textSpacing": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
+              "textResize": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
               "fullPage": {
                 "default": true,
                 "type": "boolean"
@@ -18686,6 +19169,11 @@
                     "maximum": 9007199254740991
                   },
                   "flowBudgetMs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "idleWaitMs": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
@@ -19924,6 +20412,44 @@
                 },
                 "additionalProperties": false
               },
+              "keyboardTrap": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "ignore": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "focusObscured": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "ignore": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
               "lineLength": {
                 "default": {},
                 "type": "object",
@@ -20127,6 +20653,106 @@
                   "enabled": {
                     "default": true,
                     "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "rowAlign": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "tolerance": {
+                    "default": 1,
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 16
+                  }
+                },
+                "additionalProperties": false
+              },
+              "oversizedControl": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "maxHeight": {
+                    "default": 28,
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 96
+                  }
+                },
+                "additionalProperties": false
+              },
+              "approvedLook": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "tolerances": {
+                    "default": {},
+                    "type": "object",
+                    "properties": {
+                      "size": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "fontSize": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "padding": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "gap": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "radius": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "border": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "position": {
+                        "default": 1,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 64
+                      },
+                      "fontWeight": {
+                        "default": 0,
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 900
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": false
@@ -20862,6 +21488,22 @@
             },
             "additionalProperties": false
           },
+          "buildRuns": {
+            "type": "object",
+            "properties": {
+              "keep": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
+          },
           "updateCheck": {
             "type": "boolean"
           },
@@ -21249,7 +21891,12 @@
                         "toolbar-layout",
                         "invented-content",
                         "component-content",
-                        "a11y-tree-change"
+                        "a11y-tree-change",
+                        "keyboard-trap",
+                        "focus-obscured",
+                        "row-align",
+                        "oversized-control",
+                        "approved-look"
                       ]
                     },
                     "flow": {
@@ -21315,6 +21962,79 @@
   "mcp": {
     "interfaceVersion": 1,
     "tools": [
+      {
+        "name": "idiom_approve",
+        "status": "experimental",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Configured flow ID"
+            },
+            "state": {
+              "type": "string",
+              "minLength": 1,
+              "description": "State ID in the flow"
+            },
+            "target": {
+              "description": "CSS selector or accessible name of the control",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "all": {
+              "description": "Every control in the state, one per repeated group",
+              "type": "boolean"
+            },
+            "remove": {
+              "description": "Remove the approval (with all:true, every one in the state)",
+              "type": "boolean"
+            },
+            "reason": {
+              "description": "The person's words approving this look, at least 12 characters, preserved verbatim; required to approve, refused with remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "flow",
+            "state"
+          ],
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": true
+        },
+        "outputStatus": "experimental"
+      },
+      {
+        "name": "idiom_approved",
+        "status": "experimental",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "description": "Only this flow's approvals",
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "outputStatus": "experimental"
+      },
       {
         "name": "idiom_baseline",
         "status": "stable",
@@ -22363,7 +23083,12 @@
                               "toolbar-layout",
                               "invented-content",
                               "component-content",
-                              "a11y-tree-change"
+                              "a11y-tree-change",
+                              "keyboard-trap",
+                              "focus-obscured",
+                              "row-align",
+                              "oversized-control",
+                              "approved-look"
                             ]
                           },
                           "rule": {
@@ -22659,7 +23384,12 @@
                               "toolbar-layout",
                               "invented-content",
                               "component-content",
-                              "a11y-tree-change"
+                              "a11y-tree-change",
+                              "keyboard-trap",
+                              "focus-obscured",
+                              "row-align",
+                              "oversized-control",
+                              "approved-look"
                             ]
                           },
                           "rule": {
@@ -22925,7 +23655,12 @@
                           "toolbar-layout",
                           "invented-content",
                           "component-content",
-                          "a11y-tree-change"
+                          "a11y-tree-change",
+                          "keyboard-trap",
+                          "focus-obscured",
+                          "row-align",
+                          "oversized-control",
+                          "approved-look"
                         ]
                       },
                       "rule": {
@@ -23181,7 +23916,12 @@
                           "toolbar-layout",
                           "invented-content",
                           "component-content",
-                          "a11y-tree-change"
+                          "a11y-tree-change",
+                          "keyboard-trap",
+                          "focus-obscured",
+                          "row-align",
+                          "oversized-control",
+                          "approved-look"
                         ]
                       },
                       "rule": {
@@ -24295,7 +25035,12 @@
                                         "toolbar-layout",
                                         "invented-content",
                                         "component-content",
-                                        "a11y-tree-change"
+                                        "a11y-tree-change",
+                                        "keyboard-trap",
+                                        "focus-obscured",
+                                        "row-align",
+                                        "oversized-control",
+                                        "approved-look"
                                       ]
                                     },
                                     "rule": {
@@ -24591,7 +25336,12 @@
                                         "toolbar-layout",
                                         "invented-content",
                                         "component-content",
-                                        "a11y-tree-change"
+                                        "a11y-tree-change",
+                                        "keyboard-trap",
+                                        "focus-obscured",
+                                        "row-align",
+                                        "oversized-control",
+                                        "approved-look"
                                       ]
                                     },
                                     "rule": {
@@ -24857,7 +25607,12 @@
                                     "toolbar-layout",
                                     "invented-content",
                                     "component-content",
-                                    "a11y-tree-change"
+                                    "a11y-tree-change",
+                                    "keyboard-trap",
+                                    "focus-obscured",
+                                    "row-align",
+                                    "oversized-control",
+                                    "approved-look"
                                   ]
                                 },
                                 "rule": {
@@ -25113,7 +25868,12 @@
                                     "toolbar-layout",
                                     "invented-content",
                                     "component-content",
-                                    "a11y-tree-change"
+                                    "a11y-tree-change",
+                                    "keyboard-trap",
+                                    "focus-obscured",
+                                    "row-align",
+                                    "oversized-control",
+                                    "approved-look"
                                   ]
                                 },
                                 "rule": {
@@ -25705,6 +26465,10 @@
                           "autobuild-implement",
                           "autobuild-code-review",
                           "github",
+                          "ci-gitlab",
+                          "ci-circleci",
+                          "ci-bitbucket",
+                          "ci-generic",
                           "agents",
                           "claude",
                           "cursor",
@@ -26007,6 +26771,89 @@
                 "additionalProperties": {}
               }
             },
+            "liveRunRecovery": {
+              "type": "object",
+              "properties": {
+                "recovered": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "runId": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "stopped",
+                          "other-host-idle"
+                        ]
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "findingCount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "unfinished": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "reportPath": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "runId",
+                      "reason",
+                      "findingCount",
+                      "unfinished"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "failed": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "runId": {
+                        "type": "string"
+                      },
+                      "step": {
+                        "type": "string",
+                        "enum": [
+                          "project",
+                          "scan",
+                          "lock",
+                          "recovery"
+                        ]
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "ledgerUnreadable": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "additionalProperties": {}
+                  }
+                }
+              },
+              "required": [
+                "recovered",
+                "failed"
+              ],
+              "additionalProperties": {}
+            },
             "update": {
               "type": "object",
               "properties": {
@@ -26294,7 +27141,12 @@
                     "toolbar-layout",
                     "invented-content",
                     "component-content",
-                    "a11y-tree-change"
+                    "a11y-tree-change",
+                    "keyboard-trap",
+                    "focus-obscured",
+                    "row-align",
+                    "oversized-control",
+                    "approved-look"
                   ]
                 },
                 "rule": {
@@ -26535,7 +27387,12 @@
                           "toolbar-layout",
                           "invented-content",
                           "component-content",
-                          "a11y-tree-change"
+                          "a11y-tree-change",
+                          "keyboard-trap",
+                          "focus-obscured",
+                          "row-align",
+                          "oversized-control",
+                          "approved-look"
                         ]
                       },
                       "rule": {
@@ -26972,7 +27829,12 @@
                           "toolbar-layout",
                           "invented-content",
                           "component-content",
-                          "a11y-tree-change"
+                          "a11y-tree-change",
+                          "keyboard-trap",
+                          "focus-obscured",
+                          "row-align",
+                          "oversized-control",
+                          "approved-look"
                         ]
                       },
                       "rule": {
@@ -27258,7 +28120,12 @@
                               "toolbar-layout",
                               "invented-content",
                               "component-content",
-                              "a11y-tree-change"
+                              "a11y-tree-change",
+                              "keyboard-trap",
+                              "focus-obscured",
+                              "row-align",
+                              "oversized-control",
+                              "approved-look"
                             ]
                           },
                           "rule": {
@@ -27554,7 +28421,12 @@
                               "toolbar-layout",
                               "invented-content",
                               "component-content",
-                              "a11y-tree-change"
+                              "a11y-tree-change",
+                              "keyboard-trap",
+                              "focus-obscured",
+                              "row-align",
+                              "oversized-control",
+                              "approved-look"
                             ]
                           },
                           "rule": {
@@ -28301,7 +29173,12 @@
                           "toolbar-layout",
                           "invented-content",
                           "component-content",
-                          "a11y-tree-change"
+                          "a11y-tree-change",
+                          "keyboard-trap",
+                          "focus-obscured",
+                          "row-align",
+                          "oversized-control",
+                          "approved-look"
                         ]
                       },
                       "rule": {
@@ -29004,6 +29881,7 @@
     "a11y-tree-change",
     "adjacent-gap",
     "alarm-at-rest",
+    "approved-look",
     "automation-sniffing",
     "band-edges",
     "brief-mismatch",
@@ -29039,6 +29917,7 @@
     "error-state-missing",
     "error-text",
     "field-group",
+    "focus-obscured",
     "focus-return",
     "focus-visible",
     "font-loading",
@@ -29054,6 +29933,7 @@
     "image-distortion",
     "interaction-shift",
     "invented-content",
+    "keyboard-trap",
     "layout-invariants",
     "layout-shift",
     "line-length",
@@ -29073,6 +29953,7 @@
     "opener-cannot-close",
     "orphan-word",
     "overflow-clip",
+    "oversized-control",
     "page-content",
     "parent-selection",
     "popover-dismissal",
@@ -29083,6 +29964,7 @@
     "repeated-row-ornament",
     "responsive-break",
     "retry-blocked",
+    "row-align",
     "scale-conformance",
     "selected-state",
     "selection-outline",
@@ -29119,6 +30001,13 @@
         "mask",
         "probe",
         "state"
+      ]
+    },
+    {
+      "subpath": "./playwright/reporter",
+      "status": "experimental",
+      "exports": [
+        "default"
       ]
     }
   ]

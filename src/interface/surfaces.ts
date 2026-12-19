@@ -24,6 +24,7 @@ import { interactionContractSchema } from "../interaction-contract/schema.js";
 import { mcpOutputContracts } from "../mcp/outputs.js";
 import type { QuickRunResult } from "../quick/run.js";
 import { findingNameRegistrySchema } from "../review/names.js";
+import { renameRecordSchema } from "../review/rename-ledger.js";
 import { decisionLogEntrySchema } from "../schemas/decision.js";
 import { findingCategories, findingSchema } from "../schemas/finding.js";
 import { flowSchema } from "../schemas/flow.js";
@@ -61,6 +62,7 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   "reference remove": "stable",
   design: "stable",
   "design add": "stable",
+  approve: "experimental",
   baseline: "stable",
   "baseline record": "stable",
   "baseline accept": "stable",
@@ -116,12 +118,14 @@ export const commandStatus: Record<string, SurfaceStatus> = {
 /** Package entry points (package.json `exports`) by subpath, as docs/stability.md's entry-point table states them. */
 export const libraryStatus: Record<string, SurfaceStatus> = {
   "./playwright": "experimental",
+  "./playwright/reporter": "experimental",
 };
 
 /** Options on a stable command that are not promised yet: still changing. docs/stability.md names each one in its command's row. */
 export const experimentalOptions: Readonly<Record<string, readonly string[]>> =
   {
     "baseline advance": ["--commit-file", "--fetch", "--wait"],
+    init: ["--from-playwright"],
   };
 
 /** `{ flow?, failure }`, printed by check and baseline record|accept when the run could not happen. */
@@ -161,6 +165,8 @@ const probeReachContract = z.looseObject({
   candidates: z.number().nonnegative(),
   routesProbed: z.number().nonnegative(),
   routes: z.number().nonnegative(),
+  /** The factor the probe's per-control waits were scaled by on a slow host; absent = 1. */
+  slowdown: z.number().min(1).max(4).optional(),
 });
 
 /** A full run's check summary: `idiom check --json` without interfaceVersion. */
@@ -472,6 +478,17 @@ export const checkGateJsonContract = z.union([
               tokens: z.array(z.string()),
               statesWithEvidence: z.number(),
               statesWithoutEvidence: z.array(z.string()),
+              suggestions: z
+                .array(
+                  z.looseObject({
+                    flow: z.string(),
+                    kind: z.string(),
+                    label: z.string(),
+                    draft: z.looseObject({ id: z.string() }),
+                    note: z.string().optional(),
+                  }),
+                )
+                .optional(),
             })
             .optional(),
         })
@@ -886,6 +903,26 @@ export const jsonOutputs: JsonOutput[] = [
     status: "experimental",
   },
   {
+    id: "approve",
+    command: "approve",
+    description:
+      "the recorded approval (file, target, match, selector, looks with crops, replaced, reason when given)",
+    status: "experimental",
+  },
+  {
+    id: "approve --list",
+    command: "approve",
+    description:
+      "approved controls with their viewports and schemes, and reason when recorded",
+    status: "experimental",
+  },
+  {
+    id: "approve --remove",
+    command: "approve",
+    description: "whether the approval was removed, and its file",
+    status: "experimental",
+  },
+  {
     id: "compare",
     command: "compare",
     description: "the run comparison",
@@ -987,6 +1024,8 @@ export const mcpToolStatus: Record<string, SurfaceStatus> = {
   idiom_baseline: "stable",
   idiom_design_add: "experimental",
   idiom_choose: "experimental",
+  idiom_approve: "experimental",
+  idiom_approved: "experimental",
   idiom_learn: "experimental",
   idiom_tickets: "experimental",
   idiom_sweep: "experimental",
@@ -1085,6 +1124,8 @@ export const mcpOutputs: Record<string, McpOutput> = {
   },
   idiom_design_add: { status: "experimental", reason: experimentalTool },
   idiom_choose: { status: "experimental", reason: experimentalTool },
+  idiom_approve: { status: "experimental", reason: experimentalTool },
+  idiom_approved: { status: "experimental", reason: experimentalTool },
   idiom_learn: { status: "experimental", reason: experimentalTool },
   idiom_tickets: { status: "experimental", reason: experimentalTool },
   idiom_sweep: { status: "experimental", reason: experimentalTool },
@@ -1164,6 +1205,13 @@ export const fileFormats: FileFormat[] = [
     direction: "input",
     status: "stable-additive",
     schema: findingNameRegistrySchema,
+  },
+  {
+    id: "finding-renames",
+    path: ".idiom/finding-renames.jsonl",
+    direction: "output",
+    status: "stable-additive",
+    schema: renameRecordSchema,
   },
   {
     id: "findings",

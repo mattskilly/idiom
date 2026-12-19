@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  approvedLookDiscoverySchema,
+  approvedLookObservationSchema,
+} from "../approved/schema.js";
 import { interactionInventorySchema } from "../interaction-contract/schema.js";
 import {
   invariantOriginSchema,
@@ -12,7 +16,12 @@ import {
   livenessArtifactSchema,
   touchReachabilityArtifactSchema,
 } from "./dynamic-schema.js";
-import type { ObservationArtifactV2 } from "./types.js";
+import {
+  type ObservationArtifactV2,
+  PENDING_MAX_PHASES,
+  type PendingPhase,
+  type TextSettingObservation,
+} from "./types.js";
 
 const finite = z.number().finite();
 const dimension = finite.nonnegative();
@@ -1183,6 +1192,11 @@ const probeSchema = z
       .strict()
       .optional(),
     safety: probeSafetySchema.optional(),
+    slowdown: z.number().finite().min(1).max(4).optional(),
+    attribution: z
+      .object({ byInitiator: countSchema, byWindow: countSchema })
+      .strict()
+      .optional(),
     failureReplay: z
       .object({
         mode: z.enum(["status", "network"]),
@@ -1863,6 +1877,66 @@ const raggedRowSchema = z
   })
   .strict();
 
+const rowAlignSchema = z
+  .object({
+    parent: z.string().min(1),
+    rows: z
+      .array(
+        z
+          .object({
+            selector: z.string().min(1),
+            index: z.number().int().min(0),
+            height: dimension,
+            lines: z.number().int().min(1),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(40),
+    slots: z
+      .array(
+        z
+          .object({
+            kind: z.enum([
+              "text",
+              "select",
+              "switch",
+              "checkbox",
+              "button",
+              "swatch",
+            ]),
+            ordinal: z.number().int().min(0),
+            starts: z
+              .array(
+                z
+                  .object({
+                    row: z.number().int().min(0),
+                    control: z.string().min(1),
+                    start: z.number().finite(),
+                  })
+                  .strict(),
+              )
+              .max(40),
+          })
+          .strict(),
+      )
+      .max(12),
+  })
+  .strict();
+
+const oversizedControlSchema = z
+  .object({
+    selector: z.string().min(1),
+    kind: z.enum(["switch", "checkbox", "radio"]),
+    width: dimension,
+    height: dimension,
+    measured: z.enum(["self", "part", "pseudo", "content", "glyph"]),
+    boxHeight: dimension,
+    container: z.string().min(1).optional(),
+    siblingMedian: dimension.optional(),
+  })
+  .strict();
+
 const textOcclusionSchema = z
   .object({
     text: z.string().min(1),
@@ -2312,6 +2386,48 @@ const focusVisibleSchema = z
     proxy: identifier.optional(),
   })
   .strict();
+const namedSelectorSchema = z
+  .object({ selector: identifier, name: z.string() })
+  .strict();
+const keyboardTrapSchema = z
+  .object({
+    elapsedMs: z.number().finite().nonnegative().optional(),
+    container: identifier,
+    name: z.string(),
+    rect: rectSchema,
+    members: z.array(namedSelectorSchema).max(10),
+    size: z.number().int().min(1),
+    outside: z.number().int().min(1),
+    entryTabs: z.number().int().nonnegative(),
+    entryKeys: z.string().min(1).optional(),
+    presses: z.number().int().min(1),
+    escape: z.enum(["no-effect", "stays-inside"]),
+  })
+  .strict();
+const focusFrameNotJudgedSchema = z
+  .object({ selector: identifier, name: z.string(), origin: z.string() })
+  .strict();
+const focusObscuredSchema = z
+  .object({
+    elapsedMs: z.number().finite().nonnegative().optional(),
+    selector: identifier,
+    name: z.string(),
+    rect: rectSchema,
+    tabs: z.number().int().min(1),
+    keys: z.string().min(1).optional(),
+    scroll: z
+      .object({ x: z.number().finite(), y: z.number().finite() })
+      .strict(),
+    coveredBy: z
+      .object({
+        selector: identifier,
+        name: z.string(),
+        position: z.enum(["fixed", "sticky", "absolute"]),
+      })
+      .strict(),
+    samples: z.number().int().min(1),
+  })
+  .strict();
 const selectionOutlineSchema = z
   .object({
     owner: identifier,
@@ -2522,6 +2638,17 @@ const observationArtifactV2Schema = z
     invariants: z.array(invariantObservationSchema).optional(),
     shellVisibility: shellVisibilitySchema.optional(),
     probe: probeSchema.optional(),
+    pendingPhases: z
+      .array(z.lazy((): z.ZodType<PendingPhase> => pendingPhaseSchema))
+      .max(PENDING_MAX_PHASES)
+      .optional(),
+    pendingPhase: z
+      .lazy((): z.ZodType<PendingPhase> => pendingPhaseSchema)
+      .optional(),
+    textSettings: z
+      .array(z.lazy((): z.ZodType<TextSettingObservation> => textSettingSchema))
+      .max(2)
+      .optional(),
     explanations: explanationArtifactSchema.optional(),
     motion: motionArtifactSchema.optional(),
     selectionGroups: z.array(selectionGroupSchema).optional(),
@@ -2611,10 +2738,14 @@ const observationArtifactV2Schema = z
     toolbarLayouts: boundedScan(toolbarLayoutSchema, 30).optional(),
     componentContents: boundedScan(componentContentSchema, 100).optional(),
     a11yTree: a11yTreeSchema.optional(),
+    approvedLooks: z.array(approvedLookObservationSchema).max(200).optional(),
+    approvedLookDiscovery: approvedLookDiscoverySchema.optional(),
     headingRhythms: boundedScan(headingRhythmSchema, 50).optional(),
     typeLegibility: boundedScan(typeLegibilitySchema, 100).optional(),
     numericColumns: boundedScan(numericColumnSchema, 50).optional(),
     raggedRows: boundedScan(raggedRowSchema, 50).optional(),
+    rowAligns: boundedScan(rowAlignSchema, 50).optional(),
+    oversizedControls: boundedScan(oversizedControlSchema, 100).optional(),
     textOcclusions: z.array(textOcclusionSchema).max(50).optional(),
     rowOrnaments: z.array(rowOrnamentSchema).max(100).optional(),
     glyphOverlaps: z.array(glyphOverlapSchema).max(50).optional(),
@@ -2665,6 +2796,9 @@ const observationArtifactV2Schema = z
     fonts: fontObservationSchema.optional(),
     links: geometryScan(linkSchema).optional(),
     focusVisible: geometryScan(focusVisibleSchema).optional(),
+    keyboardTrap: geometryScan(keyboardTrapSchema).optional(),
+    focusObscured: geometryScan(focusObscuredSchema).optional(),
+    focusFramesNotJudged: z.array(focusFrameNotJudgedSchema).optional(),
     selectionOutlines: geometryScan(selectionOutlineSchema).optional(),
     lineLengths: geometryScan(lineLengthSchema).optional(),
     orphanWords: geometryScan(orphanWordSchema).optional(),
@@ -2674,10 +2808,91 @@ const observationArtifactV2Schema = z
   })
   .strict();
 
+/** A nested observation (revealed or pending): no probe, no pending phase. */
 const revealedObservationSchema: z.ZodType<ObservationArtifactV2> =
   observationArtifactV2Schema.omit({
     probe: true,
+    pendingPhases: true,
+    pendingPhase: true,
+    textSettings: true,
   });
+
+const textSettingSchema: z.ZodType<TextSettingObservation> =
+  z.discriminatedUnion("status", [
+    z
+      .object({
+        setting: z.enum(["spacing", "resize"]),
+        status: z.literal("observed"),
+        elapsedMs: z.number().finite().nonnegative(),
+        observation: z.lazy(
+          (): z.ZodType<ObservationArtifactV2> => revealedObservationSchema,
+        ),
+        screenshot: z
+          .string()
+          .regex(/^text-(spacing|resize)\.png$/)
+          .optional(),
+        screenshotReason: z.string().min(1).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        setting: z.enum(["spacing", "resize"]),
+        status: z.literal("unavailable"),
+        elapsedMs: z.number().finite().nonnegative(),
+        reason: z.string().min(1),
+      })
+      .strict(),
+  ]);
+
+const pendingRequestsSchema = z
+  .array(z.object({ method: z.string().min(1), path: z.string() }).strict())
+  .max(60);
+
+const pendingStepFields = {
+  stepIndex: z.number().int().min(1),
+  requests: pendingRequestsSchema,
+  action: z.enum(["click", "press", "fill", "select"]).optional(),
+  selector: z.string().optional(),
+  primary: z.boolean().optional(),
+};
+
+const pendingPhaseSchema: z.ZodType<PendingPhase> = z.discriminatedUnion(
+  "status",
+  [
+    z
+      .object({
+        status: z.literal("observed"),
+        ...pendingStepFields,
+        screenshot: z
+          .string()
+          .regex(/^pending-\d+\.png$/)
+          .optional(),
+        screenshotReason: z.string().min(1).optional(),
+        observation: z.lazy(
+          (): z.ZodType<ObservationArtifactV2> => revealedObservationSchema,
+        ),
+        rest: z
+          .lazy(
+            (): z.ZodType<ObservationArtifactV2> => revealedObservationSchema,
+          )
+          .optional(),
+        restReason: z.string().min(1).optional(),
+        restScreenshot: z
+          .string()
+          .regex(/^pending-\d+-rest\.png$/)
+          .optional(),
+        restScreenshotReason: z.string().min(1).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal("unavailable"),
+        ...pendingStepFields,
+        reason: z.string().min(1),
+      })
+      .strict(),
+  ],
+);
 
 export const observationArtifactSchema = z.discriminatedUnion("version", [
   observationArtifactV1Schema,

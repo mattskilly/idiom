@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -18,6 +19,7 @@ import {
   DIGEST_RECORD_FILE,
   digestRecordSchema,
 } from "../src/digest/record.js";
+import { beginLiveState, openRun } from "../src/playwright/run.js";
 import {
   comparison,
   escapeHtml,
@@ -654,4 +656,29 @@ test("Markdown and HTML order original finding blocks by severity then exact-tar
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
   }
   expect(JSON.stringify(findings)).toBe(original);
+});
+
+test("idiom report first finishes a live run a killed test runner left, and opens it", async () => {
+  const project = await projectFixture();
+  const exited = spawnSync(process.execPath, ["-e", ""]).pid as number;
+  const orphan = await openRun({ cwd: project, pid: exited });
+  await beginLiveState(orphan, "checkout", ["light"]);
+  const launch = vi.fn(async () => undefined);
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  expect(
+    await run(["node", "idiom", "report", "--json", "--project", project], {
+      stdout: (message) => stdout.push(message),
+      stderr: (message) => stderr.push(message),
+      report: { platform: "linux", launch },
+    }),
+  ).toBe(0);
+  // stdout stays the payload; the recovered run is announced on stderr.
+  expect(JSON.parse(stdout.join(""))).toMatchObject({
+    runId: orphan.runId,
+    reportPath: join(orphan.runDirectory, "report.html"),
+  });
+  expect(stderr.join("")).toContain(
+    `Idiom recovered run ${orphan.runId}, left unfinished by a stopped test run: 0 findings · 1 state unfinished: checkout`,
+  );
 });

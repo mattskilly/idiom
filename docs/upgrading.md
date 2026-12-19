@@ -62,6 +62,42 @@ What you must do after moving past each release, newest first. Everything else i
 
 None.
 
+### v0.28.0
+
+- **Upgrade every checkout and CI that reads `.idiom/approved/` before recording an approval with a reason.** `idiom approve --reason` and the MCP `idiom_approve` tool store the person's words with the approval, and an older CLI rejects an approvals file that has them. Approvals made without a reason are unchanged.
+
+- **Recapture, then re-decide findings whose selector held a private route segment.** A slug-like private segment inside a class name, id or attribute value is now redacted in stored selectors, so those findings get a new fingerprint. Decisions recorded against the old, leaked selector no longer match them; re-decide them after recapturing.
+
+- **Re-approve to lock label frames (optional).** Approvals made before this release don't record a label's own frame (border, fill, radius or padding), so a label turned into a pill or card isn't caught for them. Old approvals keep working unchanged. To lock the frame too, run `idiom approve <flow> <state> <control>` again for each; `idiom approve --list` lists them.
+
+- **Recapture to get the right before picture on `from` states' busy-state findings.** Their pending findings now attach the screenshot of the page just before each held step, which only new captures take. Earlier captures keep the source state's screenshot, without a before crop, and say so in coverage.
+
+- **Recapture to get busy-state checks on states without `from`.** `state-jump` now checks those states while their requests are pending, but it needs the screenshot of the page just before each held step, which only new captures take. Earlier captures leave them unchecked, as before.
+
+- **A flow whose interaction probe reaches none of its controls now exits 3 (unjudged) instead of passing.** Probe-dependent rules had nothing to judge, so the flow no longer reads as clean. Before it gives up, `idiom check` waits up to 60 seconds for an idle host and captures once more when host load was recorded. To keep such runs passing with a warning, pass `--deferred warn`. To skip the wait and retry, set `checks.probe.idleWaitMs` to `0` in `.idiom/project.json`; the flow still reads unjudged. An older CLI rejects a project file with `idleWaitMs`.
+
+- **Commit `.idiom/approved/` after `idiom approve`.** Approved looks are read from the checkout under review, the same as decisions, so an uncommitted approval is lost to other branches and to CI. The `approved-look` rule only runs for approved controls, and it compares them from the next capture on. An older CLI rejects a project file that sets `checks.approvedLook`.
+
+- **Recapture for the new `keyboard-trap` and `focus-obscured` rules.** Both are on by default and read the probe pass's focus sweep, so earlier captures report them unavailable until the next capture. To turn either off, set `checks.keyboardTrap.enabled` or `checks.focusObscured.enabled` to `false`; each also takes `ignore` selectors. An older CLI rejects a project file with these keys.
+
+- **Expect new clipping and overlap findings at your widest viewport after you recapture.** Each state is now re-checked under the WCAG 1.4.12 text-spacing override and at 200% text size (WCAG 1.4.4), and what breaks there is reported as a new finding. To scope or turn the passes off, set `"capture": { "textSpacing": false, "textResize": false }` (or a list of viewport names) in `.idiom/project.json`. Runs captured earlier show both settings as not recorded in `idiom coverage --states` until you recapture.
+
+- **Commit `.idiom/finding-renames.jsonl` when it appears.** It records the finding names renamed in runs kept from build worktrees, and appears in the primary checkout the first time one is renamed (or on the next kept build run, for runs an earlier version renamed). Commit it with `decisions.jsonl`: once the kept run is pruned, it is what maps a build's decisions and tickets to their new names. Older CLIs ignore it.
+
+- **On Linux, delete an old `watch.lock` left by a hard-killed watcher.** Locks written by an earlier version do not identify the pid namespace or carry a heartbeat, so Idiom waits instead of taking them over. If a watcher from an earlier version was killed outright (on Linux, or in a container), delete the lock file named in the error before restarting it. A `watch.lock` written by this version clears itself 10 minutes after its watcher stops; other locks clear themselves after their stale age.
+
+- **Runs from build worktrees now take disk space in the primary checkout.** Each finished `idiom check` in a linked worktree is copied to the primary checkout's gitignored `.idiom/reports/.builds/` (the newest 30 from the last 14 days, plus any you decided on). Nothing to do; to keep fewer, set `buildRuns.keep` (or `0` to keep none) in `.idiom/project.json` and commit it, so build branches carry it. An older CLI rejects a project file with `buildRuns`, so upgrade every CLI that reads the project before adding it.
+
+- **Rerun `idiom init --ci <provider>` for a project whose path has a space or shell character.** Earlier recipes wrote that path unquoted, so the job ran a broken gate command. The new recipe quotes it; projects with plain paths get an unchanged recipe.
+
+- **Join a `ci-*` doctor row's `path` with `surfaces.root`.** For an Idiom project in a subdirectory, `idiom doctor --json` now gives the CI recipe rows' `path` relative to the project (`../../.gitlab-ci.yml`), like every other row. A script that joined it with the Git root should join it with `surfaces.root` instead. Projects at the repository root are unaffected.
+
+- **Refresh a GitHub workflow written by `idiom init --wire`.** Its Chromium install step has failed since 0.26.1. Run `idiom init --wire` to rewrite the marked workflow; `idiom doctor` shows it as stale until you do. A hand-written workflow that runs `node_modules/playwright/cli.js` from a separate Idiom install should resolve `playwright/cli.js` from `node_modules/@mattskilly/idiom` instead.
+
+- **`@mattskilly/idiom/playwright` needs `@playwright/test` 1.62 or later.** That is the version Idiom's capture code is tested with. If your project is on an older runner, upgrade it (`npm install -D @playwright/test@latest`, then `npx playwright install chromium`) before upgrading Idiom.
+
+- **Playwright-sourced flows need this version on every CLI that reads them.** `idiom init --from-playwright` writes web states with `source.playwright`, `source.test` and `source.testId` (plus `source.project` for multiple projects). Older CLIs reject these fields. Upgrade local and CI CLIs before committing a proposed flow. If an experimental flow was generated before test IDs were included, rerun discovery to preserve shared-helper checkpoints and generated test cases.
+
 ### v0.27.1
 
 None.

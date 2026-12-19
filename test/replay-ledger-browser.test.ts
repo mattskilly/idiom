@@ -18,6 +18,7 @@ import { buildDeterministicDrafts } from "../src/review/findings.js";
 import { flowSchema } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 /**
  * Replay budget (file-199): three states reached through the same request-
@@ -60,6 +61,7 @@ const flow = flowSchema.parse({
     url: "/",
     steps: [{ action: "click", selector: "#load" }, ...(rest as unknown[])],
     expect: {},
+    loadingSettleMs: STATIC_LOADING_SETTLE_MS,
   })),
 });
 

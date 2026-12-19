@@ -260,7 +260,11 @@ function expectCompleteCatalogue(summary: CheckSummary) {
   expect(new Set(memberIds).size).toBe(memberIds.length);
 }
 
-test.each(benchmarkModes)(
+// Scoped limits sized at 3× or more the time alone (2026-12-06, 11 cores):
+// "retains all seven defects" 49.3 s and "reports none of them" 38.9 s
+// against 180 s; the loading-carousel/ticker pair 37.8 s against 150 s. A
+// busy shared host slows these captures, and 60 s left them no headroom.
+test.concurrent.each(benchmarkModes)(
   "benchmark (%s): retains all seven defects through CLI JSON and all text with measured ranks",
   async (mode) => {
     const retained = new Map<string, ObservationArtifact>();
@@ -469,10 +473,10 @@ test.each(benchmarkModes)(
       await rm(project, { recursive: true, force: true });
     }
   },
-  60_000,
+  180_000,
 );
 
-test.each(benchmarkModes)(
+test.concurrent.each(benchmarkModes)(
   "benchmark (%s): reports none of them, and no new-check noise, after the fix",
   async (mode) => {
     const after = await review("after.html", new Set(), undefined, mode);
@@ -500,7 +504,7 @@ test.each(benchmarkModes)(
       ),
     ).toBe(true);
   },
-  60_000,
+  180_000,
 );
 
 const copyChecks = {
@@ -588,7 +592,7 @@ const copyDefects: Defect[] = [
   },
 ];
 
-test("benchmark: copy, glyph and error-text misses are caught, then clear", async () => {
+test.concurrent("benchmark: copy, glyph and error-text misses are caught, then clear", async () => {
   const before = await reviewFixture(
     browser,
     await fixture("copy-before.html"),
@@ -636,7 +640,7 @@ test("benchmark: copy, glyph and error-text misses are caught, then clear", asyn
   expect(noise).toEqual([]);
 }, 60_000);
 
-test("spacing rhythm ignores rows cut by a scroll container or the fold (#6)", async () => {
+test.concurrent("spacing rhythm ignores rows cut by a scroll container or the fold (#6)", async () => {
   const { readFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
   const html = await readFile(
@@ -653,7 +657,7 @@ test("spacing rhythm ignores rows cut by a scroll container or the fold (#6)", a
   }
 }, 60_000);
 
-test("native selects beside the product's custom selects are flagged; all-native is consistent (#7)", async () => {
+test.concurrent("native selects beside the product's custom selects are flagged; all-native is consistent (#7)", async () => {
   const page = (zoom: string) => `<!doctype html><html><body>
     <style>.combo{display:inline-flex;align-items:center;height:32px;padding:0 10px;border:1px solid #ccc;border-radius:6px;background:#fff}
     select.styled{appearance:none;height:32px;padding:0 10px;border:1px solid #ccc;border-radius:6px;background:#fff}</style>
@@ -696,13 +700,17 @@ test("native selects beside the product's custom selects are flagged; all-native
  * responses and watches what the user would see. Every case is served over
  * HTTP so the fixtures' fetches reach a real (counting) server.
  */
-describe("loading feedback while requests are held", () => {
+describe.concurrent("loading feedback while requests are held", () => {
   let server: LoadingServer;
   beforeAll(async () => {
     server = await startLoadingServer();
   });
   afterAll(async () => {
-    await server.close();
+    try {
+      expect(server.nonGet).toEqual([]);
+    } finally {
+      await server.close();
+    }
   });
   const review = (path: string) =>
     reviewFixture(browser, "", {
@@ -753,7 +761,7 @@ describe("loading feedback while requests are held", () => {
       ]);
       expect(rules(await review(`${name}/after.html`))).toEqual([]);
     },
-    90_000,
+    150_000,
   );
 
   test("an enabled submit sends a duplicate POST, which is blocked; disabling it fixes both", async () => {
@@ -797,7 +805,9 @@ describe("loading feedback while requests are held", () => {
     90_000,
   );
 
-  test("no non-GET request ever reached the server", () => {
+  // Sequential and last, so it runs after the concurrent loading tests; the
+  // afterAll repeats the check so it holds under any test order.
+  test.sequential("no non-GET request ever reached the server", () => {
     expect(server.nonGet).toEqual([]);
   });
 });
@@ -810,7 +820,7 @@ describe("loading feedback while requests are held", () => {
  * the harness default, prefers-reduced-motion: reduce, so the probe's
  * normal-motion confirmation is what finds the snaps.
  */
-describe("everything transitions", () => {
+describe.concurrent("everything transitions", () => {
   let server: Server;
   let origin = "";
   beforeAll(async () => {
@@ -954,7 +964,7 @@ const delayedResults = async (page: import("playwright").Page) => {
   });
 };
 
-test("interaction shift: an in-flow notice pushes the page; an overlay does not", async () => {
+test.concurrent("interaction shift: an in-flow notice pushes the page; an overlay does not", async () => {
   const before = shifts(
     await reviewFixture(
       browser,
@@ -979,7 +989,7 @@ test("interaction shift: an in-flow notice pushes the page; an overlay does not"
   expect(shifts(after)).toEqual([]);
 }, 60_000);
 
-test("interaction shift: results arriving 700ms after the click are a late shift; reserved space is not", async () => {
+test.concurrent("interaction shift: results arriving 700ms after the click are a late shift; reserved space is not", async () => {
   const before = shifts(
     await reviewFixture(
       browser,
@@ -1003,7 +1013,7 @@ test("interaction shift: results arriving 700ms after the click are a late shift
   expect(shifts(after)).toEqual([]);
 }, 60_000);
 
-test("interaction shift: a slow beacon, keepalive fetch and analytics request nothing awaits do not extend the click's window", async () => {
+test.concurrent("interaction shift: a slow beacon, keepalive fetch and analytics request nothing awaits do not extend the click's window", async () => {
   // Non-GET beacons are blocked by the probe policy; the GETs are what would
   // otherwise hold the late-content window open. They are held until the
   // review returns, so a window that waited for them would run to its whole
@@ -1044,7 +1054,7 @@ test("interaction shift: a slow beacon, keepalive fetch and analytics request no
   }
 }, 60_000);
 
-test("interaction shift: real scrollbars remain measured while their findings are withheld", async () => {
+test.concurrent("interaction shift: real scrollbars remain measured while their findings are withheld", async () => {
   // Headless capture has no layout scrollbars, so neither lock can move content.
   for (const version of ["before", "after"]) {
     expect(
@@ -1103,7 +1113,7 @@ test("interaction shift: real scrollbars remain measured while their findings ar
   }
 }, 120_000);
 
-test("interaction shift: staggered late batches report separate jumps; reserved space is clean", async () => {
+test.concurrent("interaction shift: staggered late batches report separate jumps; reserved space is clean", async () => {
   const routes = async (page: import("playwright").Page) => {
     await page.route("http://idiom.test/batch/*", async (route) => {
       const index = Number(
@@ -1138,7 +1148,7 @@ test("interaction shift: staggered late batches report separate jumps; reserved 
   expect(shifts(after)).toEqual([]);
 }, 60_000);
 
-test("interaction shift: a message that snaps in is reported; one that animates open is not", async () => {
+test.concurrent("interaction shift: a message that snaps in is reported; one that animates open is not", async () => {
   const before = shifts(
     await reviewFixture(
       browser,
@@ -1158,7 +1168,7 @@ test("interaction shift: a message that snaps in is reported; one that animates 
   expect(shifts(after)).toEqual([]);
 }, 60_000);
 
-test("layout shift: names the promo that arrived late in load; a reserved slot is clean", async () => {
+test.concurrent("layout shift: names the promo that arrived late in load; a reserved slot is clean", async () => {
   // Served, so the load timeline's init script runs on a real navigation.
   const before = shifts(
     await reviewFixture(
@@ -1184,7 +1194,7 @@ test("layout shift: names the promo that arrived late in load; a reserved slot i
   expect(shifts(after, "layout-shift")).toEqual([]);
 }, 60_000);
 
-test("interaction shift: a panel the click expanded is exempt, an unrelated banner in the same click is not", async () => {
+test.concurrent("interaction shift: a panel the click expanded is exempt, an unrelated banner in the same click is not", async () => {
   const { findings, tuples } = await reviewStates(
     browser,
     [
@@ -1206,7 +1216,7 @@ test("interaction shift: a panel the click expanded is exempt, an unrelated bann
   expect(click?.effectRegion.opened).toBe('aside[aria-label="Inspector"]');
 }, 60_000);
 
-test("interaction shift: scrolling, the effect region, sorting, filtering, overlays, off-screen movement, an expanded panel and inline validation are not shifts", async () => {
+test.concurrent("interaction shift: scrolling, the effect region, sorting, filtering, overlays, off-screen movement, an expanded panel and inline validation are not shifts", async () => {
   for (const name of [
     "scroll",
     "effect-region",
@@ -1228,7 +1238,7 @@ test("interaction shift: scrolling, the effect region, sorting, filtering, overl
   }
 }, 120_000);
 
-describe("design-system questions: repeated off-scale spacing in one context", () => {
+describe.concurrent("design-system questions: repeated off-scale spacing in one context", () => {
   const scales = {
     spacing: [4, 8, 16, 24],
     roles: { control: [".row-control"] },
@@ -1346,7 +1356,7 @@ describe("design-system questions: repeated off-scale spacing in one context", (
   }, 60_000);
 });
 
-describe("failure recovery fixture pairs", () => {
+describe.concurrent("failure recovery fixture pairs", () => {
   let server: LoadingServer;
   beforeAll(async () => {
     server = await startLoadingServer();

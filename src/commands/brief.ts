@@ -3,6 +3,12 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
+import {
+  type ApprovedControlMatch,
+  type ApprovedControlMatcher,
+  approvedControlMatcher,
+  renderApprovedControls,
+} from "../brief/approved-controls.js";
 import { type BriefAsk, briefAsk } from "../brief/ask.js";
 import {
   type ComparableCapture,
@@ -149,8 +155,17 @@ export type BriefTriageRun =
       request: string;
       result: BriefTriageResult;
       stored: StoredTriage;
+      /** Present when the project has approved looks. */
+      approvedControls?: ApprovedControlMatch[];
     }
-  | { mode: "no-model"; triage: ReturnType<typeof noModelTriage> };
+  | {
+      mode: "no-model";
+      triage: ReturnType<typeof noModelTriage>;
+      approvedControls?: ApprovedControlMatch[];
+    };
+
+const approvedField = (matches: ApprovedControlMatch[] | undefined) =>
+  matches === undefined ? {} : { approvedControls: matches };
 
 function noProjectHint(alternative: string) {
   return (error: unknown): never => {
@@ -170,10 +185,26 @@ export async function runBriefTriage(
   options: TriageOptions & {
     request: string;
     noProjectAlternative?: string | undefined;
+    /** A matcher the caller already resolved; null when it found none. */
+    approved?: ApprovedControlMatcher | null | undefined;
   },
 ): Promise<BriefTriageRun> {
   const rubric = await readBriefRubric();
-  if (options.noModel === true)
+  const matches = async (projectDirectory: string | undefined) => {
+    const matcher =
+      options.approved !== undefined
+        ? options.approved
+        : projectDirectory === undefined
+          ? undefined
+          : await approvedControlMatcher(projectDirectory);
+    return matcher ? await matcher(options.request) : undefined;
+  };
+  if (options.noModel === true) {
+    const approvedControls = await matches(
+      await findOptionalProjectDirectory(
+        resolveProjectArgument(options.project, options.cwd),
+      ),
+    );
     return {
       mode: "no-model",
       triage: noModelTriage({
@@ -181,7 +212,9 @@ export async function runBriefTriage(
         request: options.request,
         context: await optionalContext(options),
       }),
+      ...approvedField(approvedControls),
     };
+  }
   const { projectDirectory, project } = await validateProjectConfiguration({
     project: options.project,
     cwd: options.cwd,
@@ -191,6 +224,8 @@ export async function runBriefTriage(
         "pass --no-model to apply the rubric yourself",
     ),
   );
+  // Before the model call, so a broken approved-looks file fails fast.
+  const approvedControls = await matches(projectDirectory);
   const context = await triageContext({
     projectDirectory,
     productFile: project.design.productFile,
@@ -217,21 +252,32 @@ export async function runBriefTriage(
     result,
     now: now(options.dependencies),
   });
-  return { mode: "model", request: options.request, result, stored };
+  return {
+    mode: "model",
+    request: options.request,
+    result,
+    stored,
+    ...approvedField(approvedControls),
+  };
 }
 
 export function triageJson(run: BriefTriageRun): object {
-  if (run.mode === "no-model") return run.triage;
+  if (run.mode === "no-model")
+    return { ...run.triage, ...approvedField(run.approvedControls) };
   return {
     id: run.stored.id,
     verdict: run.result.verdict,
     reason: run.result.reason,
     questions: run.result.questions,
+    ...approvedField(run.approvedControls),
   };
 }
 
 export function renderTriageRun(run: BriefTriageRun): string {
-  if (run.mode === "no-model") return renderNoModelTriage(run.triage);
+  const approved = renderApprovedControls(run.approvedControls);
+  const tail = approved.length === 0 ? [] : ["", ...approved];
+  if (run.mode === "no-model")
+    return [renderNoModelTriage(run.triage), ...tail].join("\n");
   return [
     renderTriage(run.result),
     "",
@@ -239,6 +285,7 @@ export function renderTriageRun(run: BriefTriageRun): string {
     ...(run.result.verdict === "design decision"
       ? [`Next: idiom brief plan ${run.stored.id}`]
       : []),
+    ...tail,
   ].join("\n");
 }
 
@@ -329,6 +376,20 @@ export async function briefGateCommand(
         )
       ).projectDirectory
     : undefined;
+  const matcherProject =
+    projectDirectory ??
+    (await findOptionalProjectDirectory(
+      resolveProjectArgument(options.project, options.cwd),
+    ));
+  const matcher =
+    matcherProject === undefined
+      ? undefined
+      : await approvedControlMatcher(matcherProject);
+  const withApproved = (
+    ticket: GateTicket,
+    matches: ApprovedControlMatch[] | undefined,
+  ): GateTicket =>
+    matches === undefined ? ticket : { ...ticket, approvedControls: matches };
   const results: GateTicket[] = [];
   for (const ticket of tickets) {
     if (ticket.refs.length > 0) {
@@ -339,7 +400,12 @@ export async function briefGateCommand(
             ? ref
             : await resolveLink(projectDirectory as string, ref.slug),
         );
-      results.push(classifyBriefs(ticket.path, briefs));
+      results.push(
+        withApproved(
+          classifyBriefs(ticket.path, briefs),
+          await matcher?.(ticket.text),
+        ),
+      );
       continue;
     }
     try {
@@ -347,11 +413,23 @@ export async function briefGateCommand(
         ...options,
         noModel: false,
         request: ticket.text,
+        approved: matcher ?? null,
       });
       if (run.mode !== "model") throw new Error("unreachable: model triage");
-      results.push(classifyTriage(ticket.path, run.stored.id, run.result));
+      results.push(
+        withApproved(
+          classifyTriage(ticket.path, run.stored.id, run.result),
+          run.approvedControls,
+        ),
+      );
     } catch (error) {
-      results.push(triageFailed(ticket.path, error));
+      // A provider outage must not hide the approved controls.
+      results.push(
+        withApproved(
+          triageFailed(ticket.path, error),
+          await matcher?.(ticket.text),
+        ),
+      );
     }
   }
   return {

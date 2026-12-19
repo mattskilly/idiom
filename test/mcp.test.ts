@@ -51,7 +51,7 @@ const call = (
   args: Record<string, unknown> = {},
 ) => client.callTool({ name, arguments: args }) as Promise<CallToolResult>;
 
-test("uninitialized server advertises exactly twenty-eight described strict schemas and survives tool errors", async () => {
+test("uninitialized server advertises exactly thirty described strict schemas and survives tool errors", async () => {
   const directory = await root();
   const client = await connect({ project: directory });
   expect(client.getServerCapabilities()?.experimental?.idiom).toEqual({
@@ -59,6 +59,8 @@ test("uninitialized server advertises exactly twenty-eight described strict sche
   });
   const { tools } = await client.listTools();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
+    "idiom_approve",
+    "idiom_approved",
     "idiom_baseline",
     "idiom_brief_attach",
     "idiom_brief_decide",
@@ -274,7 +276,7 @@ test.each([
         ? "npx playwright install chromium"
         : "Free the configured port",
     );
-    expect((await client.listTools()).tools).toHaveLength(28);
+    expect((await client.listTools()).tools).toHaveLength(30);
   },
 );
 
@@ -300,6 +302,14 @@ test("a screenshot timeout never gets port or server advice", () => {
     ).content,
   );
   expect(text).toContain("longer than its time allowance");
+  expect(text).toContain(
+    "30000 ms for one shot plus 30000 ms per additional tile",
+  );
+  expect(text).toContain("capped at 120000 ms");
+  expect(text).toContain("one shared allowance across all tiles");
+  expect(text).toContain(
+    "fixed shared allowance with screenshotTimeoutMs per state",
+  );
   expect(text).not.toMatch(/Free the configured port|server settings/);
 });
 
@@ -493,10 +503,54 @@ test("a persistent SDK session cancels active and queued work, closes late launc
   ).toBe(true);
   const error = await call(client, "idiom_flows");
   expect(error.isError).toBe(true);
-  expect((await client.listTools()).tools).toHaveLength(28);
+  expect((await client.listTools()).tools).toHaveLength(30);
   expect(
     await readFile(join(directory, "missing"), "utf8").catch(() => "absent"),
   ).toBe("absent");
+});
+
+test("closing a session waits for a tool call the client gave up on", async () => {
+  let started!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let finished = false;
+  const session = await mcpClient({
+    project: await root(),
+    dependencies: {
+      quick: {
+        // The capture never answers; cancelling it closes the browser,
+        // which the run awaits before the tool call settles.
+        browserLauncher: async () => ({
+          version: "gated",
+          capture: () => {
+            started();
+            return new Promise<never>(() => {});
+          },
+          close: async () => {
+            await gate;
+            finished = true;
+          },
+        }),
+      },
+    },
+  });
+  const timedOut = expect(
+    session.client.callTool(
+      { name: "idiom_quick", arguments: { url: "https://example.com" } },
+      { timeout: 50 },
+    ),
+  ).rejects.toThrow(/timed out/i);
+  await entered;
+  await timedOut;
+  const closed = session.close();
+  setTimeout(open, 20);
+  await closed;
+  expect(finished).toBe(true);
 });
 
 test("context projects configured tokens, rules, craft checks and design law through MCP", async () => {

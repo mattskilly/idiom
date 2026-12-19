@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { Deadline, DeadlineExpired } from "../src/capture/deadline.js";
-import { createFlowProbeBudget } from "../src/capture/probe-budget.js";
+import {
+  createFlowProbeBudget,
+  heldReplayReserveMs,
+  heldReplayStartMinMs,
+  heldReserveHolds,
+  restoreEstimateMs,
+} from "../src/capture/probe-budget.js";
 
 test("flow shares follow assigned work and unfinished states receive refunds", () => {
   const leases = createFlowProbeBudget(1000, [
@@ -116,4 +122,126 @@ test("limit shortens a live deadline, never lengthens it, and is inert after abo
   } finally {
     deadline.dispose();
   }
+});
+
+test("the held-replay reserve leaves the replay's start plus one worst-case click, or nothing when no replay can start", () => {
+  const timing = { delayMs: 1500, controlTimeoutMs: 5000, restoreMs: 0 };
+  const startMin = heldReplayStartMinMs(timing);
+  expect(startMin).toBe(9500);
+  // The slow-machine case: 30% of 40 s (12000) left a click only 2500 ms.
+  expect(
+    heldReplayReserveMs({ ...timing, budgetMs: 40000, waitMs: 1500 }),
+  ).toBe(startMin + 5000 + 1500);
+  const reserve = (budgetMs: number, waitMs: number, failure?: number) =>
+    heldReplayReserveMs({
+      ...timing,
+      budgetMs,
+      waitMs,
+      failureFeedbackWithinMs: failure,
+    });
+  for (const waitMs of [0, 350, 1500])
+    for (const failure of [undefined, 1000]) {
+      // A budget that can start a replay (9500 inclusive) keeps the floor.
+      for (const budgetMs of [9500, 10000, 12000, 40000, 60000, 600000])
+        expect(reserve(budgetMs, waitMs, failure)).toBeGreaterThanOrEqual(
+          startMin + 5000 + waitMs,
+        );
+      // One that can't keeps no reserve: the clicks use all of it. 8000 is
+      // the measured regression (the floor cost 3 of 4 clicks for nothing).
+      for (const budgetMs of [1000, 8000, 9499])
+        expect(reserve(budgetMs, waitMs, failure)).toBe(0);
+    }
+  // Where the old terms already covered it, they still decide.
+  expect(heldReplayReserveMs({ ...timing, budgetMs: 60000, waitMs: 350 })).toBe(
+    18000,
+  );
+  expect(
+    heldReplayReserveMs({ ...timing, budgetMs: 600000, waitMs: 350 }),
+  ).toBe(19000);
+  expect(
+    heldReplayReserveMs({
+      ...timing,
+      budgetMs: 600000,
+      waitMs: 350,
+      failureFeedbackWithinMs: 1000,
+    }),
+  ).toBe(31000);
+});
+
+test("the clicks stop for a held replay only when one will run in the time granted", () => {
+  // Start minimum 9500, floor reserve 14850.
+  const holds = (input: {
+    pending?: boolean;
+    availableMs: number;
+    remainingMs: number;
+    restorePendingMs?: number;
+    restoreMs?: number;
+  }) =>
+    heldReserveHolds({
+      pending: true,
+      restorePendingMs: 0,
+      restoreMs: 0,
+      delayMs: 1500,
+      controlTimeoutMs: 5000,
+      waitMs: 350,
+      ...input,
+    });
+  // A grant below the start minimum, or one setup cut below it, keeps none.
+  expect(holds({ availableMs: 8000, remainingMs: 6000 })).toBe(false);
+  expect(holds({ availableMs: 12000 - 3000, remainingMs: 8000 })).toBe(false);
+  // No replay the held phase will run: no reserve.
+  expect(
+    holds({ pending: false, availableMs: 12000, remainingMs: 10000 }),
+  ).toBe(false);
+  expect(holds({ availableMs: 12000, remainingMs: 10000 })).toBe(true);
+  // Inside the reserve the clicks stop; outside it they go on.
+  expect(holds({ availableMs: 40000, remainingMs: 14000 })).toBe(true);
+  expect(holds({ availableMs: 40000, remainingMs: 30000 })).toBe(false);
+  // Once a replay can no longer start, the clicks keep going.
+  expect(holds({ availableMs: 40000, remainingMs: 9000 })).toBe(false);
+  // A pending restore raises the threshold by its expected cost.
+  expect(
+    holds({ availableMs: 40000, remainingMs: 25000, restorePendingMs: 15000 }),
+  ).toBe(true);
+  expect(holds({ availableMs: 40000, remainingMs: 25000 })).toBe(false);
+  // A replay's own restore counts in its start minimum: with a 2000 ms
+  // restore it needs 11500, so 10000 left can't start one and an 11000 grant
+  // keeps no reserve (both held before, and the replay then timed out).
+  expect(
+    heldReplayStartMinMs({
+      delayMs: 1500,
+      controlTimeoutMs: 5000,
+      restoreMs: 2000,
+    }),
+  ).toBe(11500);
+  expect(
+    holds({ availableMs: 40000, remainingMs: 10000, restoreMs: 2000 }),
+  ).toBe(false);
+  expect(
+    holds({ availableMs: 11000, remainingMs: 10500, restoreMs: 2000 }),
+  ).toBe(false);
+  expect(holds({ availableMs: 11000, remainingMs: 10500 })).toBe(true);
+  // After a first navigation the seed is the measured reach (40 ms), not the
+  // 15 s bound: 24 s left keeps clicking where the old seed stopped it.
+  expect(
+    holds({
+      availableMs: 25000,
+      remainingMs: 24000,
+      restorePendingMs: 40,
+      restoreMs: 40,
+    }),
+  ).toBe(false);
+  expect(
+    holds({ availableMs: 25000, remainingMs: 24000, restorePendingMs: 15000 }),
+  ).toBe(true);
+});
+
+test("the restore estimate is the longest measured restore, seeded from the reach, bounded", () => {
+  const estimate = (longestRestoreMs?: number, reachMs?: number) =>
+    restoreEstimateMs({ restoreBudgetMs: 15000, longestRestoreMs, reachMs });
+  expect(estimate(40, 900)).toBe(40);
+  expect(estimate(undefined, 900)).toBe(900);
+  expect(estimate(undefined, 60000)).toBe(15000);
+  expect(estimate(20000, 900)).toBe(15000);
+  expect(estimate()).toBe(0);
 });

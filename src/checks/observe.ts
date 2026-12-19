@@ -596,17 +596,35 @@ export type ObserveOptions = {
   /**
    * The in-page legibility and layout scans (hidden-at-rest, edge-text,
    * cramped-padding, heading-rhythm, type-legibility, numeric-align,
-   * ragged-row, control-gap, negative-spacing); a scan left out records no
-   * field.
+   * ragged-row, control-gap, negative-spacing, toolbar-layout,
+   * component-content, row-align, oversized-control); a scan left out records
+   * no field.
    */
   legibility?: LegibilityOptions | undefined;
   /** Record `textOcclusions`: text covered by an opaque element above it. */
   textOcclusion?: boolean | undefined;
   /**
+   * Abort between in-page evaluations: once aborted, no further evaluate
+   * starts and the observation rejects with the signal's reason.
+   */
+  signal?: AbortSignal | undefined;
+  /**
    * Record the compact accessibility tree (`a11yTree`), skipping subtrees
    * matching `ignore`. Read by capture/page.ts, not observePage.
    */
   a11yTree?: { ignore: string[] } | undefined;
+  /**
+   * Approved-control targets to resolve and fingerprint (`approvedLooks`).
+   * Read by capture/page.ts, not observePage.
+   */
+  approvedLooks?:
+    | import("../approved/schema.js").ApprovedLookTarget[]
+    | undefined;
+  /**
+   * Discover every approvable control (`approvedLookDiscovery`, for
+   * `idiom approve --all`). Read by capture/page.ts, not observePage.
+   */
+  approveAll?: boolean | undefined;
   /** Regions judged by the empty-state check (resolved at capture time). */
   emptyState?:
     | {
@@ -634,6 +652,7 @@ export async function observePage(
       clientHeight: document.documentElement?.clientHeight ?? 0,
     },
   }));
+  observeOptions.signal?.throwIfAborted();
   if (classifyDocument(snapshot.document.contentType) === "non-html")
     return {
       version: 2,
@@ -651,13 +670,20 @@ export async function observePage(
   const liveness = observeOptions.liveness
     ? await sampleLiveness(page, observeOptions.liveness)
     : undefined;
+  observeOptions.signal?.throwIfAborted();
   // Token values resolve in an isolated page shared by declaration
   // normalization and the element-colour conversion; opened only if needed.
   const tokenSession = createIsolatedTokenSession(page);
   try {
+    const normalized = await normalizeTokenDeclarations(
+      page,
+      tokens,
+      tokenSession,
+    );
+    observeOptions.signal?.throwIfAborted();
     return await observeWithTokens(
       page,
-      await normalizeTokenDeclarations(page, tokens, tokenSession),
+      normalized,
       tokenSession,
       axe,
       masks,
@@ -679,13 +705,19 @@ async function observeWithTokens(
   liveness: Awaited<ReturnType<typeof sampleLiveness>> | undefined,
 ): Promise<ObservationArtifact> {
   const axeHeadingTargets = extractAxeHeadingTargets(axe);
+  const signal = observeOptions.signal;
   await ensureExplanationDom(page);
+  signal?.throwIfAborted();
   await ensureCopyContextDom(page);
+  signal?.throwIfAborted();
   await ensureVisibilityDom(page);
+  signal?.throwIfAborted();
   await ensureAuthoredRuleIndex(page);
+  signal?.throwIfAborted();
   if (observeOptions.frameOrnaments) await ensureFrameOrnamentDom(page);
   if (observeOptions.chromeDefaults) await ensureChromeDefaultsDom(page);
   if (observeOptions.legibility) await ensureLegibilityDom(page);
+  signal?.throwIfAborted();
   const artifact: ObservationArtifact = await page.evaluate(
     async ({
       contractRoleInput,
@@ -1377,7 +1409,9 @@ async function observeWithTokens(
       // screen-reader label has no label to centre.
       const labelInk = (element: Element) => {
         const lines = measureLines(element, visibleTextParent);
-        const text = lines.texts.join("").replace(/\s+/g, " ").trim();
+        // Adjacent blocks stay separate words, so a route segment stays a
+        // whole token for redaction (private-slug + Bold, not private-slugBold).
+        const text = lines.texts.join(" ").replace(/\s+/g, " ").trim();
         if (lines.textRect === undefined || text === "")
           return { text: text.slice(0, 120), lineCount: 0 };
         const glyph =
@@ -10973,6 +11007,7 @@ async function observeWithTokens(
       },
     },
   );
+  signal?.throwIfAborted();
   if (
     artifact.tokens.status === "configured" &&
     artifact.tokens.typedValues !== undefined
@@ -10999,6 +11034,7 @@ async function observeWithTokens(
       ),
     ];
     if (values.length) {
+      signal?.throwIfAborted();
       const converted = await (await tokenSession.get()).evaluate(
         normalizeCssValues,
         values.map((value) => ({ value, kind: "color" as const })),
@@ -11013,6 +11049,7 @@ async function observeWithTokens(
         }
     }
   }
+  signal?.throwIfAborted();
   if (observeOptions.designComparison && artifact.version === 2) {
     const borders = await page.evaluate(
       (selectors) =>
@@ -11035,6 +11072,7 @@ async function observeWithTokens(
     });
   }
 
+  signal?.throwIfAborted();
   if (artifact.version === 2 && observeOptions.visualBlank?.enabled)
     artifact.visualBlank = await inventoryBlankMedia(
       page,

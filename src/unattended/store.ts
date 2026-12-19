@@ -2,18 +2,16 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   access,
-  mkdir,
-  open,
   readFile,
   realpath,
   rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { withFileLock } from "../file-lock.js";
 import { type GitTopology, primaryCheckout } from "../verify/baseline.js";
 import {
   type ClearedScope,
@@ -94,6 +92,43 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /**
+ * The same project directory inside the primary checkout, when this project
+ * is in a linked worktree and the primary checkout is an Idiom project too;
+ * `undefined` in the primary checkout, outside Git, or on any error.
+ */
+export async function primaryProjectDirectory(options: {
+  projectDirectory: string;
+  gitTopology?: GitTopology | undefined;
+}): Promise<string | undefined> {
+  try {
+    const primary = await (options.gitTopology ?? primaryCheckout)(
+      options.projectDirectory,
+    );
+    if (primary === undefined) return undefined;
+    const { stdout } = await execFileAsync(
+      "git",
+      ["rev-parse", "--show-toplevel"],
+      { cwd: options.projectDirectory, encoding: "utf8" },
+    );
+    const top = resolve(stdout.trim());
+    if (resolve(primary) === top) return undefined;
+    const within = relative(
+      top,
+      await realpath(options.projectDirectory).catch(() =>
+        resolve(options.projectDirectory),
+      ),
+    );
+    if (within.startsWith("..")) return undefined;
+    const project = resolve(primary, within);
+    // Only a primary checkout that is an Idiom project too.
+    if (!(await exists(join(project, ".idiom")))) return undefined;
+    return project;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Where conditions live: the primary checkout's gitignored
  * `.idiom/reports/conditions.json`, so `idiom doctor` there sees what gate
  * and verify runs raised inside build worktrees; else this project's own.
@@ -102,33 +137,8 @@ export async function conditionStorePath(options: {
   projectDirectory: string;
   gitTopology?: GitTopology | undefined;
 }): Promise<string> {
-  const local = resolve(options.projectDirectory, STORE);
-  try {
-    const primary = await (options.gitTopology ?? primaryCheckout)(
-      options.projectDirectory,
-    );
-    if (primary === undefined) return local;
-    const { stdout } = await execFileAsync(
-      "git",
-      ["rev-parse", "--show-toplevel"],
-      { cwd: options.projectDirectory, encoding: "utf8" },
-    );
-    const top = resolve(stdout.trim());
-    if (resolve(primary) === top) return local;
-    const within = relative(
-      top,
-      await realpath(options.projectDirectory).catch(() =>
-        resolve(options.projectDirectory),
-      ),
-    );
-    if (within.startsWith("..")) return local;
-    const project = resolve(primary, within);
-    // Only a primary checkout that is an Idiom project too.
-    if (!(await exists(join(project, ".idiom")))) return local;
-    return resolve(project, STORE);
-  } catch {
-    return local;
-  }
+  const project = await primaryProjectDirectory(options);
+  return resolve(project ?? options.projectDirectory, STORE);
 }
 
 export async function readConditions(path: string): Promise<ConditionEntry[]> {
@@ -153,35 +163,12 @@ export async function openConditions(path: string): Promise<ConditionEntry[]> {
     .sort((left, right) => right.lastSeen.localeCompare(left.lastSeen));
 }
 
-async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
-  const lock = `${path}.lock`;
-  await mkdir(dirname(path), { recursive: true });
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  while (true) {
-    try {
-      const handle = await open(lock, "wx");
-      await handle.close();
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const age = await stat(lock).then(
-        (info) => Date.now() - info.mtimeMs,
-        () => 0,
-      );
-      if (age > LOCK_STALE_MS) {
-        await rm(lock, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline)
-        throw new Error(`condition store is locked (${lock})`);
-      await new Promise((done) => setTimeout(done, 25 + Math.random() * 25));
-    }
-  }
-  try {
-    return await work();
-  } finally {
-    await rm(lock, { force: true });
-  }
+function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+  return withFileLock(`${path}.lock`, work, {
+    label: "condition store",
+    waitMs: LOCK_WAIT_MS,
+    staleMs: LOCK_STALE_MS,
+  });
 }
 
 async function writeStore(

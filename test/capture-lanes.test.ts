@@ -125,6 +125,26 @@ test("a lane run reports tuples, timings and probe coordinates in sequential ord
       });
       let inFlight = 0;
       let peak = 0;
+      // One-shot barrier: with lanes, each capture waits until `concurrency`
+      // captures are in flight together, so the peak doesn't depend on host
+      // speed. Once open it stays open, so later captures pass straight through.
+      // A timeout opens it too and is asserted below (throwing here would be
+      // absorbed by runCapture as a tuple failure).
+      let barrierTimedOut = false;
+      let openBarrier = () => {};
+      const barrier =
+        concurrency > 1
+          ? new Promise<void>((resolve) => {
+              const timer = setTimeout(() => {
+                barrierTimedOut = true;
+                resolve();
+              }, 10_000);
+              openBarrier = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+            })
+          : Promise.resolve();
       const result = await runCapture({
         projectDirectory: f.directory,
         project,
@@ -136,7 +156,9 @@ test("a lane run reports tuples, timings and probe coordinates in sequential ord
             capture: async (value: BrowserTuple): Promise<TupleResult> => {
               inFlight += 1;
               peak = Math.max(peak, inFlight);
-              await wait(value.viewport.name === "desktop" ? 20 : 5);
+              if (inFlight >= concurrency) openBarrier();
+              await barrier;
+              await wait(value.viewport.name === "desktop" ? 2 : 0);
               inFlight -= 1;
               return {
                 ok: false,
@@ -164,6 +186,7 @@ test("a lane run reports tuples, timings and probe coordinates in sequential ord
         );
       return {
         peak,
+        barrierTimedOut,
         tuples: order(result.timings?.tuples),
         selected: order(result.scope?.selected),
         executed: order(result.scope?.probe.executed),
@@ -172,6 +195,10 @@ test("a lane run reports tuples, timings and probe coordinates in sequential ord
     const sequential = await run(1);
     const concurrent = await run(3);
     expect(sequential.peak).toBe(1);
+    expect(
+      concurrent.barrierTimedOut,
+      "three captures were never in flight together within 10s",
+    ).toBe(false);
     expect(concurrent.peak).toBe(3);
     expect(sequential.tuples).toHaveLength(8);
     expect(concurrent.tuples).toEqual(sequential.tuples);

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  .row { display: flex; align-items: center; justify-content: space-between; width: 320px; }
+  /* A 44px transparent hit area around a 20px drawn track. */
+  .hit { width: 44px; height: 44px; padding: 12px 4px; border: 0; background: transparent; display: inline-flex; align-items: center; }
+  .track { display: block; width: 36px; height: 20px; border-radius: 10px; background: #2563eb; }
+  .pseudo { position: relative; }
+  .pseudo::before { content: ""; position: absolute; left: 4px; top: 12px; width: 36px; height: 20px; border-radius: 10px; background: #2563eb; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Preferences</h1>
+  <section aria-label="Touch">
+    <div class="row"><span>Sounds</span><button class="hit" role="switch" aria-checked="true" aria-label="Sounds"><span class="track"></span></button></div>
+    <div class="row"><span>Haptics</span><button class="hit" role="switch" aria-checked="false" aria-label="Haptics"><span class="track"></span></button></div>
+    <div class="row"><span>Badges</span><button class="hit pseudo" role="switch" aria-checked="true" aria-label="Badges"></button></div>
+  </section>
+</main>
+</body>
+</html>

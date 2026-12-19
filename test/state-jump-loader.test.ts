@@ -28,12 +28,21 @@ test("metadata from and combination load onto tuples; malformed from is rejected
     },
   ]);
   const runDirectory = join(project, ".idiom", "reports", "run");
+  // Pending and rest screenshots load into their own maps.
+  for (const name of ["pending-2.png", "pending-2-rest.png"])
+    await writeFile(join(runDirectory, "editor", "desktop", name), "png");
   const { tuples } = await loadCaptureRun({
     runDirectory,
     expectedFlow: "studio-lab",
   });
   const byState = new Map(tuples.map((entry) => [entry.state, entry]));
   expect(byState.get("editor")).not.toHaveProperty("from");
+  expect(byState.get("editor")?.pendingScreenshots?.["2"]).toMatch(
+    /editor\/desktop\/pending-2\.png$/,
+  );
+  expect(byState.get("editor")?.pendingRestScreenshots).toEqual({
+    "2": expect.stringMatching(/editor\/desktop\/pending-2-rest\.png$/),
+  });
   expect(byState.get("drawer")?.from).toBe("editor");
   expect(byState.get("editor.panel-wide")).toMatchObject({
     combination: "panel=wide",

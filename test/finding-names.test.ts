@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { initProject } from "../src/commands/init.js";
 import { readDecisionLog } from "../src/decisions/log.js";
 import { RunFailure } from "../src/errors.js";
@@ -645,6 +645,91 @@ describe("finding-name registry", () => {
     ).toMatchObject({ id: "finding-1", idAliases: ["IDM-old"] });
   });
 
+  test("runs kept from build worktrees name recurring findings and continue the numbers", async () => {
+    const keptRun = async (
+      directory: string,
+      runId: string,
+      records: unknown[],
+    ) => {
+      const run = join(directory, ".idiom", "reports", ".builds", runId, runId);
+      await mkdir(run, { recursive: true });
+      await writeFile(join(run, "findings.json"), JSON.stringify(records));
+      return run;
+    };
+    const named = (state: Awaited<ReturnType<typeof loadFindingNames>>) => {
+      const session = new FindingNamingSession(state);
+      const draft = { preserveIdAsAlias: false };
+      return [
+        session.name(finding("draft-new", "new-print"), [], draft).id,
+        session.name(finding("draft-again", "kept-print"), [], draft).id,
+      ];
+    };
+    const primary = await project("idiom-finding-names-primary-");
+    await writeRegistry(primary, [
+      { name: "finding-4", fingerprints: ["local-print"], legacyIds: [] },
+    ]);
+    await keptRun(primary, "run-a", [finding("finding-41", "kept-print")]);
+    const state = await loadFindingNames({ projectDirectory: primary });
+    expect(named(state)).toEqual(["finding-42", "finding-41"]);
+    expect(state.keptConflicts).toBeUndefined();
+    expect(state.divergence).toBeUndefined();
+
+    // From a linked worktree the primary's kept runs count, unless isolated.
+    const worktree = await project("idiom-finding-names-worktree-");
+    const linked = {
+      projectDirectory: worktree,
+      gitTopology: async () => primary,
+    };
+    expect(named(await loadFindingNames(linked))).toEqual([
+      "finding-42",
+      "finding-41",
+    ]);
+    expect(
+      named(await loadFindingNames({ ...linked, isolatedRegistry: true })),
+    ).not.toContain("finding-41");
+
+    // Another build that minted a local name for a different finding is
+    // tallied against its run, never a divergence or a refusal.
+    const clashing = await keptRun(primary, "run-b", [
+      finding("finding-4", "other-print"),
+    ]);
+    const conflicted = await loadFindingNames({ projectDirectory: primary });
+    expect(conflicted.keptConflicts).toEqual([clashing]);
+    expect(conflicted.divergence).toBeUndefined();
+    await persistFindingNames(conflicted);
+    expect(
+      (await loadFindingNames({ projectDirectory: primary })).changed,
+    ).toBe(false);
+
+    // Opted in, each refusing record reports the name it has here instead:
+    // a name taken by another finding, and a fingerprint named differently.
+    const renamedAway = await keptRun(primary, "run-c", [
+      finding("finding-50", "kept-print"),
+    ]);
+    const plain = await loadFindingNames({ projectDirectory: primary });
+    expect(plain.keptConflicts?.sort()).toEqual([clashing, renamedAway]);
+    expect(plain.keptRenames).toBeUndefined();
+    const renaming = await loadFindingNames({
+      projectDirectory: primary,
+      renameKept: true,
+    });
+    expect(renaming.keptConflicts).toBeUndefined();
+    expect(renaming.keptRenames).toEqual([
+      {
+        runDirectory: clashing,
+        from: "finding-4",
+        to: "finding-42",
+        fingerprint: "other-print",
+      },
+      {
+        runDirectory: renamedAway,
+        from: "finding-50",
+        to: "finding-41",
+        fingerprint: "kept-print",
+      },
+    ]);
+  });
+
   test("sorts canonical names numerically before degraded identities", () => {
     expect(
       ["fingerprint-z", "finding-10", "finding-2", "fingerprint-a"].sort(
@@ -769,5 +854,275 @@ describe("malformed tracker tickets during name bootstrap", () => {
 
     expect(state.malformedTickets).toEqual([]);
     expect(state.divergence?.skipped).toBeGreaterThanOrEqual(1);
+  });
+});
+
+test("a build ticket follows its kept run's rename: folded under the new name, then rewritten", async () => {
+  const block = (id: string) =>
+    `\`\`\`idiom:finding\n${JSON.stringify(finding(id, "x"))}\n\`\`\`\n`;
+  const setup = async (registry: Parameters<typeof writeRegistry>[1]) => {
+    const local = await project();
+    await writeRegistry(local, registry);
+    const triage = join(local, ".autobuild", "tickets", "triage");
+    await mkdir(triage, { recursive: true });
+    const ticket = join(triage, "build.md");
+    await writeFile(ticket, `Fix finding-12.\n\n${block("finding-12")}`);
+    return { local, ticket };
+  };
+  const keepRenamed = async (local: string) => {
+    const container = join(local, ".idiom", "reports", ".builds", "run-k");
+    await mkdir(join(container, "run-k"), { recursive: true });
+    await writeFile(
+      join(container, "run-k", "findings.json"),
+      JSON.stringify([finding("finding-15", "x")]),
+    );
+    await writeFile(join(container, "run-k", "report.html"), "");
+    await writeFile(
+      join(container, "build.json"),
+      JSON.stringify({
+        version: 1,
+        runId: "run-k",
+        commit: "abc",
+        worktree: local,
+        keptAt: "2026-12-01T00:00:00.000Z",
+        renames: [{ from: "finding-12", to: "finding-15", fingerprint: "x" }],
+      }),
+    );
+  };
+
+  // The primary gives finding-12 to another finding, finding-15 to this one.
+  const primary = await setup([
+    { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+    { name: "finding-15", fingerprints: ["x"], legacyIds: [] },
+  ]);
+  await expect(
+    loadFindingNames({ projectDirectory: primary.local }),
+  ).rejects.toBeInstanceOf(FindingNameConflict);
+  await keepRenamed(primary.local);
+  const state = await loadFindingNames({ projectDirectory: primary.local });
+  expect(state.ticketRenames).toEqual([
+    {
+      path: primary.ticket,
+      from: "finding-12",
+      to: "finding-15",
+      fingerprint: "x",
+    },
+  ]);
+  await persistFindingNames(state);
+  expect(await readFile(primary.ticket, "utf8")).toBe(
+    `Fix finding-15.\n\n${block("finding-15")}`,
+  );
+  expect(
+    (await loadFindingNames({ projectDirectory: primary.local })).ticketRenames,
+  ).toBeUndefined();
+
+  // The ledger alone, with no kept run left, maps the ticket the same way.
+  const pruned = await setup([
+    { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+    { name: "finding-15", fingerprints: ["x"], legacyIds: [] },
+  ]);
+  await writeLedger(pruned.local, [
+    { from: "finding-12", to: "finding-15", fingerprint: "x" },
+  ]);
+  const ledgered = await loadFindingNames({ projectDirectory: pruned.local });
+  expect(ledgered.ticketRenames).toEqual([
+    {
+      path: pruned.ticket,
+      from: "finding-12",
+      to: "finding-15",
+      fingerprint: "x",
+    },
+  ]);
+  await persistFindingNames(ledgered);
+  expect(await readFile(pruned.ticket, "utf8")).toBe(
+    `Fix finding-15.\n\n${block("finding-15")}`,
+  );
+  expect(
+    (await loadFindingNames({ projectDirectory: pruned.local })).ticketRenames,
+  ).toBeUndefined();
+
+  // Where the old name is still this finding's, the ticket loads as written.
+  const minted = await setup([
+    { name: "finding-12", fingerprints: ["x"], legacyIds: [] },
+  ]);
+  await keepRenamed(minted.local);
+  const own = await loadFindingNames({ projectDirectory: minted.local });
+  expect(own.ticketRenames).toBeUndefined();
+  await persistFindingNames(own);
+  expect(await readFile(minted.ticket, "utf8")).toBe(
+    `Fix finding-12.\n\n${block("finding-12")}`,
+  );
+});
+
+async function writeLedger(
+  directory: string,
+  records: Array<{ from: string; to: string; fingerprint: string }>,
+): Promise<void> {
+  await writeFile(
+    join(directory, ".idiom", "finding-renames.jsonl"),
+    records.map((record) => `${JSON.stringify(record)}\n`).join(""),
+  );
+}
+
+describe("decisions under a build-local name the rename ledger maps", () => {
+  const decide = (directory: string, findingId: string, fingerprint: string) =>
+    writeFile(
+      join(directory, ".idiom", "decisions.jsonl"),
+      `${JSON.stringify({
+        at: "2026-12-01T10:00:00.000Z",
+        commit: "c",
+        findingId,
+        fingerprint,
+        decision: "accept",
+        scope: "instance",
+        actor: "human",
+      })}\n`,
+    );
+  const names = async (directory: string) =>
+    Object.fromEntries(
+      (await loadFindingNames({ projectDirectory: directory })).registry.entries
+        .filter((entry) => entry.fingerprints.includes("x"))
+        .map((entry) => [entry.name, entry.fingerprints]),
+    );
+  const renamed = [{ from: "finding-12", to: "finding-15", fingerprint: "x" }];
+
+  test("fold under the new name, never by the old name another finding holds", async () => {
+    const directory = await project();
+    await writeRegistry(directory, [
+      { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+      { name: "finding-15", fingerprints: ["x"], legacyIds: [] },
+    ]);
+    await decide(directory, "finding-12", "x");
+    await expect(
+      loadFindingNames({ projectDirectory: directory }),
+    ).rejects.toBeInstanceOf(FindingNameConflict);
+    await writeLedger(directory, renamed);
+    expect(await names(directory)).toEqual({ "finding-15": ["x"] });
+
+    // No entry for the new name yet: it is claimed, and 12 stays y's.
+    await writeRegistry(directory, [
+      { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+    ]);
+    expect(await names(directory)).toEqual({ "finding-15": ["x"] });
+
+    // The new name went to yet another finding: x gets a name of its own.
+    await writeRegistry(directory, [
+      { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+      { name: "finding-15", fingerprints: ["z"], legacyIds: [] },
+    ]);
+    expect(await names(directory)).toEqual({ "finding-16": ["x"] });
+  });
+
+  test("the checkout that minted the old name keeps reading it as written", async () => {
+    const directory = await project();
+    await writeRegistry(directory, [
+      { name: "finding-12", fingerprints: ["x"], legacyIds: [] },
+    ]);
+    await decide(directory, "finding-12", "x");
+    await writeLedger(directory, renamed);
+    expect(await names(directory)).toEqual({ "finding-12": ["x"] });
+  });
+
+  test("an isolated worktree still reads the primary's ledger", async () => {
+    const primary = await project("idiom-finding-names-primary-");
+    const worktree = await project("idiom-finding-names-worktree-");
+    await writeRegistry(worktree, [
+      { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+      { name: "finding-15", fingerprints: ["x"], legacyIds: [] },
+    ]);
+    const triage = join(worktree, ".autobuild", "tickets", "triage");
+    await mkdir(triage, { recursive: true });
+    await writeFile(
+      join(triage, "build.md"),
+      `\`\`\`idiom:finding\n${JSON.stringify(finding("finding-12", "x"))}\n\`\`\`\n`,
+    );
+    const load = () =>
+      loadFindingNames({
+        projectDirectory: worktree,
+        gitTopology: async () => primary,
+        isolatedRegistry: true,
+      });
+    await expect(load()).rejects.toBeInstanceOf(FindingNameConflict);
+    await writeLedger(primary, renamed);
+    const state = await load();
+    expect(state.registry.entries.map((entry) => entry.name)).toEqual([
+      "finding-12",
+      "finding-15",
+    ]);
+    // A linked worktree never rewrites its tickets.
+    expect(state.ticketRenames).toBeUndefined();
+  });
+  test("a record that matches another finding by name alone refuses, naming both", async () => {
+    const directory = await project();
+    await writeRegistry(directory, [
+      { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+    ]);
+    await decide(directory, "finding-12", "x");
+    const refusal = await loadFindingNames({ projectDirectory: directory })
+      .then(() => undefined)
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(FindingNameConflict);
+    expect((refusal as Error).message).toMatch(
+      /records finding-12 for fingerprint x, but finding-12 here is another finding \(fingerprint y\)/,
+    );
+    await loadFindingNames({ projectDirectory: directory, renameKept: true });
+
+    await rm(join(directory, ".idiom", "decisions.jsonl"));
+    const triage = join(directory, ".autobuild", "tickets", "triage");
+    await mkdir(triage, { recursive: true });
+    await writeFile(
+      join(triage, "build.md"),
+      `\`\`\`idiom:finding\n${JSON.stringify(finding("finding-12", "x"))}\n\`\`\`\n`,
+    );
+    await expect(
+      loadFindingNames({ projectDirectory: directory }),
+    ).rejects.toThrow(/finding-12 here is another finding \(fingerprint y\)/);
+  });
+
+  test("without a registry, a finding whose fingerprint drifted still folds by name", async () => {
+    const directory = await project();
+    const line = (fingerprint: string) =>
+      `${JSON.stringify({
+        at: "2026-12-01T10:00:00.000Z",
+        commit: "c",
+        findingId: "finding-3",
+        fingerprint,
+        decision: "accept",
+        scope: "instance",
+        actor: "human",
+      })}\n`;
+    await writeFile(
+      join(directory, ".idiom", "decisions.jsonl"),
+      line("a") + line("b"),
+    );
+    expect(
+      (await loadFindingNames({ projectDirectory: directory })).registry
+        .entries,
+    ).toEqual([{ name: "finding-3", fingerprints: ["a", "b"], legacyIds: [] }]);
+  });
+
+  test("an unreadable own ledger warns once and never refuses a load", async () => {
+    const directory = await project();
+    await mkdir(join(directory, ".idiom", "finding-renames.jsonl"));
+    const written: string[] = [];
+    const spy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk));
+        return true;
+      });
+    try {
+      await loadFindingNames({ projectDirectory: directory });
+      await loadFindingNames({ projectDirectory: directory });
+    } finally {
+      spy.mockRestore();
+    }
+    const warnings = written.filter((line) =>
+      line.includes("finding-renames.jsonl"),
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(
+      /^idiom: warning: cannot read finding-rename ledger .*; finding names read without it\n$/,
+    );
   });
 });

@@ -1,3 +1,4 @@
+import { isRedactedSelector } from "../../capture/redaction.js";
 import { keptRound } from "./progress.js";
 import {
   type HandoffFinding,
@@ -30,7 +31,9 @@ function findingSection(finding: HandoffFinding): string[] {
     `## ${finding.rank}. ${finding.id} — ${finding.rule || finding.category} (${finding.severity})`,
     "",
     `- Where: flow ${finding.flow}, ${coordinate(finding)}`,
-    `- Selector: \`${finding.selector}\``,
+    isRedactedSelector(finding.selector)
+      ? `- Selector: \`${finding.selector}\` (redacted: a private route segment was replaced with \`{setup-stdout:<state>}\`, so it will not match the page or source as written; find the element from the crop and the rest of the selector)`
+      : `- Selector: \`${finding.selector}\``,
     `- Measured: ${finding.measured.value === undefined ? "" : `${finding.measured.value} — `}${finding.measured.summary}`,
     `- Rule broken (${sourceLabel[finding.words.source]}, ${finding.words.ref}): "${finding.words.text}"`,
     `- Suggested fix: ${finding.suggestedFix}`,

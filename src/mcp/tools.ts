@@ -24,6 +24,20 @@ import { MAX_TRIAGE_REQUEST_BYTES } from "../brief/triage.js";
 import { selectColorSchemes, selectViewports } from "../capture/resolve.js";
 import type { CaptureDependencies } from "../capture/run.js";
 import {
+  approveAllCommand,
+  approveCommand,
+  approveRequest,
+  checkedApprovalReason,
+  listApprovalsCommand,
+  removeAllApprovalsCommand,
+  removeApprovalCommand,
+  renderApprovalList,
+  renderApprove,
+  renderApproveAll,
+  renderRemove,
+  renderRemoveAll,
+} from "../commands/approve.js";
+import {
   advanceFailed,
   baselineAdvanceCommand,
   baselineRecordCommand,
@@ -108,6 +122,7 @@ import {
 import { interactionTail } from "../quick/interaction.js";
 import { type QuickDependencies, runQuick } from "../quick/run.js";
 import { withRecordNotes } from "../records/unknown.js";
+import { claimKeptRun } from "../report/kept-runs.js";
 import { loadRunTuples } from "../review/artifacts.js";
 import type { CatalogFinding } from "../review/catalog.js";
 import type { ReviewDependencies, ReviewRunResult } from "../review/run.js";
@@ -231,6 +246,41 @@ export function registerIdiomTools(
     root = next;
     evidence = new EvidenceStore(root);
     configured.project = root;
+  };
+  /**
+   * An id to decide: a finding or group only a kept build run holds is
+   * claimed first (renamed into this checkout's names, refused on a
+   * conflict) and decided against that run.
+   */
+  const decisionTarget = async (id: string) => {
+    let found = await evidence.lookup(id);
+    const kept = await evidence.keptOrigin(found.run.runDirectory);
+    if (kept === undefined) return { id, found, options: {} };
+    const { renames, conflict } = await claimKeptRun({
+      projectDirectory: root,
+      runId: kept.runId,
+      runDirectory: kept.runDirectory,
+    });
+    if (conflict !== undefined)
+      throw new IdiomError(
+        `run ${kept.runId} uses finding names this checkout gives to other findings, so it cannot be decided here${conflict.linked ? "; decide it from the primary checkout" : ""}`,
+      );
+    let target = id;
+    if (renames.length > 0) {
+      target = renames.find((item) => item.from === id)?.to ?? id;
+      found = await evidence.reread(found.run.runDirectory, target);
+    }
+    const isGroup = found.run.groups.some((group) => group.id === target);
+    return {
+      id: target,
+      found,
+      options: {
+        additionalReportRoots: [kept.container],
+        ...(isGroup
+          ? { groupRunDirectory: kept.runDirectory }
+          : { occurrenceRunDirectory: kept.runDirectory }),
+      },
+    };
   };
   const capture = (execution: Execution) =>
     execution.capture(dependencies.capture);
@@ -845,6 +895,9 @@ export function registerIdiomTools(
     async ({ flow, from, top }, execution) => {
       if (from !== undefined) {
         const plan = await planFromRun({ ...configured, runId: from, top });
+        // Its evidence stays readable by id, even from a kept build run.
+        if (plan.kind !== "quick")
+          await evidence.rememberRun(plan.runDirectory).catch(() => undefined);
         return result(
           plan.selected.length
             ? `Repair plan from run ${plan.runId}: ${plan.selected.length} finding assignments. Edit application source, then verify as next says.`
@@ -1205,8 +1258,9 @@ export function registerIdiomTools(
         throw new IdiomError(
           "Quick-only evidence cannot record project decisions. Initialize a flow and run idiom_check first.",
         );
-      const found = await evidence.lookup(id);
-      const isGroup = found.run.groups.some((group) => group.id === id);
+      const target = await decisionTarget(id);
+      const { found } = target;
+      const isGroup = found.run.groups.some((group) => group.id === target.id);
       if (acknowledging) {
         if (isGroup)
           throw new IdiomError(
@@ -1215,6 +1269,7 @@ export function registerIdiomTools(
         const output = await decideCommand({
           source: "mcp",
           ...configured,
+          ...target.options,
           finding: found.representative.id,
           ...(decision === "acknowledge"
             ? {
@@ -1236,7 +1291,10 @@ export function registerIdiomTools(
       const output = await decideCommand({
         source: "mcp",
         ...configured,
-        ...(isGroup ? { group: id } : { finding: found.representative.id }),
+        ...target.options,
+        ...(isGroup
+          ? { group: target.id }
+          : { finding: found.representative.id }),
         accept: decision === "accept",
         reject: decision === "reject",
         ...(decision === "reject" ? { scope: "instance" as const } : {}),
@@ -1473,13 +1531,17 @@ export function registerIdiomTools(
         throw new IdiomError(
           "Quick-only evidence cannot record project decisions. Initialize a flow and run idiom_check first.",
         );
-      const found = await evidence.lookup(id);
-      const isGroup = found.run.groups.some((group) => group.id === id);
+      const target = await decisionTarget(id);
+      const { found } = target;
+      const isGroup = found.run.groups.some((group) => group.id === target.id);
       const output = await decideCommand({
         source: "mcp",
         ...configured,
+        ...target.options,
         cwd: root,
-        ...(isGroup ? { group: id } : { finding: found.representative.id }),
+        ...(isGroup
+          ? { group: target.id }
+          : { finding: found.representative.id }),
         choose: reference,
         reason,
         preserveReason: true,
@@ -1488,6 +1550,126 @@ export function registerIdiomTools(
         `Recorded design choice ${reference}. Decision log: ${output.path}`,
         { ...output, choice: reference },
       );
+    },
+  );
+  register(
+    "idiom_approve",
+    "Lock a control's current look as approved, or every control in the state with all:true (one per repeated group), as idiom approve does; later checks report idiom:approved-look when it changes. Needs reason: the person's words approving the look, at least 12 characters, recorded verbatim in .idiom/approved/. Never approve on your own judgment. remove:true deletes the approval (with all:true, every approval in the state). Nothing is written unless every viewport and scheme captured and cropped. Commit the files.",
+    z.strictObject({
+      flow: identifier.describe("Configured flow ID"),
+      state: identifier.describe("State ID in the flow"),
+      target: z
+        .string()
+        .min(1)
+        .max(400)
+        .optional()
+        .describe("CSS selector or accessible name of the control"),
+      all: z
+        .boolean()
+        .optional()
+        .describe("Every control in the state, one per repeated group"),
+      remove: z
+        .boolean()
+        .optional()
+        .describe(
+          "Remove the approval (with all:true, every one in the state)",
+        ),
+      reason: humanReason
+        .optional()
+        .describe(
+          "The person's words approving this look, at least 12 characters, preserved verbatim; required to approve, refused with remove",
+        ),
+    }),
+    false,
+    async ({ flow, state, target, all, remove, reason }, execution) => {
+      if (target !== undefined && all === true)
+        throw new IdiomError("Give target or all:true, not both");
+      if (target === undefined && all !== true)
+        throw new IdiomError(
+          "Give target, or all:true for every control in the state",
+        );
+      if (reason !== undefined && remove === true)
+        throw new IdiomError(
+          "reason is recorded with an approval; remove takes none",
+        );
+      if (remove !== true) checkedApprovalReason(reason ?? "", "reason");
+      const request = approveRequest({
+        flow,
+        state,
+        target,
+        all: all === true,
+        remove: remove === true,
+        reason,
+      });
+      switch (request.kind) {
+        case "approve": {
+          const output = await approveCommand({
+            ...request,
+            reason,
+            ...configured,
+            cwd: root,
+            dependencies: capture(execution),
+          });
+          return result(renderApprove(output).join("\n"), output);
+        }
+        case "approve-all": {
+          const output = await approveAllCommand({
+            ...request,
+            reason,
+            ...configured,
+            cwd: root,
+            dependencies: capture(execution),
+          });
+          return result(renderApproveAll(output).join("\n"), output);
+        }
+        case "remove": {
+          const output = await removeApprovalCommand({
+            ...request,
+            ...configured,
+            cwd: root,
+          });
+          return result(
+            renderRemove(
+              request.flow,
+              request.state,
+              request.target,
+              output,
+            ).join("\n"),
+            output,
+          );
+        }
+        case "remove-all": {
+          const output = await removeAllApprovalsCommand({
+            ...request,
+            ...configured,
+            cwd: root,
+          });
+          return result(
+            renderRemoveAll(request.flow, request.state, output).join("\n"),
+            output,
+          );
+        }
+        default:
+          throw new IdiomError(
+            "idiom_approve does not list; use idiom_approved",
+          );
+      }
+    },
+  );
+  register(
+    "idiom_approved",
+    "List approved looks (flow, state, target, selector, viewports and schemes, approvedAt, and the person's reason when recorded), optionally for one flow; the same as idiom approve --list --json. Read-only; no browser.",
+    z.strictObject({
+      flow: identifier.optional().describe("Only this flow's approvals"),
+    }),
+    true,
+    async ({ flow }) => {
+      const approvals = await listApprovalsCommand({
+        ...configured,
+        cwd: root,
+        flow,
+      });
+      return result(renderApprovalList(approvals).join("\n"), { approvals });
     },
   );
   register(

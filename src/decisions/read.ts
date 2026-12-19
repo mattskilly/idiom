@@ -1,11 +1,11 @@
 import type { Decision } from "../schemas/decision.js";
-import { readDecisionLog } from "./log.js";
+import { readNamedDecisionLog } from "./named.js";
 
 export async function readDecisions(
   projectDirectory: string,
 ): Promise<Decision[]> {
   try {
-    return await readDecisionLog(projectDirectory);
+    return await readNamedDecisionLog(projectDirectory);
   } catch (error) {
     if (error instanceof Error)
       error.message = error.message.replace(

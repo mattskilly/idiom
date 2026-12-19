@@ -76,7 +76,7 @@ export function leftoverServerMessage(leftover: LeftoverServer): string {
     : `Could not stop a ${which}; stop it by hand.`;
 }
 
-/** `ps` with a pinned locale; undefined when the pid is not running. */
+/** `ps` with a pinned locale and time zone; undefined when the pid is not running. */
 export async function inspectProcess(
   pid: number,
 ): Promise<ProcessIdentity | undefined> {
@@ -85,7 +85,11 @@ export async function inspectProcess(
       execFile(
         "ps",
         ["-o", `${field}=`, "-p", String(pid)],
-        { env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 },
+        {
+          // Pinned, so every reader prints the same text for one process.
+          env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+          timeout: 5_000,
+        },
         (error, stdout) => {
           const value = String(stdout ?? "").trim();
           accept(error || value === "" ? undefined : value);

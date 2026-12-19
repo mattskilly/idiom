@@ -502,6 +502,92 @@ test("a change no captured state renders is a loud coverage gap, not a silent pa
   }
 }, 120_000);
 
+test("a coverage gap names the draft state that opens the matching drawer", async () => {
+  const drawer = (text: string) =>
+    `export function SettingsDrawer() { return <aside className="settings-rows">${text}</aside>; }\n`;
+  const f = await changedFixture({
+    ...cardFiles,
+    "components/SettingsDrawer.tsx": drawer("a"),
+    "server.mjs": `import { createServer } from "node:http";
+createServer((req, res) => {
+  res.setHeader("Content-Type", "text/html");
+  res.end(\`<!doctype html><html lang="en"><title>Drawer</title><body><main><h1>\${req.url}</h1><button type="button" aria-expanded="false" aria-controls="settings-drawer">Settings</button><aside id="settings-drawer" hidden><a href="#rows">Rows</a><p>Row alignment</p></aside></main></body></html>\`);
+}).listen(Number(process.env.PORT), "127.0.0.1");
+`,
+  });
+  try {
+    const path = join(f.directory, ".idiom/project.json");
+    const project = JSON.parse(await readFile(path, "utf8"));
+    project.server.start = fixtureCommand(join(f.directory, "server.mjs"));
+    await writeFile(path, JSON.stringify(project));
+    await f.commit("drawer server");
+    const seed = await cli(f.directory, ["site", "--fail-on", "never"]);
+    expect(seed.status, seed.err).toBe(0);
+    await f.commit("seed");
+    await f.write("components/SettingsDrawer.tsx", drawer("b"));
+
+    const coverage: string[] = [];
+    await run(
+      [
+        "node",
+        "idiom",
+        "--project",
+        f.directory,
+        "coverage",
+        "--states",
+        "--json",
+      ],
+      { stdout: (value) => coverage.push(value), stderr: () => {} },
+    );
+    const unrevealed = JSON.parse(coverage.join("\n")).flows[0].surfaces
+      .unrevealed as Array<{ kind: string; suggestion: { id: string } }>;
+    const expected = unrevealed.find((entry) => entry.kind === "disclosure");
+    expect(expected).toBeDefined();
+    const draft = expected?.suggestion;
+
+    const json = await cli(f.directory, ["--gate", "--plan-only", "--json"]);
+    expect(json.status, json.err).toBe(0);
+    const suggestions = JSON.parse(json.out).gate.plan.coverageGap.suggestions;
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0]).toMatchObject({ flow: "site", kind: "disclosure" });
+    expect(suggestions[0].draft).toEqual(draft);
+
+    const text = await cli(f.directory, ["--gate", "--plan-only"]);
+    expect(text.out).toContain(`suggested: add state "${draft?.id}"`);
+    expect(text.out).toContain(
+      `site: add to "states": ${JSON.stringify(draft)}`,
+    );
+
+    const doctor = async (json: boolean) => {
+      const out: string[] = [];
+      await run(
+        [
+          "node",
+          "idiom",
+          "--project",
+          f.directory,
+          "doctor",
+          "--gate",
+          ...(json ? ["--json"] : []),
+        ],
+        { stdout: (value) => out.push(value), stderr: () => {} },
+      );
+      return out.join("\n");
+    };
+    expect(await doctor(false)).toContain(
+      `Suggested states:\n  site: add to "states": ${JSON.stringify(draft)}`,
+    );
+    const report = JSON.parse(await doctor(true));
+    expect(
+      report.problems.find(
+        (problem: { kind: string }) => problem.kind === "not-covered",
+      )?.fix,
+    ).toMatch(new RegExp(`^add state "${draft?.id}" to flow site `));
+  } finally {
+    await f.cleanup();
+  }
+}, 120_000);
+
 test("a component-only change the captures cannot name is unconfirmed, not a coverage gap", async () => {
   const card = (text: string) =>
     `import { cn } from '../lib/cn';\nexport function Card({ className }: { className?: string }) {\n  return <div className={cn('card', className)}>${text}</div>;\n}\n`;

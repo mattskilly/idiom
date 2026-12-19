@@ -1,6 +1,8 @@
 import { availableParallelism } from "node:os";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
+import { freeCores } from "./test/support/host-load.js";
 import {
+  fileConcurrency,
   heavyForks,
   suiteExclude,
   suiteInclude,
@@ -21,18 +23,29 @@ const signalGuard = [
   "./test/support/autobuild-env-setup.ts",
 ];
 
+// Sampled once when the config loads, so the fork cap reflects the cores a
+// sibling suite or build has left free rather than the machine's core count.
+export const suiteHost = { cores: availableParallelism(), free: freeCores() };
+
 // One run, two pools. Reviewed pure unit files (test/support/suite-groups.ts)
 // use Vitest's normal thread parallelism. Every other file, including any new
 // one, starts Chromium, a built CLI, a fixture server or a child Idiom process
-// and shares a bounded set of forks. Vitest 3 reads pool capacities from the
-// root only, which is why the cap is here rather than on the heavy project.
-// Both projects exclude autobuild's linked worktrees under .autobuild/, which
-// carry their own copy of the suite.
+// and shares a bounded set of forks sized to the free cores (heavyForks).
+// Vitest 3 reads pool capacities from the root only, which is why the cap is
+// here rather than on the heavy project. The duration reporter fails a run
+// when a heavy file exceeds its time budget (fileBudgetSeconds, slowFiles);
+// it is named by path so this config's imports stay free of child_process.
+// Both projects exclude Autobuild's linked worktrees under .autobuild/ and
+// phase scratch under .ab/, which can contain standalone Playwright specs.
 export const suiteConfig = {
   test: {
     globalSetup: ["./test/support/signal-guard-global.ts"],
+    reporters: ["default", "./test/support/duration-reporter.ts"],
     poolOptions: {
-      forks: { minForks: 1, maxForks: heavyForks(availableParallelism()) },
+      forks: {
+        minForks: 1,
+        maxForks: heavyForks(suiteHost.cores, suiteHost.free),
+      },
     },
     projects: [
       {
@@ -57,6 +70,8 @@ export const suiteConfig = {
           include: suiteInclude,
           exclude: [...suiteExclude, ...unitFiles],
           setupFiles: signalGuard,
+          // Bounds tests a heavy file marks concurrent (fileConcurrency).
+          maxConcurrency: fileConcurrency,
           // Unattended runs never file into this repo's real tracker, and
           // no test reports to the maintainers unless it injects its own env.
           env: { IDIOM_UNATTENDED_TRACKER: "off", IDIOM_NO_REPORT: "1", IDIOM_NO_BROWSER_INSTALL: "1" },

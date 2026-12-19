@@ -15,6 +15,7 @@ import { flowSchema } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
 import { fixture } from "./benchmark-support.js";
 import { fixtureCommand } from "./support/fixture-server.js";
+import { STATIC_LOADING_SETTLE_MS } from "./support/static-fixture.js";
 
 async function files(directory: string, prefix = ""): Promise<string[]> {
   const entries = await readdir(join(directory, prefix), {
@@ -46,6 +47,8 @@ function withoutTiming(value: unknown): unknown {
               "timings",
               "elapsedMs",
               "observedMs",
+              // The probe's measured page slowdown is wall-clock too.
+              "slowdown",
               // Run lifecycle identity differs per run.
               "runId",
               "owner",
@@ -93,6 +96,7 @@ test("capture lanes preserve benchmark evidence, screenshots and finding fingerp
           description: "Editor",
           url: "/",
           expect: { status: 200 },
+          loadingSettleMs: STATIC_LOADING_SETTLE_MS,
         },
       ],
     });
@@ -179,7 +183,8 @@ test("capture lanes preserve benchmark evidence, screenshots and finding fingerp
     const sequential = await run(1);
     const concurrent = await run(4);
     expect(concurrent.artifacts).toEqual(sequential.artifacts);
-    expect(Object.keys(concurrent.screenshots)).toHaveLength(4);
+    // Four state screenshots, plus text-spacing/text-resize at the widest viewport.
+    expect(Object.keys(concurrent.screenshots)).toHaveLength(8);
     expect(concurrent.screenshots).toEqual(sequential.screenshots);
     expect(concurrent.fingerprints).toEqual(sequential.fingerprints);
   } finally {

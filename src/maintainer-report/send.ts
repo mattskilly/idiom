@@ -29,25 +29,48 @@ export type SendOptions = {
   deadlineMs?: number | undefined;
 };
 
-const since = (value: string | undefined, now: number) =>
-  value === undefined ? Infinity : now - Date.parse(value);
+/**
+ * When the daily window (and the retry backoff) next lets a send start: the
+ * later of a day after the last success and, when an attempt failed since,
+ * an hour after that attempt.
+ */
+export function nextSendAt(state: QueueState): number {
+  const sent =
+    state.lastSentAt === undefined ? -Infinity : Date.parse(state.lastSentAt);
+  const attempted =
+    state.lastAttemptAt === undefined
+      ? -Infinity
+      : Date.parse(state.lastAttemptAt);
+  const daily = sent + REPORT_SEND_EVERY_MS;
+  // A failed attempt newer than the last success waits out the backoff.
+  return attempted > sent
+    ? Math.max(daily, attempted + REPORT_RETRY_AFTER_MS)
+    : daily;
+}
 
 /** Whether the daily window (and the retry backoff) lets a send start. */
 export function sendDue(state: QueueState, now: number): boolean {
-  if (since(state.lastSentAt, now) < REPORT_SEND_EVERY_MS) return false;
-  const attempted = since(state.lastAttemptAt, now);
-  // A failed attempt newer than the last success waits out the backoff.
-  if (
-    attempted < REPORT_RETRY_AFTER_MS &&
-    attempted < since(state.lastSentAt, now)
-  )
-    return false;
-  return true;
+  return nextSendAt(state) <= now;
+}
+
+class Refused extends Error {
+  constructor(readonly status: number) {
+    super(`report refused: ${status}`);
+  }
+}
+
+function failureReason(error: unknown, signal: AbortSignal): string {
+  if (error instanceof Refused) return `refused ${error.status}`;
+  if (signal.aborted) return "timeout";
+  return "network";
 }
 
 /**
  * Sends the queue, oldest first. Never throws and never writes to stdio: a
- * refused, failed or slow send leaves the queue for next time.
+ * refused, failed or slow send leaves the queue for next time, and records
+ * why in the queue state as a fixed reason class (`idiom report --status`).
+ * Before the first request the state says `aborted at exit`, so a process
+ * that ends mid-send still leaves a trace; a finished send replaces it.
  */
 export async function sendQueued(options: SendOptions): Promise<void> {
   try {
@@ -62,21 +85,51 @@ export async function sendQueued(options: SendOptions): Promise<void> {
       // Re-read under the lock: another process may have just sent.
       let state = await readQueueState(directory);
       if (!options.force && !sendDue(state, now())) return;
-      const signal = AbortSignal.timeout(
-        options.deadlineMs ?? REPORT_SEND_DEADLINE_MS,
-      );
+      const fail = (reason: string) => {
+        const at = new Date(now()).toISOString();
+        return writeQueueState(directory, {
+          ...state,
+          lastAttemptAt: at,
+          lastFailure: { at, reason },
+        });
+      };
+      let built: Awaited<ReturnType<typeof buildReportDocuments>>;
       try {
         const entries = await readQueue(directory);
-        const { documents, invalid } = await buildReportDocuments({
+        built = await buildReportDocuments({
           projectDirectory: options.projectDirectory,
           id: consent.id as string,
           entries,
           state,
           now: now(),
         });
-        await removeEntries(directory, invalid);
-        for (const document of documents) {
+        await removeEntries(directory, built.invalid);
+      } catch {
+        await fail("invalid");
+        return;
+      }
+      if (built.documents.length === 0) return;
+      const signal = AbortSignal.timeout(
+        options.deadlineMs ?? REPORT_SEND_DEADLINE_MS,
+      );
+      const attemptAt = new Date(now()).toISOString();
+      const provisional = {
+        at: attemptAt,
+        reason: "aborted at exit",
+      } as const;
+      // `state` stays the real record: the last *real* failure, if any.
+      state = { ...state, lastAttemptAt: attemptAt };
+      await writeQueueState(directory, { ...state, lastFailure: provisional });
+      try {
+        for (const [index, document] of built.documents.entries()) {
           signal.throwIfAborted();
+          let body: string;
+          try {
+            body = JSON.stringify(document.report);
+          } catch {
+            await fail("invalid");
+            return;
+          }
           const response = await options.fetch(
             options.endpoint ?? REPORT_ENDPOINT,
             {
@@ -85,26 +138,26 @@ export async function sendQueued(options: SendOptions): Promise<void> {
                 "content-type": "application/json",
                 "user-agent": `idiom/${IDIOM_VERSION}`,
               },
-              body: JSON.stringify(document.report),
+              body,
               signal,
             },
           );
           await response.body?.cancel().catch(() => undefined);
-          if (!response.ok)
-            throw new Error(`report refused: ${response.status}`);
+          if (!response.ok) throw new Refused(response.status);
           await removeEntries(directory, document.files);
           state = {
             ...state,
             ...document.state,
             lastSentAt: new Date(now()).toISOString(),
           };
-          await writeQueueState(directory, state);
+          const more = index < built.documents.length - 1;
+          await writeQueueState(
+            directory,
+            more ? { ...state, lastFailure: provisional } : state,
+          );
         }
-      } catch {
-        await writeQueueState(directory, {
-          ...state,
-          lastAttemptAt: new Date(now()).toISOString(),
-        });
+      } catch (error) {
+        await fail(failureReason(error, signal));
       }
     });
   } catch {}

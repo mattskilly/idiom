@@ -2408,6 +2408,43 @@ test("baseline discovery searches an injected primary checkout and rejects ambig
   ).rejects.toThrow("found 2 baseline captures");
 });
 
+test("--against finds a run kept in the primary checkout, after this checkout's own", async () => {
+  const current = await mkdtemp(join(tmpdir(), "idiom-against-current-"));
+  const primary = await mkdtemp(join(tmpdir(), "idiom-against-primary-"));
+  directories.push(current, primary);
+  const container = join(primary, ".idiom", "reports", ".builds", "kept-run");
+  const run = join(container, "kept-run");
+  await mkdir(run, { recursive: true });
+  await writeFile(join(run, "findings.json"), JSON.stringify([finding()]));
+  await writeFile(join(run, "report.html"), "<html></html>");
+  await writeFile(
+    join(container, "build.json"),
+    JSON.stringify({
+      version: 1,
+      runId: "kept-run",
+      commit: "abc",
+      worktree: current,
+      keptAt: "2026-12-01T09:00:00.000Z",
+    }),
+  );
+  const options = {
+    projectDirectory: current,
+    findings: [finding()],
+    against: "kept-run",
+    gitTopology: async () => primary,
+  };
+  await expect(resolveBaseline(options)).resolves.toMatchObject({
+    runDirectory: run,
+  });
+  // In the build worktree that made it, its own copy wins.
+  const own = join(current, ".idiom", "reports", "kept-run");
+  await mkdir(own, { recursive: true });
+  await writeFile(join(own, "findings.json"), JSON.stringify([finding()]));
+  await expect(resolveBaseline(options)).resolves.toMatchObject({
+    runDirectory: own,
+  });
+});
+
 test("a canonical ticket identity resolves an untouched legacy baseline by alias", async () => {
   const directory = await mkdtemp(join(tmpdir(), "idiom-baseline-alias-"));
   directories.push(directory);

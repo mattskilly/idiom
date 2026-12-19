@@ -21,7 +21,7 @@ import { conditionStorePath } from "../unattended/store.js";
  */
 
 export const REPORT_QUEUE_CAP = 100;
-const LOCK_STALE_MS = 60_000;
+export const LOCK_STALE_MS = 60_000;
 const ENTRY = /^entry-\d{15}-[a-f0-9]{6}\.json$/;
 
 export type QueueEntry =
@@ -34,7 +34,19 @@ export type QueueState = {
   lastScorecardAt?: string | undefined;
   /** `recordedAt` of the newest miss already sent. */
   missesThrough?: string | undefined;
+  /** The last failed send: when, and a fixed reason class. */
+  lastFailure?: ReportFailure | undefined;
 };
+
+/**
+ * Why a send failed, from a fixed set so no URL, message or payload can ever
+ * land in the state: `refused <status>` (a non-2xx answer), `timeout` (the
+ * send deadline passed), `network` (fetch threw), `invalid` (the report could
+ * not be built) and `aborted at exit` (the process ended mid-send).
+ */
+export type ReportFailure = { at: string; reason: string };
+export const REPORT_FAILURE_REASON =
+  /^(refused \d{3}|timeout|network|invalid|aborted at exit)$/;
 
 /** `<primary checkout>/.idiom/cache/reports`, else this project's own. */
 export async function reportQueueDirectory(
@@ -143,6 +155,14 @@ export async function readQueueState(directory: string): Promise<QueueState> {
       const value = stamp(raw?.[key]);
       if (value !== undefined) state[key] = value;
     }
+    const failure = raw?.lastFailure as Record<string, unknown> | undefined;
+    const at = stamp(failure?.at);
+    if (
+      at !== undefined &&
+      typeof failure?.reason === "string" &&
+      REPORT_FAILURE_REASON.test(failure.reason)
+    )
+      state.lastFailure = { at, reason: failure.reason };
     return state;
   } catch {
     return {};
@@ -188,6 +208,25 @@ export async function withSendLock<T>(
   } finally {
     await rm(lock, { force: true }).catch(() => undefined);
   }
+}
+
+/** Whether a send holds a fresh lock right now. */
+export async function sendLockHeld(
+  directory: string,
+  now = Date.now(),
+): Promise<boolean> {
+  try {
+    const { mtimeMs } = await stat(join(directory, "send.lock"));
+    return now - mtimeMs < LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** When an entry was queued, from its filename stamp (ms × 100 + sequence). */
+export function queuedAt(file: string): number | undefined {
+  const match = /^entry-(\d{15})-/.exec(file);
+  return match === null ? undefined : Math.floor(Number(match[1]) / 100);
 }
 
 /** `idiom report --off`: nothing waits to be sent. */

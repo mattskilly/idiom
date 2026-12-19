@@ -211,6 +211,11 @@ export function accumulateProbeRound(
         }
       : {}),
     results,
+    ...(previous.slowdown !== undefined || next.slowdown !== undefined
+      ? {
+          slowdown: Math.max(previous.slowdown ?? 1, next.slowdown ?? 1),
+        }
+      : {}),
     ...(selection ? { selectionTrials: selection } : {}),
     ...(explanations ? { explanations } : {}),
     ...(previous.candidates ? {} : { candidates: next.candidates }),

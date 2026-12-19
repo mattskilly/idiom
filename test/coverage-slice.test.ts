@@ -111,6 +111,9 @@ function rich(): ObservationArtifactV2[] {
         { selector: "#grid", kind: "grid", name: "Grid", items: 4 },
       ],
       assumedContent: [{ selector: "#hero", text: "Lorem ipsum" }],
+      focusFramesNotJudged: [
+        { selector: "#map", name: "Map", origin: "https://maps.example" },
+      ],
       probe: {
         status: "partial",
         stateReachTimeout: { kind: "readiness", timeoutMs: 5000 },
@@ -196,6 +199,9 @@ test("coverage over sliced observations equals coverage over the full ones", () 
   expect(full.assumedContent).toBeDefined();
   expect(full.runDiagnostics?.join()).toContain("cropped");
   expect(full.limitations.join()).toContain('Component "dot"');
+  expect(full.limitations).toContain(
+    "The focus sweep did not judge controls inside 1 cross-origin iframe: #map (https://maps.example, state a); focus-visible, keyboard-trap and focus-obscured do not cover them.",
+  );
   const sliced = coverage(true);
   expect(sliced).toEqual(full);
   expect(renderCoverageMarkdown(sliced)).toBe(renderCoverageMarkdown(full));
@@ -214,4 +220,39 @@ test("a slice drops the heavy arrays", () => {
   expect(JSON.stringify(coverageObservations(a)).length).toBeLessThan(
     256 * 1024,
   );
+});
+
+test("frames the focus sweep skipped make one Limitations line per flow", () => {
+  const frames = (...selectors: string[]) =>
+    observation([], {
+      focusFramesNotJudged: selectors.map((selector) => ({
+        selector,
+        name: selector,
+        origin: "https://x.example",
+      })),
+    });
+  const lines = (states: Record<string, ObservationArtifactV2[]>) =>
+    buildReviewCoverage({
+      flow,
+      project,
+      commit: "abc",
+      tuples: Object.entries(states).flatMap(([state, captures]) =>
+        captures.map((observations) => ({
+          state,
+          viewport: "desktop",
+          mismatches: [],
+          observations,
+        })),
+      ),
+    }).limitations.filter((line) => line.startsWith("The focus sweep"));
+  expect(
+    lines({ a: [frames("#map"), frames("#map")], b: [frames("#map", "#pay")] }),
+  ).toEqual([
+    "The focus sweep did not judge controls inside 2 cross-origin iframes: #map (https://x.example, state a); #pay (https://x.example, state b); focus-visible, keyboard-trap and focus-obscured do not cover them.",
+  ]);
+  // Another flow's coverage carries its own line, naming only its frames.
+  expect(lines({ c: [frames("#chat")] })).toEqual([
+    "The focus sweep did not judge controls inside 1 cross-origin iframe: #chat (https://x.example, state c); focus-visible, keyboard-trap and focus-obscured do not cover them.",
+  ]);
+  expect(lines({ a: [frames()] })).toEqual([]);
 });

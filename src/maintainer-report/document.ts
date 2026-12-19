@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { scorecardCommand } from "../commands/scorecard.js";
-import { readDecisionLog } from "../decisions/log.js";
+import { readNamedDecisionLog } from "../decisions/named.js";
 import { INTERFACE_VERSION } from "../interface/version.js";
 import { readLearnedLog } from "../learn/misses.js";
 import { coveringCheck } from "../learn/silence.js";
@@ -66,7 +66,9 @@ async function withBudget<T>(
 async function decisionCounts(
   projectDirectory: string,
 ): Promise<MaintainerReport["decisions"]> {
-  const decisions = await readDecisionLog(projectDirectory).catch(() => []);
+  const decisions = await readNamedDecisionLog(projectDirectory).catch(
+    () => [],
+  );
   if (decisions.length === 0) return undefined;
   const rules = new Map<string, string>();
   const reports = resolve(projectDirectory, ".idiom", "reports");

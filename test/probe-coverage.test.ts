@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { checksConfigHash } from "../src/baseline/config-hash.js";
+import { signalChecks } from "../src/checks/registry.js";
 import type { ProbeResult } from "../src/checks/types.js";
 import {
   type CheckSummary,
@@ -7,8 +8,14 @@ import {
 } from "../src/commands/check.js";
 import {
   computeProbeCoverage,
+  PROBE_DEPENDENT_RULES,
+  type ProbeRetry,
   probeCoverageLines,
+  probeNotJudgedFix,
+  probeNotJudgedLine,
   probeReachLine,
+  probeReachZero,
+  probeRetryLine,
   sumProbeReach,
 } from "../src/coverage/probe.js";
 import { capturePredicateIdentity } from "../src/findings/settings.js";
@@ -16,6 +23,7 @@ import {
   buildReviewCoverage,
   renderCoverageHtml,
   renderCoverageMarkdown,
+  withProbeRetry,
 } from "../src/report/coverage.js";
 import { flowSchema } from "../src/schemas/flow.js";
 import { projectSchema } from "../src/schemas/project.js";
@@ -305,13 +313,13 @@ test("quick review keeps its own Interaction section instead", () => {
   );
 });
 
-test("the flow target never changes captured-settings identity or the default checks hash", () => {
+test("the flow target and idle wait never change captured-settings identity or the default checks hash", () => {
   expect("flowBudgetMs" in project.checks.probe).toBe(false);
   const raised = projectSchema.parse({
     ...project,
     checks: {
       ...project.checks,
-      probe: { ...project.checks.probe, flowBudgetMs: 0 },
+      probe: { ...project.checks.probe, flowBudgetMs: 0, idleWaitMs: 0 },
     },
   });
   expect(raised.checks.probe.flowBudgetMs).toBe(0);
@@ -319,7 +327,11 @@ test("the flow target never changes captured-settings identity or the default ch
     capturePredicateIdentity(project, flow),
   );
   // A project that never set the key hashes exactly as it did before.
-  const { flowBudgetMs: _unset, ...probe } = raised.checks.probe;
+  const {
+    flowBudgetMs: _unset,
+    idleWaitMs: _idle,
+    ...probe
+  } = raised.checks.probe;
   expect(checksConfigHash({ ...project.checks, probe })).toBe(
     checksConfigHash(project.checks),
   );
@@ -449,18 +461,20 @@ test("operational pressure and screenshot deadlines keep legacy identities; an e
       flow,
     ),
   ).toBe(legacy);
-  expect(
-    capturePredicateIdentity(
-      project,
-      flowSchema.parse({
-        ...flow,
-        states: flow.states.map((state) => ({
-          ...state,
-          screenshotTimeoutMs: 90000,
-        })),
-      }),
-    ),
-  ).toBe(legacy);
+  for (const screenshotTimeoutMs of [30000, 120000, 180000]) {
+    expect(
+      capturePredicateIdentity(
+        project,
+        flowSchema.parse({
+          ...flow,
+          states: flow.states.map((state) => ({
+            ...state,
+            screenshotTimeoutMs,
+          })),
+        }),
+      ),
+    ).toBe(legacy);
+  }
   expect(
     capturePredicateIdentity(
       projectSchema.parse({
@@ -589,4 +603,123 @@ test("the check summary prints the coverage line once, first in the probe block"
   expect(renderCoverageHtml(coverage)).toContain(
     "<p>probe coverage: 100% of candidates reached",
   );
+});
+
+const retry: ProbeRetry = {
+  waitedMs: 15000,
+  loadBefore: 24,
+  loadAfter: 6,
+  idle: true,
+  threshold: 1.5,
+  coreCount: 8,
+  firstReach: { reached: 0, candidates: 20, routesProbed: 0, routes: 2 },
+  firstLoad: 31,
+  firstRunDirectory: "/tmp/first",
+};
+
+test("zero reach is a coverage gap; the retry and fix lines say what was tried", () => {
+  expect(
+    probeReachZero({ reached: 0, candidates: 0, routesProbed: 0, routes: 0 }),
+  ).toBe(false);
+  expect(
+    probeReachZero({ reached: 0, candidates: 5, routesProbed: 0, routes: 1 }),
+  ).toBe(true);
+  expect(
+    probeReachZero({ reached: 1, candidates: 98, routesProbed: 1, routes: 3 }),
+  ).toBe(false);
+  expect(probeNotJudgedLine(98)).toBe(
+    "not judged: the interaction probe reached none of 98 controls",
+  );
+  expect(probeRetryLine(retry)).toBe(
+    "Probe reached 0 of 20 candidates under host load (load 31 on 8 cores); waited 15s for load under 1.5 per core and retried (load now 6).",
+  );
+  expect(probeRetryLine({ ...retry, idle: false, loadAfter: 20 })).toContain(
+    "(still busy: load 20)",
+  );
+  expect(probeNotJudgedFix(retry)).toBe(
+    "waited 15s for an idle host and retried; re-run when the host is idle, or raise checks.probe.flowBudgetMs (or --probe-budget <ms>)",
+  );
+  expect(probeNotJudgedFix(undefined, { waitDisabled: true })).toBe(
+    "re-run on an idle host, or raise checks.probe.flowBudgetMs (or --probe-budget <ms>) (checks.probe.idleWaitMs is 0, so the probe did not wait and retry)",
+  );
+  // Every rule named as not judged is a registered check.
+  const ids = new Set(signalChecks.map((check) => check.id));
+  for (const rule of PROBE_DEPENDENT_RULES) expect(ids).toContain(rule);
+
+  const zero = withProbeRetry(
+    buildReviewCoverage({
+      flow,
+      project,
+      tuples: [tuple("home", ten(10)), tuple("menu", ten(10))],
+      commit: "abc",
+    }),
+    retry,
+  );
+  const markdown = renderCoverageMarkdown(zero);
+  expect(markdown).toContain(
+    "**Coverage gap:** not judged: the interaction probe reached none of 20 controls (dead-control, popover-dismissal,",
+  );
+  expect(markdown).toContain(
+    "Fix: waited 15s for an idle host and retried; re-run when the host is idle",
+  );
+  expect(markdown).toContain(
+    "Probe reached 0 of 20 candidates under host load",
+  );
+  expect(renderCoverageHtml(zero)).toContain(
+    "<p><strong>Coverage gap:</strong> not judged: the interaction probe reached none of 20 controls",
+  );
+  expect(zero.runDiagnostics).toContain(probeRetryLine(retry));
+  // Some reach is no gap.
+  expect(
+    renderCoverageMarkdown(
+      buildReviewCoverage({
+        flow,
+        project,
+        tuples: [tuple("home", ten(9))],
+        commit: "abc",
+      }),
+    ),
+  ).not.toContain("Coverage gap");
+});
+
+test("a slowed probe records its factor per state, on reach, on both lines and summed as the max", () => {
+  const slowed = tuple("home", ten(0));
+  if (slowed.observations?.version === 2 && slowed.observations.probe)
+    slowed.observations.probe.slowdown = 3.1;
+  // Through the report's slim observation copy, which must carry the factor.
+  const coverage = buildReviewCoverage({
+    flow,
+    project,
+    tuples: [slowed, tuple("menu", ten(0))],
+    commit: "abc",
+  }).probeCoverage;
+  expect(coverage?.reach?.slowdown).toBe(3.1);
+  const lines = probeCoverageLines(coverage as NonNullable<typeof coverage>);
+  expect(lines.line).toBe(
+    "probe coverage: 100% of candidates reached (2 of 2 routes probed at least once; slowdown ×3.1)",
+  );
+  expect(lines.states).toEqual([
+    "home: 10 completed, 0 timed out, 0 not reached, slowdown ×3.1",
+    "menu: 10 completed, 0 timed out, 0 not reached",
+  ]);
+  const plain = { reached: 1, candidates: 1, routesProbed: 1, routes: 1 };
+  expect(
+    sumProbeReach([
+      { ...plain, slowdown: 2 },
+      plain,
+      { ...plain, slowdown: 3.5 },
+    ]),
+  ).toEqual({
+    reached: 3,
+    candidates: 3,
+    routesProbed: 3,
+    routes: 3,
+    slowdown: 3.5,
+  });
+  expect(sumProbeReach([plain, plain])).toEqual({
+    reached: 2,
+    candidates: 2,
+    routesProbed: 2,
+    routes: 2,
+  });
 });

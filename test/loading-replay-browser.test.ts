@@ -5,10 +5,13 @@ import {
   type ProbeOptions,
   probeControls,
 } from "../src/capture/probe.js";
+import { createFlowProbeBudget } from "../src/capture/probe-budget.js";
+import { createReplayLedger } from "../src/capture/replay-ledger.js";
 import { actionTimelineArtifactSchema } from "../src/checks/artifact-schema.js";
 import { loadingStateMissingCheck } from "../src/checks/loading-state.js";
 import { checksConfigFrom } from "../src/checks/registry.js";
 import type {
+  ActionTimeline,
   ActionTimelineArtifact,
   HeldReplay,
 } from "../src/checks/types.js";
@@ -352,6 +355,133 @@ test("on a page with more controls than time, the clicks leave the held replay i
     ),
   ).toBe(true);
 }, 90_000);
+
+test("with a state budget too small to start a held replay, the clicks keep no reserve", async () => {
+  // 8 s is below the replay's 9500 ms start minimum: a reserve there would
+  // only stop clicks for a replay that cannot start.
+  const { artifact, slow } = await probe("loading-state/crowded.html", {
+    stateTimeoutMs: 8000,
+    waitMs: 350,
+  });
+  expect(
+    artifact.results.some((result) =>
+      /held replay reserve/.test(result.skipped ?? ""),
+    ),
+  ).toBe(false);
+  // The state budget ends during the clicks, so the replay never runs.
+  expect(artifact.heldReplay?.ran ?? 0).toBe(0);
+  expect(slow).toEqual([]);
+}, 30_000);
+
+/** One held web step clicking `#load`, restored by a fresh `goto`. */
+const heldLoadStep = (url: string) => ({
+  delayMs: 1500,
+  withinMs: 1000,
+  steps: [
+    {
+      stepIndex: 1,
+      replayKey: "k",
+      action: "click" as const,
+      selector: "#load",
+      reach: async (page: Page) => {
+        await page.goto(url);
+      },
+      perform: (page: Page) => page.locator("#load").click(),
+    },
+  ],
+});
+
+test.each([
+  [200, false],
+  [8000, true],
+] as const)(
+  "before a restore is measured, a reach of %i ms holds the clicks for the held reserve: %s",
+  async (reachMs, held) => {
+    // The first click leaves the page changed, so a restore is pending before
+    // the second; none is measured yet, so the reach seeds its cost. Start
+    // minimum 3×1500 + 5000 + reach, floor reserve that + 5350, threshold that
+    // + reach. 200 ms: ~15.3 s against ~23.5 s left, so the clicks go on (the
+    // old 15 s seed stopped them). 8000 ms: ~30.9 s, so they stop (before the
+    // pending restore counted, they went on).
+    const url = `${server.origin}/loading-state/persistent.html`;
+    const { artifact } = await probe("loading-state/persistent.html", {
+      stateTimeoutMs: 25_000,
+      waitMs: 350,
+      reachMs,
+      heldReplay: heldLoadStep(url),
+    });
+    expect(artifact.results[0]).toMatchObject({
+      selector: "#load",
+      status: "completed",
+      replayRequired: true,
+    });
+    expect(
+      artifact.results[1]?.skipped === "not reached: held replay reserve",
+    ).toBe(held);
+  },
+  60_000,
+);
+
+test("a held replay whose restore won't fit is not started", async () => {
+  // Start minimum 3×1500 + 5000 + 8000 = 17500 > 15 s: the replay would
+  // spend its restore and then time out.
+  const url = `${server.origin}/loading-state/before.html`;
+  const { artifact, slow } = await probe("loading-state/before.html", {
+    stateTimeoutMs: 15_000,
+    maxControls: 0,
+    reachMs: 8000,
+    heldReplay: heldLoadStep(url),
+  });
+  expect(slow).toEqual([]);
+  expect(artifact.heldReplay?.ran ?? 0).toBe(0);
+  expect(artifact.heldReplay?.notes).toContain(
+    "not reached: probe budget (1 held replays)",
+  );
+  expect(
+    (artifact.heldReplay?.notes ?? []).some((note) =>
+      /held replay timed out/.test(note),
+    ),
+  ).toBe(false);
+}, 30_000);
+
+test("in a follow-up round whose web-step replay the flow already holds, the clicks start", async () => {
+  const ledger = createReplayLedger();
+  ledger.plan("p", [
+    { state: "first", keys: ["k"] },
+    { state: "second", keys: ["k"] },
+  ]);
+  // Any recorded replay marks the step held; its content is never read here.
+  ledger.record("p", "k", "first", [{} as ActionTimeline], []);
+  const url = `${server.origin}/loading-state/crowded.html`;
+  // 12 s is between the replay's start minimum (9500) and the floor
+  // reserve (14850): a reserve for the held step would stop every click.
+  const { artifact } = await probe("loading-state/crowded.html", {
+    flowBudget: createFlowProbeBudget(12000, [{ id: "second", count: 1 }]).get(
+      "second",
+    ),
+    waitMs: 350,
+    stateId: "second",
+    ledgerPartition: "p",
+    replayLedger: ledger,
+    heldReplay: {
+      delayMs: 1500,
+      withinMs: 1000,
+      steps: [
+        {
+          stepIndex: 0,
+          replayKey: "k",
+          action: "click",
+          selector: "#load",
+          reach: async (page) => {
+            await page.goto(url);
+          },
+          perform: (page) => page.locator("#load").click(),
+        },
+      ],
+    },
+  });
+  expect(artifact.results[0]?.skipped ?? "").not.toMatch(/^not reached/);
+}, 30_000);
 
 test("with no flow target, the clicks keep no held reserve and the held replay still runs", async () => {
   // A no-target run leases each state the capture's remaining lifetime; a

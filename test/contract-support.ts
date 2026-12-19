@@ -85,8 +85,9 @@ export type LibrarySnapshot = {
   subpath: string;
   status: SurfaceStatus | "unclassified";
   exports: string[];
-  matcher: string;
-  options: string[];
+  /** Entries that export `expect`: its Idiom matcher and the matcher's options. */
+  matcher?: string;
+  options?: string[];
 };
 
 const repositoryRoot = join(import.meta.dirname, "..");
@@ -112,8 +113,12 @@ export function librarySnapshot(): LibrarySnapshot[] {
         subpath,
         status: libraryStatus[subpath] ?? ("unclassified" as const),
         exports: names.sort(),
-        matcher: "toPassIdiom",
-        options: [...TO_PASS_IDIOM_OPTIONS].sort(),
+        ...(names.includes("expect")
+          ? {
+              matcher: "toPassIdiom",
+              options: [...TO_PASS_IDIOM_OPTIONS].sort(),
+            }
+          : {}),
       };
     })
     .sort(byKey((entry) => entry.subpath));
@@ -466,10 +471,10 @@ export function compareInterface(
     for (const name of old.exports)
       if (!next.exports.includes(name))
         issues.push(`${label}: export ${name} removed`);
-    if (next.matcher !== old.matcher)
+    if (old.matcher !== undefined && next.matcher !== old.matcher)
       issues.push(`${label}: matcher ${old.matcher} removed`);
-    for (const name of old.options)
-      if (!next.options.includes(name))
+    for (const name of old.options ?? [])
+      if (!(next.options ?? []).includes(name))
         issues.push(`${label}: option ${name} removed`);
   }
 

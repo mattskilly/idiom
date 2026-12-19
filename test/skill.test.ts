@@ -100,6 +100,27 @@ test("portable skill has standard discovery metadata and stays generated from th
   );
 });
 
+test("each skill routes Playwright work to the live-page check instructions", async () => {
+  for (const base of Object.keys(layouts)) {
+    const router = await readFile(join(root, base, "SKILL.md"), "utf8");
+    expect(router).toContain(
+      "| `check <flow>`; Playwright tests; repair rounds | [references/check.md](references/check.md) |",
+    );
+    const check = await readFile(
+      join(root, base, "references/check.md"),
+      "utf8",
+    );
+    for (const instruction of [
+      "## Drive with Playwright, judge with Idiom",
+      'import { test, expect } from "@mattskilly/idiom/playwright";',
+      'await expect(page).toPassIdiom({ state: "home" });',
+      "rerun the same test",
+      "Never update baselines, add masks or change thresholds just to pass",
+    ])
+      expect(check, base).toContain(instruction);
+  }
+});
+
 test("every local link and support-file pointer resolves inside each shipped skill", async () => {
   for (const [base, files] of Object.entries(layouts)) {
     const skillRoot = join(root, base);

@@ -347,6 +347,29 @@ test("without a readable identity nothing is recorded", async () => {
   expect(await records(directory)).toEqual([]);
 });
 
+test.skipIf(process.platform === "win32")(
+  "a process's start reads the same in any time zone",
+  async () => {
+    const child = spawn(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 60000)",
+    ]);
+    const zone = process.env.TZ;
+    try {
+      const pid = child.pid as number;
+      process.env.TZ = "UTC";
+      const first = await inspectProcess(pid);
+      expect(first?.start).toBeDefined();
+      process.env.TZ = "Asia/Tokyo";
+      expect((await inspectProcess(pid))?.start).toBe(first?.start);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+      child.kill();
+    }
+  },
+);
+
 test("a real detached process left by a dead owner is stopped", async () => {
   const directory = await project();
   const owner = spawn(process.execPath, ["-e", "0"]);

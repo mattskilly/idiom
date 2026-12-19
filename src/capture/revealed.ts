@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import type { LegibilityOptions } from "../checks/legibility-dom.js";
 import {
   type ObserveOptions,
   observePage,
@@ -10,13 +11,17 @@ import { DEFAULT_MAX_REVEALED, type ProbeOptions } from "./probe.js";
 /**
  * The probe's revealed-state observer: a lean observation of the page as the
  * disclosure left it. Only what the revealed-state checks read is recorded
- * (geometry, gaps, overlaps, native controls); liveness, design comparison,
- * images, links and declared regions stay with the state's own observation.
+ * (geometry, gaps, overlaps, native controls, and the row-align and
+ * oversized-control scans when `legibility` turns them on); liveness, design
+ * comparison, images, links and declared regions stay with the state's own
+ * observation.
  */
 export function revealedObserver(options: {
   tokens: TokenDeclarations;
   masks?: string[] | undefined;
   marks?: ObserveOptions["marks"];
+  /** The in-page scans a revealed state records (see `revealedLegibilityOptions`). */
+  legibility?: LegibilityOptions | undefined;
 }): (
   page: Page,
   revealed: { root?: string | undefined; trigger: string },
@@ -24,6 +29,9 @@ export function revealedObserver(options: {
   return (page, revealed) =>
     observePage(page, options.tokens, undefined, options.masks ?? [], {
       ...(options.marks === undefined ? {} : { marks: options.marks }),
+      ...(options.legibility === undefined
+        ? {}
+        : { legibility: options.legibility }),
       revealedRoot: revealed.root,
       revealedTrigger: revealed.trigger,
     });

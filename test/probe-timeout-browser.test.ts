@@ -105,7 +105,10 @@ test("a hung restore retires its page, keeps earlier evidence, and never resumes
       skip: [],
       maxControls: 10,
       waitMs: 0,
-      controlTimeoutMs: 700,
+      // This case tests a hung replay, not a short control deadline. Allow
+      // normal controls to finish their browser instrumentation on a busy
+      // verify host so the first replay is triggered by #first's DOM change.
+      controlTimeoutMs: 3000,
       // The independent replay budget is 15s. Leave room for its expiry
       // and a replacement attempt, rather than expiring the whole state first.
       stateTimeoutMs: 25000,
@@ -437,7 +440,8 @@ test("control evaluation can never settle while its replacement finishes", async
       skip: [],
       maxControls: 5,
       waitMs: 0,
-      controlTimeoutMs: 700,
+      // #last settles in ~550 ms on an idle machine; 1500 leaves room under full-suite load.
+      controlTimeoutMs: 1500,
       stateTimeoutMs: 4000,
       restore: async (active) => {
         await active.setContent(html);

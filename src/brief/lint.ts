@@ -1,4 +1,4 @@
-import { unfenced } from "./gate.js";
+import { unfenced } from "./fence.js";
 
 /**
  * `idiom brief lint`: acceptance criteria that cap a size, time, count or

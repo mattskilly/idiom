@@ -107,7 +107,7 @@ export function proposeRecordedFlow(options: {
   };
 }
 
-function validateProposal(
+export function validateProposal(
   context: ProjectContext,
   file: string,
   displayPath: string,

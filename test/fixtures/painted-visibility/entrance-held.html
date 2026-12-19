@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><title>Painted entrance</title><style>
+#entrance { width: 100px; height: 40px; opacity: 0; }
+</style></head><body><div id="entrance">Entrance copy</div><script>
+// Held fade: it never runs on its own; capture finishes it only by waiting
+// for it (reading `finished`), so animationSettleMs=0 vs >0 is decided by
+// the bound, not by host timing.
+const fade = document.getElementById("entrance").animate(
+  [{ opacity: 0 }, { opacity: 1 }],
+  { duration: 80, delay: 3600000, fill: "forwards" },
+);
+const finished = fade.finished;
+Object.defineProperty(fade, "finished", {
+  get() {
+    fade.finish();
+    return finished;
+  },
+});
+</script></body></html>
