@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { gateCommand } from "../src/autobuild/schema.js";
 import { run } from "../src/cli.js";
 import {
   INIT_WIRE_HINT_LINE,
@@ -19,6 +20,7 @@ import {
 } from "../src/commands/init.js";
 import { CLAUDE_HOOK_COMMAND } from "../src/wiring/claude-hook.js";
 import type { WiringDependencies } from "../src/wiring/types.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 // Vitest's stdin is not a TTY: omitting `confirm` is a run with no terminal.
 const directories: string[] = [];
@@ -219,4 +221,33 @@ test("init --yes merges the Claude Code hook into existing settings and lists it
   expect(settings.hooks.PostToolUse[1].hooks[0].command).toBe(
     CLAUDE_HOOK_COMMAND,
   );
+});
+
+test("init --wire --yes adds the gate and setup to an Autobuild 2 config, once", async () => {
+  const root = await fixture();
+  await writeFile(join(root, "autobuild.toml"), AUTOBUILD_2_CONFIG);
+  await writeFile(join(root, "package.json"), "{}");
+  await writeFile(join(root, "package-lock.json"), "{}");
+  const wire = () =>
+    initProject({
+      project: root,
+      yes: true,
+      wiring: { wire: true },
+      wiringDependencies: seams,
+      write: quiet,
+    });
+  const result = await wire();
+  expect(result.autobuild.kind).toBe("applied");
+  const files = await snapshot(root);
+  const wired = files["autobuild.toml"];
+  expect(wired).toBe(
+    `${AUTOBUILD_2_CONFIG.replace("commands = []", `commands = ["${gateCommand}"]`)}\n[commands]\nsetup = "npm ci"\n`,
+  );
+  expect(files[".agents/skills/ab-plan/SKILL.md"]).toBe(PLAN_SKILL);
+  expect(files[".agents/skills/idiom-verify/SKILL.md"]).toBeUndefined();
+  expect(initSummaryLines(result).join("\n")).toContain(
+    "autobuild-fix: unavailable — The Idiom fix step has no Autobuild 2 form",
+  );
+  expect((await wire()).autobuild.kind).toBe("already-wired");
+  expect((await snapshot(root))["autobuild.toml"]).toBe(wired);
 });

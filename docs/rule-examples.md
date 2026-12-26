@@ -1931,3 +1931,21 @@ The ticket changes what the tile does and leaves its look alone, or the director
 ```text
 button#two "Two rows": parts image, text; label weight 400; no border — matches its approval.
 ```
+
+### `sibling-affordance`
+
+#### Fails
+
+Six settings sections; four end in an "Advanced settings" link, Spacing and Corner radius have none.
+
+```text
+div.panel: 4 of 6 sections carry "Advanced settings"; Spacing and Corner radius do not.
+```
+
+#### Passes
+
+Every section carries the link, or the design leaves Spacing without it on purpose.
+
+```text
+div.panel: 6 of 6 sections carry "Advanced settings".
+```

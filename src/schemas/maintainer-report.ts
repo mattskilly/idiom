@@ -8,10 +8,10 @@ import { findingSeveritySchema } from "./severity.js";
  * the receiving Function parses with the same schema: plain `z.object` strips
  * unknown keys, so nothing outside this shape is ever sent or stored.
  * Never `.strict()` here: the Function strips rather than rejects.
- * The CLI builds the current version; the Function also accepts version 1,
- * which released CLIs still send.
+ * The CLI builds the current version; the Function also accepts versions 1
+ * and 2, which released CLIs still send.
  */
-export const MAINTAINER_REPORT_VERSION = 2;
+export const MAINTAINER_REPORT_VERSION = 3;
 /** The largest document the CLI builds and the Function accepts. */
 export const MAINTAINER_REPORT_MAX_BYTES = 32 * 1024;
 export const reportVerdicts = [
@@ -114,8 +114,27 @@ export const reportScorecardWeekSchema = z.object({
   rate: z.number().nullable(),
 });
 
+export const reportReplaySchema = z
+  .object({
+    at: z.iso.datetime(),
+    idiomVersion: z.string().max(40),
+    total: count,
+    captured: count,
+    caught: count,
+    missed: count,
+    needsCapability: count,
+  })
+  .describe(
+    "One learn --replay result: when, on which Idiom version, and row counts; never the import's name or row text.",
+  );
+export type ReportReplay = z.infer<typeof reportReplaySchema>;
+
 export const maintainerReportSchema = z.object({
-  version: z.union([z.literal(1), z.literal(MAINTAINER_REPORT_VERSION)]),
+  version: z.union([
+    z.literal(1),
+    z.literal(2),
+    z.literal(MAINTAINER_REPORT_VERSION),
+  ]),
   generatedAt: z.iso.datetime(),
   /** A random id written on consent: no name, path or remote. */
   project: z.object({ id: z.uuid() }),
@@ -182,6 +201,13 @@ export const maintainerReportSchema = z.object({
     .object({ weeks: z.array(reportScorecardWeekSchema).max(12) })
     .optional()
     .describe("Weekly, the idiom scorecard numbers."),
+  replay: z
+    .array(reportReplaySchema)
+    .max(20)
+    .optional()
+    .describe(
+      "The newest idiom learn --replay summary per import: counts and dates only.",
+    ),
 });
 export type MaintainerReport = z.infer<typeof maintainerReportSchema>;
 

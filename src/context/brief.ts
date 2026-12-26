@@ -17,6 +17,7 @@ import {
   type StandingProhibition,
 } from "../decisions/prohibitions.js";
 import { readDecisions } from "../decisions/read.js";
+import { designReferences } from "../design/references.js";
 import { IdiomError } from "../errors.js";
 import { acceptanceText } from "../findings/presentation.js";
 import { readLearnedLog } from "../learn/misses.js";
@@ -36,7 +37,15 @@ import {
 } from "../review/lifecycle.js";
 import { compareFindingNames } from "../review/names.js";
 import { effectiveLaw } from "../rulings/effective.js";
+import {
+  type RulingHealth,
+  rulingHealth,
+  rulingMissingLines,
+  rulingOpenLine,
+  rulingUnconfirmedLine,
+} from "../rulings/health.js";
 import type { Decision } from "../schemas/decision.js";
+import { designSourceLabel, designViewSuffix } from "../schemas/design.js";
 import type { Flow } from "../schemas/flow.js";
 import { type Invariant, invariantLabel } from "../schemas/invariant.js";
 import type { LearnedEntry } from "../schemas/learned.js";
@@ -108,6 +117,8 @@ export type DesignBrief = {
   inferredComponents?: InferredComponent[] | undefined;
   /** Decided design briefs relevant to the flow (all of them project-wide). */
   decidedBriefs?: BriefCheck[] | undefined;
+  /** Each state's design references, in manifest order; flow briefs only. */
+  designs?: Array<{ state: string; sources: string[] }> | undefined;
   /** The Idiom design floor's lines, rendered last and never truncated. */
   floor?: string[] | undefined;
   /** Floor lines for each surface kind present in scope, most states first. */
@@ -116,6 +127,8 @@ export type DesignBrief = {
   mappedFrom?: { path: string; states: string[] } | undefined;
   /** Accepted learned corrections: a person's edits Idiom now remembers. */
   corrections?: BriefCorrection[] | undefined;
+  /** Whether every ruling the registry names could be read. */
+  rulingHealth?: RulingHealth | undefined;
 };
 
 export type BriefCorrection = {
@@ -282,7 +295,7 @@ export async function collectDesignBrief(options: {
   cwd?: string | undefined;
   flow?: string | undefined;
   dependencies?: ContextDependencies | undefined;
-}): Promise<DesignBrief> {
+}): Promise<DesignBrief & { rulingHealth: RulingHealth }> {
   const context = await loadProjectContext(options);
   const selected =
     options.flow === undefined
@@ -365,9 +378,27 @@ export async function collectDesignBrief(options: {
     ...(floorKinds.length === 0 ? {} : { floorKinds }),
     ...(decidedBriefs.length === 0 ? {} : { decidedBriefs }),
     ...(corrections.length === 0 ? {} : { corrections }),
+    ...(selected === undefined
+      ? {}
+      : {
+          designs: selected.flow.states.map((state) => ({
+            state: state.id,
+            sources: designReferences(state).map(
+              (reference) =>
+                designSourceLabel(reference.source) +
+                designViewSuffix(reference),
+            ),
+          })),
+        }),
     floor: parseFloor(await readIdiomFloor()).lines,
     design: parsedLaw.prose,
     rulings: parsedLaw.resolutions,
+    rulingHealth: await rulingHealth({
+      projectDirectory: context.projectDirectory,
+      designFile: context.project.design.designFile,
+      designSource,
+      gitTopology: options.dependencies?.gitTopology,
+    }),
     product,
     tokens,
     rules: selectRules(context.rules, options.flow),
@@ -742,6 +773,27 @@ function buildSections(brief: DesignBrief): Section[] {
             spaced: true,
           },
         ]),
+    ...(brief.designs === undefined
+      ? []
+      : [
+          {
+            // A build must see a missing design before it starts.
+            title: "Intended designs",
+            priority: 0,
+            markers: [],
+            entries: [
+              [
+                `Board and control facts: idiom design show <state> --flow ${brief.flow}`,
+              ],
+              ...brief.designs.map(({ state, sources }) => [
+                `- ${inline(state)}: ${sources.length === 0 ? "no design attached" : inline(sources.join("; "))}`,
+              ]),
+            ],
+            emptyText: "",
+            unit: "entries" as const,
+            spaced: false,
+          },
+        ]),
     ...(brief.corrections === undefined
       ? []
       : [
@@ -900,11 +952,23 @@ export function renderDesignBrief(
 ): string {
   const ceiling = options.ceiling ?? BRIEF_BYTE_CEILING;
   const sections = buildSections(brief);
+  const health = brief.rulingHealth;
+  const unconfirmed =
+    health === undefined ? undefined : rulingUnconfirmedLine(health);
+  const open = health === undefined ? undefined : rulingOpenLine(health);
+  // Rulings that cannot be read come before the title: an agent that reads
+  // only the first line still learns the law below is incomplete.
+  const notices = [
+    ...(health === undefined ? [] : rulingMissingLines(health)),
+    ...(unconfirmed === undefined ? [] : [unconfirmed]),
+  ];
   const header = [
+    ...(notices.length === 0 ? [] : [...notices, ""]),
     "# Design brief",
     "",
     `Scope: ${brief.flow === undefined ? "project-wide" : `flow ${brief.flow}`}`,
     ...(brief.mappedFrom === undefined ? [] : [mappedLine(brief.mappedFrom)]),
+    ...(open === undefined ? [] : [open]),
     BRIEF_PRECEDENCE,
     "",
     "Findings are measured (a deterministic rule with its measurement), observed (an action or probe with its timing and result), or judged (model critique with stated confidence when supplied). Treat judged findings as suggestions: severity gates count measured and observed findings by default; --fail-on-judged opts judged suggestions in.",
@@ -1005,14 +1069,14 @@ export function renderDesignBrief(
   return `${lines.join("\n")}\n`;
 }
 
-export async function designBrief(options: {
+export async function designBriefReport(options: {
   project?: string | undefined;
   cwd?: string | undefined;
   flow?: string | undefined;
   dependencies?: ContextDependencies | undefined;
   ceiling?: number | undefined;
   mappedFrom?: { path: string; states: string[] } | undefined;
-}): Promise<string> {
+}): Promise<{ text: string; rulingHealth: RulingHealth }> {
   const brief = await collectDesignBrief(options);
   const mapped =
     options.mappedFrom === undefined
@@ -1025,5 +1089,8 @@ export async function designBrief(options: {
             options.mappedFrom.states,
           ),
         };
-  return renderDesignBrief(mapped, { ceiling: options.ceiling });
+  return {
+    text: renderDesignBrief(mapped, { ceiling: options.ceiling }),
+    rulingHealth: brief.rulingHealth,
+  };
 }

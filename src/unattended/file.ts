@@ -1,7 +1,7 @@
 import { harvestEnvironment } from "../learn/harvest-sources.js";
 import {
   type AutobuildTracker,
-  autobuildTracker,
+  resolveAutobuildTracker,
   type TrackerTicket,
 } from "../nightly/autobuild.js";
 import { findAutobuildRoot } from "../tickets/target.js";
@@ -126,7 +126,7 @@ async function resolveTracker(options: {
   return {
     kind: "autobuild",
     // Sessionless ticket verbs must not inherit a running build's identity.
-    tracker: autobuildTracker({
+    tracker: await resolveAutobuildTracker({
       root,
       environment: harvestEnvironment(options.environment),
     }),

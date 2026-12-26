@@ -40,7 +40,25 @@ export type ApprovableControl = {
   }>;
 };
 
-export type SkippedControl = { selector: string; name: string; reason: string };
+export type SkippedControl = {
+  selector: string;
+  name: string;
+  reason: string;
+  /** The control's target, when the skip is of a control that had one. */
+  target?: string | undefined;
+};
+
+/** One repeated group at one tuple: which elements it covers. */
+export type ApprovableGroupMembership = {
+  viewport: string;
+  colorScheme: "light" | "dark";
+  /** The representative's target. */
+  target: string;
+  /** The group selector. */
+  selector: string;
+  /** Every member's own selector, the representative's included. */
+  members: string[];
+};
 
 /**
  * Turn each tuple's discovered controls into approvals. Within a tuple,
@@ -53,13 +71,16 @@ export type SkippedControl = { selector: string; name: string; reason: string };
  * tuple: a control can lead a group at one viewport and stand alone at
  * another, where its copies differ. Across tuples, approvals union by
  * target, with looks only where the control was found. At most
- * `APPROVE_ALL_CAP` approvals, in the first tuple's DOM order.
+ * `APPROVE_ALL_CAP` approvals, in the first tuple's DOM order; the rest are
+ * skipped with their target. `groups` lists each group's members per tuple.
  */
 export function groupApprovableControls(tuples: readonly DiscoveredTuple[]): {
   controls: ApprovableControl[];
   skipped: SkippedControl[];
+  groups: ApprovableGroupMembership[];
   truncated: boolean;
 } {
+  const groups: ApprovableGroupMembership[] = [];
   const byTarget = new Map<string, ApprovableControl>();
   const skipped = new Map<string, SkippedControl>();
   const skip = (control: Discovered, reason: string) =>
@@ -151,13 +172,20 @@ export function groupApprovableControls(tuples: readonly DiscoveredTuple[]): {
             member.fingerprint !== undefined &&
             styleProjection(member.fingerprint) === signature,
         );
-      if (clean)
+      if (clean) {
         add(tuple, representative, {
           selector: first.groupSelector,
           attributes: first.attributes,
           copies: members.length,
         });
-      else for (const member of members) individually(tuple, member);
+        groups.push({
+          viewport: tuple.viewport,
+          colorScheme: tuple.colorScheme,
+          target: representative.target,
+          selector: first.groupSelector,
+          members: members.map((member) => member.selector),
+        });
+      } else for (const member of members) individually(tuple, member);
     }
   }
 
@@ -178,6 +206,7 @@ export function groupApprovableControls(tuples: readonly DiscoveredTuple[]): {
       selector: control.selector,
       name: control.name,
       reason: `over the ${APPROVE_ALL_CAP}-control cap`,
+      target: control.target,
     });
   const approvedSelectors = new Set(
     controls.flatMap((control) => [
@@ -193,6 +222,7 @@ export function groupApprovableControls(tuples: readonly DiscoveredTuple[]): {
         entry.reason.startsWith("over the") ||
         !approvedSelectors.has(entry.selector),
     ),
+    groups,
     truncated: tuples.some((tuple) => tuple.discovery.truncated),
   };
 }

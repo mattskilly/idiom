@@ -3,6 +3,7 @@
  * CLI stamps interfaceVersion and the update notice. Pure, so
  * src/interface/surfaces.ts can tie their types to the stable contracts.
  */
+import { sumDesignCoverage } from "../coverage/design.js";
 import { type ProbeReach, sumProbeReach } from "../coverage/probe.js";
 import { mergePending } from "../decisions/pending.js";
 import { decisionQuestion } from "../decisions/question.js";
@@ -12,6 +13,7 @@ import { conditionLine } from "../unattended/condition.js";
 import type { CheckSummary } from "./check.js";
 import type { ChangedCheckResult } from "./check-changed.js";
 import type { GatePlanOnlyResult, GateRunResult } from "./check-gate.js";
+import type { TestedCommit } from "./check-tested.js";
 import {
   changedDesignVerdict,
   checkDesignVerdict,
@@ -19,6 +21,9 @@ import {
   gateDesignVerdict,
   gateSkipDesignVerdict,
 } from "./design-verdict.js";
+
+/** HEAD and its distance from the base, as `run.tested`. */
+type TestedOption = { tested: TestedCommit };
 
 /** `idiom check <flow> --json`: the summary plus the design verdict. */
 export function checkJson(
@@ -101,6 +106,17 @@ function probeCoverageJson(output: ChangedCheckResult) {
   return probeCoverage === undefined ? {} : { probeCoverage };
 }
 
+/** `run`: the commit tested, and design coverage over every checked flow. */
+function runJson(output: ChangedCheckResult, tested: TestedCommit) {
+  const design = sumDesignCoverage(
+    checkedEntries(output).map(({ flow, summary }) => ({
+      flow,
+      design: summary.coverage?.designCoverage,
+    })),
+  );
+  return { tested, ...(design === undefined ? {} : { design }) };
+}
+
 function checkedEntries(output: ChangedCheckResult) {
   return output.checks.flatMap((entry) =>
     entry.status === "checked" ? [entry] : [],
@@ -126,9 +142,10 @@ function selectionJson(output: ChangedCheckResult) {
 /** `idiom check --changed --json`. */
 export function changedCheckJson(
   output: ChangedCheckResult,
-  options: DesignVerdictOptions,
+  options: DesignVerdictOptions & TestedOption,
 ) {
   return {
+    run: runJson(output, options.tested),
     ...aggregateDeferral(checkedEntries(output)),
     ...aggregateErrored(checkedEntries(output)),
     ...aggregateIncomplete(checkedEntries(output)),
@@ -142,9 +159,10 @@ export function changedCheckJson(
 /** `idiom check --gate --json` when no changed path reaches a rendered page. */
 export function gateSkipJson(
   result: GateSkipResult,
-  options: Pick<DesignVerdictOptions, "failOn">,
+  options: Pick<DesignVerdictOptions, "failOn"> & TestedOption,
 ) {
   return {
+    run: { tested: options.tested },
     gate: {
       skipped: true as const,
       reason: result.reason,
@@ -198,7 +216,7 @@ export function gatePlanOnlyJson(result: GatePlanOnlyResult) {
  */
 export function gateRunJson(
   result: GateRunResult,
-  options: DesignVerdictOptions,
+  options: DesignVerdictOptions & TestedOption,
 ) {
   const output = result.changed;
   const decisionNeeded = mergePending(
@@ -207,6 +225,7 @@ export function gateRunJson(
     ),
   );
   return {
+    run: runJson(output, options.tested),
     gate: {
       plan: result.plan,
       skippedWork: result.skippedWork,

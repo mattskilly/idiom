@@ -471,6 +471,16 @@ test("the effective base is the newest person commit touching the file, else the
   ).toBe("base");
 });
 
+test("an added designDrift.allowConsole entry loosens; removing or narrowing one does not", () => {
+  const allow = (...allowConsole: string[]) =>
+    project({ designDrift: { allowConsole } });
+  expect(lines(project(), allow("support.js"))).toEqual([
+    "config loosened: checks.designDrift.allowConsole[0] (none) → support.js",
+  ]);
+  expect(lines(allow("support.js"), project())).toEqual([]);
+  expect(lines(allow("support"), allow("support.js"))).toEqual([]);
+});
+
 test("removing stress from the gate is reported as configuration loosening", () => {
   const enabled = project({ stress: { gate: true, profiles: ["long-text"] } });
   for (const checks of [{}, { stress: { gate: false } }, { stress: {} }]) {

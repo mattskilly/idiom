@@ -66,12 +66,32 @@ test("design add preserves authored JSON and disambiguates without writing on er
       addDesignCommand({ cwd: nested, state: "home", source: "Screen.html" }),
     ).rejects.toThrow("ambiguous");
     expect(await readFile(file, "utf8")).toBe(bytes);
+    const output: string[] = [];
     const program = createProgram({
       cwd: directory,
-      stdout: () => {},
+      stdout: (text) => output.push(text),
       stderr: () => {},
     });
     program.exitOverride();
+    const steps = [{ action: "click", selector: ".tab" }];
+    await writeFile(join(directory, "steps.json"), JSON.stringify(steps));
+    await program.parseAsync(
+      [
+        ...["design", "add", "home", "board.html", "--flow", "example"],
+        ...["--query", "?start=templates", "--hash", "#pane"],
+        ...["--steps", "steps.json"],
+      ],
+      { from: "user" },
+    );
+    expect(JSON.parse(await readFile(file, "utf8")).states[0].design).toEqual({
+      source: "board.html",
+      query: "start=templates",
+      hash: "pane",
+      steps,
+    });
+    expect(output.join("")).toContain(
+      "Set design for home: board.html?start=templates#pane (1 step)",
+    );
     await expect(
       program.parseAsync(["review", "example", "--design", "Screen.html"], {
         from: "user",

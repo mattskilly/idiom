@@ -95,6 +95,7 @@ import { type LearnDependencies, learnCommand } from "../commands/learn.js";
 import { rulingCommand } from "../commands/ruling.js";
 import { renderSweepSummary, sweepCommand } from "../commands/sweep.js";
 import { verifyCommand } from "../commands/verify.js";
+import { designCoverageLine } from "../coverage/design.js";
 import { probeCoverageLines } from "../coverage/probe.js";
 import { renderStateCoverage, stateCoverageLine } from "../coverage/states.js";
 import { figmaToken } from "../design/figma/client.js";
@@ -561,6 +562,9 @@ export function registerIdiomTools(
       quick: false,
     });
     const questions = summary.designSystemQuestions ?? [];
+    const designText = summary.coverage?.designCoverage
+      ? `Design: ${designCoverageLine(summary.coverage.designCoverage)}. `
+      : "";
     const probeLines = summary.coverage?.probeCoverage
       ? probeCoverageLines(
           summary.coverage.probeCoverage,
@@ -578,7 +582,7 @@ export function registerIdiomTools(
         ].join(" ")} `
       : "";
     return {
-      text: `Check ${flowId}: ${(summary.coverage?.runDiagnostics ?? []).join(" ")} ${loaded.tuples.filter((tuple) => tuple.failure).length} failed captures. ${summary.findings.length} new/live occurrences, ${issues.length} issues; ${summary.preExisting ?? 0} pre-existing, ${summary.fixed?.length ?? 0} fixed${(summary.acknowledgedFindings?.length ?? 0) === 0 ? "" : `, ${summary.acknowledgedFindings?.length} acknowledged (not counted)`}. ${(summary.acknowledgementLapses ?? []).map((lapse) => `${lapse.message} `).join("")}${summary.baselineRecorded ? "Automatically recorded the initial baseline; commit its file. " : ""}${questions.length === 0 ? "" : `Design system questions (${questions.length}), held instead of findings; answer with idiom_decide add-step|drift: ${questions.map((question) => `${question.id} — ${question.question}`).join(" ")} `}${probeText}${summary.baselineNotRecorded ? `${summary.baselineNotRecorded.message} ` : ""}${summary.captureFailures?.length ? `Coverage gaps: ${summary.captureFailures.map((tuple) => `${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.message}`).join("; ")}. ` : ""}Report: ${summary.reportPath}`,
+      text: `Check ${flowId}: ${(summary.coverage?.runDiagnostics ?? []).join(" ")} ${loaded.tuples.filter((tuple) => tuple.failure).length} failed captures. ${summary.findings.length} new/live occurrences, ${issues.length} issues; ${summary.preExisting ?? 0} pre-existing, ${summary.fixed?.length ?? 0} fixed${(summary.acknowledgedFindings?.length ?? 0) === 0 ? "" : `, ${summary.acknowledgedFindings?.length} acknowledged (not counted)`}. ${(summary.acknowledgementLapses ?? []).map((lapse) => `${lapse.message} `).join("")}${summary.baselineRecorded ? "Automatically recorded the initial baseline; commit its file. " : ""}${questions.length === 0 ? "" : `Design system questions (${questions.length}), held instead of findings; answer with idiom_decide add-step|drift: ${questions.map((question) => `${question.id} — ${question.question}`).join(" ")} `}${designText}${probeText}${summary.baselineNotRecorded ? `${summary.baselineNotRecorded.message} ` : ""}${summary.captureFailures?.length ? `Coverage gaps: ${summary.captureFailures.map((tuple) => `${tuple.state}/${tuple.viewport}/${tuple.colorScheme}: ${tuple.message}`).join("; ")}. ` : ""}Report: ${summary.reportPath}`,
       data: {
         flow: flowId,
         ...(summary.captureFailures
@@ -1674,7 +1678,7 @@ export function registerIdiomTools(
   );
   register(
     "idiom_learn",
-    "Record a UI or UX problem a person pointed out, as idiom learn --yes does: interprets their words, finds the flow state from state, the screenshot or the words (else writes a draft state proposal), and writes the learned record plus any check configuration or ruling it implies. Returns the record, its matched or proposed state, its rule candidate and, when an element and a stored capture are known, why the covering rule stayed silent. Repeating the same observation and screenshot returns the existing record and writes nothing. Writes .idiom/learned.jsonl and may write .idiom/project.json, the design file, a flow manifest's invariants, .idiom/learned/<id>.png and .idiom/proposals/states/.",
+    "Record a UI or UX problem a person pointed out, as idiom learn --yes does: interprets their words, finds the flow state from state, the screenshot or the words (else writes a draft state proposal), and writes the learned record plus any check configuration it implies. Words Idiom cannot measure are kept as an observation, never written as a ruling: only a person makes design law, with idiom learn --ruling. Returns the record, its matched or proposed state, its rule candidate and, when an element and a stored capture are known, why the covering rule stayed silent. Repeating the same observation and screenshot returns the existing record and writes nothing. Writes .idiom/learned.jsonl and may write .idiom/project.json, a flow manifest's invariants, .idiom/learned/<id>.png and .idiom/proposals/states/.",
     z.strictObject({
       observation: z
         .string()

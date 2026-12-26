@@ -306,6 +306,26 @@ function looserModes(base: Project, head: Project): Loosened[] {
   return found;
 }
 
+/** Board errors newly exempted: that board is compared though it did not render. */
+function addedConsoleAllowances(base: Project, head: Project): Loosened[] {
+  const before = base.checks.designDrift?.allowConsole ?? [];
+  return (head.checks.designDrift?.allowConsole ?? []).flatMap(
+    (allowed, index) =>
+      // Text holding a substring already allowed exempts nothing more.
+      before.some((existing) => allowed.includes(existing))
+        ? []
+        : [
+            {
+              file: PROJECT,
+              path: `checks.designDrift.allowConsole[${index}]`,
+              from: "(none)",
+              to: allowed,
+              rules: rulesForCheckKey("designDrift"),
+            },
+          ],
+  );
+}
+
 /** A setting's `enabled` switch: as written, else its default. */
 function enabledOf(key: string, value: unknown): boolean {
   const enabled =
@@ -397,6 +417,7 @@ export function loosenedProject(base: Project, head: Project): Loosened[] {
     ...scalarThresholds(base, head),
     ...arrayThresholds(base, head),
     ...looserModes(base, head),
+    ...addedConsoleAllowances(base, head),
   ];
 }
 

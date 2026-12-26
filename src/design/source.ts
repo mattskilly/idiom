@@ -22,11 +22,19 @@ import {
   sniffImageMediaType,
 } from "../references/limits.js";
 import {
+  type ComponentMarkersConfig,
   type DesignLocation,
+  type DesignView,
   designLocationSchema,
   designSourceSchema,
+  designViewSuffix,
   imageDesignExtension,
 } from "../schemas/design.js";
+import {
+  type BoardMarker,
+  carryComponentMarkers,
+  findComponentMarkers,
+} from "./markers.js";
 import type {
   DesignDescriptor,
   DesignImage,
@@ -37,6 +45,8 @@ export type DesignSource = {
   url: string;
   provenance: NonNullable<DesignDescriptor["resolved"]>;
   image?: DesignImage | undefined;
+  /** Component markers tagged in a local HTML entry; absent when none. */
+  markers?: BoardMarker[] | undefined;
   close(): Promise<void>;
 };
 const extensionMedia: Record<string, DesignImageMediaType> = {
@@ -176,6 +186,9 @@ export async function resolveDesignSource(
   reference: DesignLocation,
   cwd: string,
   signal?: AbortSignal,
+  /** Local HTML only; the schema rejects it on every other source. */
+  view?: DesignView,
+  componentMarkers?: ComponentMarkersConfig,
 ): Promise<DesignSource> {
   reference = designLocationSchema.parse(reference);
   signal?.throwIfAborted();
@@ -222,10 +235,16 @@ export async function resolveDesignSource(
   if (!/\.html?$/i.test(entry) || !(await stat(entry)).isFile())
     throw new Error(`Design entry must be an HTML file: ${entry}`);
   const root = await realpath(dirname(entry));
-  if (!contained(root, await realpath(entry)))
+  const entryFile = await realpath(entry);
+  if (!contained(root, entryFile))
     throw new Error("Design entry escapes its resource root");
+  const { html, markers } = findComponentMarkers(
+    await readFile(entryFile, "utf8"),
+    componentMarkers,
+  );
   const server = await listen(async (request, response) => {
     try {
+      // The query and hash are for the board's scripts, not the file path.
       // Decode before resolution and validate again after symlink resolution.
       const path = decodeURIComponent(
         (request.url ?? "/").split(/[?#]/)[0] ?? "/",
@@ -238,7 +257,11 @@ export async function resolveDesignSource(
       file = await realpath(file);
       if (!contained(root, file))
         throw new Error("symlink escapes design root");
-      const data = await readFile(file);
+      // A board without markers is served from disk, byte for byte.
+      const data =
+        markers.length > 0 && file === entryFile
+          ? Buffer.from(html)
+          : await readFile(file);
       response.writeHead(200, {
         "content-type":
           media[extname(file).toLowerCase()] ?? "application/octet-stream",
@@ -250,8 +273,9 @@ export async function resolveDesignSource(
     }
   }, signal);
   return {
-    url: `http://127.0.0.1:${server.port}/${encodeURIComponent(basename(entry))}`,
+    url: `http://127.0.0.1:${server.port}/${encodeURIComponent(basename(entry))}${designViewSuffix(view)}`,
     provenance: { kind: "file", requested: source, final: entry, entry },
+    ...(markers.length === 0 ? {} : { markers }),
     close: server.close,
   };
 }
@@ -285,6 +309,8 @@ export async function navigateDesign(
 ): Promise<number> {
   const kind = source.provenance.kind;
   const fix = kind === "site" ? siteRemedy : remedy;
+  // Before the board's own scripts, and out of reach of its CSP.
+  if (source.markers?.length) await page.addInitScript(carryComponentMarkers);
   let response = await page.goto(source.url);
   validateResponse(response, fix);
   if (kind !== "image") designSourceSchema.parse(page.url());

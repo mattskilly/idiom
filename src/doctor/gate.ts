@@ -4,6 +4,7 @@
  * capture) and, with --start, times the server. One verdict line.
  */
 import { resolve } from "node:path";
+import { SHARED_CONFIG } from "../autobuild/schema.js";
 import { gateCommand } from "../autobuild/wiring.js";
 import { formatDuration } from "../capture/timings.js";
 import { RunFailure } from "../errors.js";
@@ -77,7 +78,7 @@ export type GateDoctorReport = {
     line: string;
     fix?: string | undefined;
   };
-  wiring: Pick<GateWiring, "sources" | "problems">;
+  wiring: Omit<GateWiring, "root">;
   wrapper?: WrapperProbe | undefined;
   plan: GateDoctorPlan;
   server?: GateDoctorServer | undefined;
@@ -163,12 +164,27 @@ function summarizePlan(
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? "" : "s"}`;
 
-function wiringProblems(
-  wiring: Pick<GateWiring, "sources" | "problems">,
-): GateDoctorProblem[] {
+function wiringProblems(wiring: Omit<GateWiring, "root">): GateDoctorProblem[] {
   const autobuild = wiring.sources.find(
     (source) => source.source === "autobuild",
   );
+  if (wiring.sources.length === 0 && wiring.autobuild2 !== undefined) {
+    const { path } = wiring.autobuild2;
+    const add = `add "${gateCommand}" to [verify].commands in ${path}`;
+    const problem = wiring.problems[0];
+    return [
+      {
+        kind: "not-wired",
+        line: `gate: not wired (${problem ?? "no Idiom gate in [verify].commands and no workflow uses the Idiom Action"})`,
+        fix: problem
+          ? `fix ${path} by hand, then idiom doctor --gate`
+          : // Wiring writes the shared config only.
+            path === SHARED_CONFIG
+            ? `${add}, or ${WIRE}`
+            : add,
+      },
+    ];
+  }
   if (wiring.sources.length === 0)
     return [
       wiring.problems.length
@@ -208,7 +224,7 @@ function wiringProblems(
 
 /** Every failing condition, first-wins order: the first is the verdict. */
 export function gateDoctorProblems(parts: {
-  wiring: Pick<GateWiring, "sources" | "problems">;
+  wiring: Omit<GateWiring, "root">;
   wrapper?: WrapperProbe | undefined;
   wrapperLabel?: string | undefined;
   plan: GateDoctorPlan;
@@ -227,7 +243,7 @@ export function gateDoctorProblems(parts: {
     problems.push({
       kind: "wrapper-refuses",
       line: `gate: wrapper refuses check (${label}: "${parts.wrapper.message ?? `exit ${parts.wrapper.exitCode}`}")`,
-      fix: `let ${label} pass check --gate through to idiom, or set [commands].idiom-check to "${gateCommand}"`,
+      fix: `let ${label} pass check --gate through to idiom, or ${parts.wiring.autobuild2 === undefined ? "set [commands].idiom-check to" : "replace its [verify].commands entry with"} "${gateCommand}"`,
     });
   }
   problems.push(...wiringProblems(parts.wiring));
@@ -356,19 +372,22 @@ export async function runGateDoctor(options: {
       surfaces: false,
       dependencies: options.dependencies?.doctor,
     });
-    const failed = report.steps.find((step) => step.status === "fail");
+    // Unreadable rulings don't stop the server; plain doctor reports them.
+    const failed = report.steps.find(
+      (step) => step.status === "fail" && step.id !== "rulings",
+    );
     server = {
-      ok: report.failure === undefined,
+      ok: failed === undefined,
       ms: report.steps
         .filter((step) => STARTUP_STEPS.has(step.id))
         .reduce((sum, step) => sum + step.ms, 0),
-      ...(report.failure === undefined
+      ...(failed === undefined
         ? {}
         : {
             failure: {
-              step: failed?.id ?? report.failure.stage,
-              detail: failed?.detail ?? report.failure.message,
-              hint: failed?.hint ?? report.failure.hint,
+              step: failed.id,
+              detail: failed.detail ?? "",
+              hint: failed.hint ?? "",
             },
           }),
     };
@@ -395,7 +414,7 @@ export async function runGateDoctor(options: {
 function wiringLine(source: GateWiringSource): string {
   const where =
     source.source === "autobuild"
-      ? "autobuild.toml [commands].idiom-check"
+      ? `${source.path} ${source.schema === "2.x" ? "[verify].commands" : "[commands].idiom-check"}`
       : source.path;
   const resolves =
     source.resolves === "wrapper"

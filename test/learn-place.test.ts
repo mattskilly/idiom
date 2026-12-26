@@ -5,7 +5,7 @@ import { PNG } from "pngjs";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.js";
 import { learnCommand } from "../src/commands/learn.js";
-import { placeObservation } from "../src/learn/place.js";
+import { draftStateBase, placeObservation } from "../src/learn/place.js";
 import { webStateSchema } from "../src/schemas/flow.js";
 import { learnedEntrySchema } from "../src/schemas/learned.js";
 import { validateProject } from "../src/validation.js";
@@ -321,12 +321,13 @@ test("with no screenshot the words place the observation, or it is proposed when
   });
   expect(named).toMatchObject({
     recorded: true,
-    kind: "ruling",
+    kind: "observation",
     placement: { via: "words", tokens: ["setting"] },
   });
   const ambiguous = await learnCommand({
     project,
     observation: "the toolbar labels feel cramped",
+    ruling: true,
     yes: true,
     dependencies: { gitTopology: noTopology },
   });
@@ -412,7 +413,10 @@ test("--state placements are recorded as such; the CLI says when a state is prop
   );
   expect(code).toBe(0);
   expect(output.join("\n")).toContain(
-    "Recorded learned-2 (ruling), open, with a draft flow state proposal — .idiom/proposals/states/learned-2.json,",
+    "Recorded learned-2 (observation), open, with a draft flow state proposal — .idiom/proposals/states/learned-2.json,",
+  );
+  expect(output.join("\n")).toContain(
+    "Not design law: pass --ruling to make it one.\nNext: add the draft state in .idiom/proposals/states/learned-2.json",
   );
 }, 60_000);
 
@@ -790,3 +794,16 @@ test("a url-reached draft inherits its flow's kind, not the kind of the placehol
   expect(proposal.state.surfaceKind).toBeUndefined();
   expect(proposal.next).toContain("check its surface kind (operate:");
 }, 60_000);
+
+test("a draft state id keeps a surface's own first four words and an observation's first content words", () => {
+  const surface = (text: string) => draftStateBase({ from: "surface", text });
+  expect(surface("Settings")).toBe("settings");
+  expect(surface("The user’s menu / AI (beta) panel")).toBe(
+    "the-users-menu-ai",
+  );
+  expect(surface("—")).toBe("");
+  for (const from of ["state", "observation"] as const)
+    expect(
+      draftStateBase({ from, text: "The settings rows are too cramped" }),
+    ).toBe("setting-row-cramped");
+});

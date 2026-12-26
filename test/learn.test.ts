@@ -320,7 +320,7 @@ test("invariant, glossary and mirrored observations land in their check configur
   ]);
 }, 60_000);
 
-test("free text becomes a design-law ruling through the ruling machinery", async () => {
+test("--ruling records free text as a design-law ruling through the ruling machinery", async () => {
   const project = await learnProject();
   const designPath = join(project, "DESIGN.md");
   const namesPath = join(project, ".idiom", "ruling-names.json");
@@ -331,6 +331,7 @@ test("free text becomes a design-law ruling through the ruling machinery", async
     project,
     state: "editor",
     observation: "section headers never use all caps",
+    ruling: true,
     dependencies: {
       confirm: async (diff) => {
         shown = diff;
@@ -349,6 +350,7 @@ test("free text becomes a design-law ruling through the ruling machinery", async
     project,
     state: "editor",
     observation: "section headers never use all caps",
+    ruling: true,
     yes: true,
     dependencies: { gitTopology: noTopology },
   });
@@ -385,6 +387,43 @@ test("free text becomes a design-law ruling through the ruling machinery", async
     dependencies: { gitTopology: noTopology },
   });
   expect(forced).toMatchObject({ recorded: true, kind: "ruling" });
+}, 60_000);
+
+test("free text without --ruling is an observation on its state, whether prompted or --yes, and never design law", async () => {
+  const project = await learnProject();
+  const read = (path: string) => readFile(join(project, path), "utf8");
+  const design = await read("DESIGN.md");
+  const config = await read(".idiom/project.json");
+  const names = await read(".idiom/ruling-names.json");
+  for (const answer of [{ yes: true }, { confirm: async () => true }]) {
+    const result = await learnCommand({
+      project,
+      state: "editor",
+      observation: "section headers never use all caps",
+      screenshot: join(
+        project,
+        `.idiom/reports/${runId}/editor/desktop/screenshot.png`,
+      ),
+      yes: "yes" in answer,
+      dependencies: { gitTopology: noTopology, ...answer },
+    });
+    if (!result.recorded) throw new Error("not recorded");
+    expect(result).toMatchObject({
+      kind: "observation",
+      next: "Recorded as an observation on studio-lab/editor. Not design law: pass --ruling to make it one.",
+      entry: {
+        state: "editor",
+        target: { file: ".idiom/flows/studio-lab.json" },
+        entry: null,
+        candidate: { kind: "ruling", checkable: "judged" },
+        screenshot: `.idiom/learned/${result.id}.png`,
+      },
+    });
+    await access(join(project, `.idiom/learned/${result.id}.png`));
+  }
+  expect(await read("DESIGN.md")).toBe(design);
+  expect(await read(".idiom/project.json")).toBe(config);
+  expect(await read(".idiom/ruling-names.json")).toBe(names);
 }, 60_000);
 
 test("the learn CLI prints the diff, then the recorded id or the cancellation", async () => {
@@ -437,6 +476,7 @@ test("the learn CLI prints the diff, then the recorded id or the cancellation", 
     "Recorded learned-1 (component) — .idiom/project.json, .idiom/learned.jsonl",
   );
   expect(output.join("")).toContain("Next: idiom check studio-lab");
+  expect(output.join("")).toContain("Undo: idiom learn --undo learned-1");
 }, 60_000);
 
 test("a measurable law configures its check, names it and the scope, and leaves DESIGN.md alone", async () => {
@@ -542,7 +582,7 @@ test("a toolbar centring law compiles to toolbar-layout and shows the summary ab
   });
 });
 
-test("a law on an unknown surface with no capture or selector stays a ruling and says why; prose stays a ruling word for word", async () => {
+test("a law on an unknown surface with no capture or selector is an observation that says why", async () => {
   const { project } = await studioProject(directories);
   let shown = "";
   const result = await learnCommand({
@@ -555,14 +595,19 @@ test("a law on an unknown surface with no capture or selector stays a ruling and
     },
     dependencies: { gitTopology: noTopology },
   });
-  expect(result).toMatchObject({ recorded: true, kind: "ruling" });
+  const why = 'no selector for "inspector"; pass --selector to compile it';
+  expect(result).toMatchObject({
+    recorded: true,
+    kind: "observation",
+    notCompiled: why,
+    next: `Recorded as an observation on studio-lab/editor. Not design law: pass --ruling to make it one.\nNot compiled to a check: ${why}.`,
+  });
   expect(shown).toContain(
-    'Not compiled to a check: no selector for "inspector"; pass --selector to compile it. Recorded as a ruling for the model reviewer.',
+    `Not compiled to a check: ${why}. Recorded as an observation; pass --ruling to make it design law.`,
   );
-  expect(
-    parseRulingBlocks(await readFile(join(project, "DESIGN.md"), "utf8"))
-      .resolutions[0]?.wording,
-  ).toBe("Nothing in the inspector sits closer than 4px.");
+  expect(await readFile(join(project, "DESIGN.md"), "utf8")).not.toContain(
+    "idiom:ruling",
+  );
 
   // With --selector the same words compile.
   const scoped = await learnCommand({
@@ -579,7 +624,7 @@ test("a law on an unknown surface with no capture or selector stays a ruling and
   });
 });
 
-test("a content law shows its diff and writes nothing until confirmed; words naming no kinds stay a ruling", async () => {
+test("a content law shows its diff and writes nothing until confirmed; words naming no kinds are an observation", async () => {
   const { project } = await studioProject(directories);
   const projectPath = join(project, ".idiom", "project.json");
   const before = await readFile(projectPath, "utf8");
@@ -641,13 +686,8 @@ test("a content law shows its diff and writes nothing until confirmed; words nam
     },
     dependencies: { gitTopology: noTopology },
   });
-  expect(cramped).toMatchObject({ recorded: true, kind: "ruling" });
+  expect(cramped).toMatchObject({ recorded: true, kind: "observation" });
   expect(prose).not.toContain("Compiles to");
-  expect(
-    parseRulingBlocks(
-      await readFile(join(project, "DESIGN.md"), "utf8"),
-    ).resolutions.map((resolution) => resolution.wording),
-  ).toContain("The cards feel cramped.");
 });
 
 test("the interface-reach spacing law re-enables its check and shows in idiom context", async () => {

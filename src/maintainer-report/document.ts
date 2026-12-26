@@ -19,7 +19,12 @@ import {
 import { conditionStorePath, openConditions } from "../unattended/store.js";
 import { IDIOM_VERSION } from "../version.js";
 import { runNamesNewestFirst } from "./collect.js";
-import type { QueuedEntry, QueueState } from "./queue.js";
+import {
+  type QueuedEntry,
+  type QueueState,
+  reportQueueDirectory,
+} from "./queue.js";
+import { readReplaySummaries, replaySnapshot } from "./replay.js";
 
 /** The id `idiom report --show` prints while reports are off. */
 export const PLACEHOLDER_REPORT_ID = "00000000-0000-4000-8000-000000000000";
@@ -229,7 +234,8 @@ async function scorecardWeeks(
 /**
  * Packs queued entries and the project's snapshots into documents of at most
  * 32 KiB. The first document carries the snapshots (decisions, ratings,
- * conditions, new misses, and the scorecard when a week has passed); each
+ * conditions, new misses, the newest replay counts per import, and the
+ * scorecard when a week has passed); each
  * crash is its own document; runs follow oldest first. Every document goes through the
  * schema, so nothing outside it can be sent.
  */
@@ -240,6 +246,8 @@ export async function buildReportDocuments(options: {
   state: QueueState;
   now: number;
   scorecardBudgetMs?: number | undefined;
+  /** Where `replay.json` lives; default the project's report queue directory. */
+  queueDirectory?: string | undefined;
 }): Promise<{ documents: ReportDocument[]; invalid: string[] }> {
   const { projectDirectory, now } = options;
   const header = {
@@ -291,6 +299,15 @@ export async function buildReportDocuments(options: {
   const misses = await newMisses(projectDirectory, options.state.missesThrough);
   if (misses.misses !== undefined) snapshot.misses = misses.misses;
   if (misses.through !== undefined) state.missesThrough = misses.through;
+  const replay = replaySnapshot(
+    await (options.queueDirectory === undefined
+      ? reportQueueDirectory(projectDirectory)
+      : Promise.resolve(options.queueDirectory)
+    )
+      .then(readReplaySummaries)
+      .catch(() => []),
+  );
+  if (replay !== undefined) snapshot.replay = replay;
   const lastScorecard =
     options.state.lastScorecardAt === undefined
       ? -Infinity

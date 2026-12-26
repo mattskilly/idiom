@@ -1,4 +1,8 @@
 import { join } from "node:path";
+import {
+  autobuildFeatures,
+  detectAutobuildVersion,
+} from "../autobuild/version.js";
 import { type LockOptions, withFileLock } from "../baseline/lock.js";
 import {
   classifyQuestion,
@@ -6,7 +10,12 @@ import {
 } from "../learn/harvest-classify.js";
 import type { Exec } from "../learn/harvest-sources.js";
 import type { EscalationAnswer } from "../schemas/escalation-answer.js";
-import { answerBuild, type OpenEscalation, readOpenEscalations } from "./ab.js";
+import {
+  answerBuild,
+  BLOCKED_REASON_SOURCE,
+  type OpenEscalation,
+  readOpenEscalations,
+} from "./ab.js";
 import { guidanceText, summaryParagraph } from "./guidance.js";
 import {
   answerKey,
@@ -41,28 +50,29 @@ export type EscalationItem = {
   guidance?: string | undefined;
   /** True once `ab answer` succeeded this pass. */
   answered?: boolean | undefined;
+  /**
+   * True once guidance was posted to the build's channel this pass
+   * (Autobuild 2); the build stays blocked until its lead decides.
+   */
+  posted?: boolean | undefined;
 };
 
-export type EscalationPass =
-  | {
-      status: "read";
-      items: EscalationItem[];
-      answered: EscalationAnswer[];
-      warnings: string[];
-    }
-  | {
-      status: "unavailable";
-      reason: string;
-      items: EscalationItem[];
-      answered: EscalationAnswer[];
-      warnings: string[];
-    };
+export type EscalationPass = {
+  /** The Autobuild major whose CLI was used. */
+  autobuild: 1 | 2;
+  items: EscalationItem[];
+  /** Answered through `ab answer` this pass (Autobuild 1). */
+  answered: EscalationAnswer[];
+  /** Posted to the build's lead this pass (Autobuild 2). */
+  posted: EscalationAnswer[];
+  warnings: string[];
+} & ({ status: "read" } | { status: "unavailable"; reason: string });
 
 export type EscalationPassOptions = {
   projectDirectory: string;
   stateProjectDirectory: string;
   designFile: string;
-  /** Answer decisive escalations through `ab answer`; otherwise only list. */
+  /** Send guidance to decisive escalations; otherwise only list. */
   answer: boolean;
   environment: NodeJS.ProcessEnv;
   exec?: Exec | undefined;
@@ -73,10 +83,14 @@ export type EscalationPassOptions = {
 export const escalationLockPath = (stateProjectDirectory: string) =>
   join(stateProjectDirectory, ".idiom", "escalations.lock");
 
-/** Only an agent can ask a design question; stall and policy raises are process. */
+/**
+ * Only an agent can ask a design question; stall and policy raises are process.
+ * An Autobuild 2 blocked reason does not say who raised it: its text decides.
+ */
 function classify(escalation: OpenEscalation): QuestionClass {
   const classification = classifyQuestion(escalation.question);
-  return escalation.source === "agent"
+  return escalation.source === "agent" ||
+    escalation.source === BLOCKED_REASON_SOURCE
     ? classification
     : { ...classification, design: false };
 }
@@ -84,26 +98,37 @@ function classify(escalation: OpenEscalation): QuestionClass {
 /**
  * One pass over the repository's open autobuild escalations: classify each,
  * match design questions against recorded precedent, and (with `answer`)
- * answer the ones precedent settles. Never answers a non-design escalation,
- * a paused build, a build with more than one open escalation, or a build
- * Idiom already answered; never retries, dismisses, revises or aborts.
+ * answer the ones precedent settles. On Autobuild 2 it reads blocked builds'
+ * reasons and posts the guidance to the build's channel. Never answers a
+ * non-design escalation, a paused build, a build with more than one open
+ * escalation, or a build Idiom already answered; never retries, dismisses,
+ * revises or aborts.
  */
 export async function runEscalationPass(
   options: EscalationPassOptions,
 ): Promise<EscalationPass> {
   const now = options.now ?? (() => new Date());
   const pass = async (): Promise<EscalationPass> => {
+    const found = await detectAutobuildVersion(options.projectDirectory, {
+      environment: options.environment,
+    });
+    // No version found reads as 1.x, whose commands fail by name on 2.x.
+    const autobuild2 = autobuildFeatures(found?.version).schema2;
+    const autobuild = autobuild2 ? 2 : 1;
     const read = await readOpenEscalations({
       root: options.projectDirectory,
       environment: options.environment,
       exec: options.exec,
+      autobuild2,
     });
     if (read.status === "unavailable")
       return {
         status: "unavailable",
         reason: read.reason,
+        autobuild,
         items: [],
         answered: [],
+        posted: [],
         warnings: [],
       };
     const warnings = read.skipped.map(
@@ -166,7 +191,9 @@ export async function runEscalationPass(
                 : build.escalations.length !== 1
                   ? `build has ${build.escalations.length} open escalations`
                   : answeredBuilds.has(build.slug)
-                    ? "Idiom already answered an escalation on this build"
+                    ? autobuild2
+                      ? "Idiom already posted guidance to this build"
+                      : "Idiom already answered an escalation on this build"
                     : undefined;
           if (guard !== undefined)
             open = { reason: guard, closest: verdict.decisive };
@@ -193,42 +220,43 @@ export async function runEscalationPass(
           classification,
           matches,
           verdict: "decisive",
-          guidance: guidanceText(decisive),
+          guidance: guidanceText(decisive, { posted: autobuild2 }),
         });
       }
     }
 
     const answered: EscalationAnswer[] = [];
+    const posted: EscalationAnswer[] = [];
     if (options.answer) {
       for (const item of items) {
         if (item.verdict !== "decisive" || item.guidance === undefined)
           continue;
         const [precedent] = item.matches;
         if (precedent === undefined) continue;
-        try {
-          await answerBuild({
-            root: options.projectDirectory,
-            environment: options.environment,
-            exec: options.exec,
-            slug: item.build,
-            text: item.guidance,
-          });
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          warnings.push(reason);
+        const sent = await answerBuild({
+          root: options.projectDirectory,
+          environment: options.environment,
+          exec: options.exec,
+          autobuild2,
+          slug: item.build,
+          text: item.guidance,
+        });
+        if (sent.status === "unavailable") {
+          warnings.push(sent.reason);
           item.verdict = "open";
-          item.reason = reason;
+          item.reason = sent.reason;
           item.summary = summaryParagraph({
             build: item.build,
             escalation: item,
-            reason,
+            reason: sent.reason,
             closest: precedent,
           });
           continue;
         }
-        // Recorded only after `ab answer` succeeded; the escalation is then
-        // closed in autobuild, so a crash here loses a history line, never
-        // causes a second answer.
+        // Recorded only after the send succeeded. `ab answer` closed the
+        // escalation, so a crash here loses a history line, never causes a
+        // second answer. An Autobuild 2 build stays blocked after a post, so a
+        // crash here can post the same guidance once more on the next pass.
         const record: EscalationAnswer = {
           version: 1,
           at: now().toISOString(),
@@ -249,13 +277,19 @@ export async function runEscalationPass(
             sharedTerms: precedent.sharedTerms,
           },
           actor: "idiom",
+          ...(sent.status === "posted" ? { delivery: "posted" as const } : {}),
         };
         await appendEscalationAnswer(options.stateProjectDirectory, record);
-        item.answered = true;
-        answered.push(record);
+        if (sent.status === "posted") {
+          item.posted = true;
+          posted.push(record);
+        } else {
+          item.answered = true;
+          answered.push(record);
+        }
       }
     }
-    return { status: "read", items, answered, warnings };
+    return { status: "read", autobuild, items, answered, posted, warnings };
   };
 
   if (!options.answer) return pass();

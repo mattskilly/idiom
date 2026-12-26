@@ -53,6 +53,8 @@ export type WatchEvent =
       at: string;
       /** The escalations answered from precedent this pass. */
       answered: Array<{ build: string; escalation: string }>;
+      /** Those whose guidance was posted to the build's lead (Autobuild 2). */
+      posted?: Array<{ build: string; escalation: string }> | undefined;
       /** Design escalations left for a person. */
       open: number;
       /** Escalations that are not design questions. */
@@ -359,14 +361,22 @@ export async function runWatch(options: WatchOptions): Promise<WatchRunResult> {
             return;
           }
           escalationsFailing = false;
-          if (pass.answered.length === 0 && pass.warnings.length === 0) return;
+          if (
+            pass.answered.length === 0 &&
+            pass.posted.length === 0 &&
+            pass.warnings.length === 0
+          )
+            return;
+          const ids = (records: EscalationPass["answered"]) =>
+            records.map((record) => ({
+              build: record.build,
+              escalation: record.escalation,
+            }));
           options.log({
             event: "escalations",
             at: at(),
-            answered: pass.answered.map((record) => ({
-              build: record.build,
-              escalation: record.escalation,
-            })),
+            answered: ids(pass.answered),
+            ...(pass.posted.length === 0 ? {} : { posted: ids(pass.posted) }),
             open: pass.items.filter((item) => item.verdict === "open").length,
             ignored: pass.items.filter((item) => item.verdict === "not-design")
               .length,
@@ -480,6 +490,7 @@ export async function runWatch(options: WatchOptions): Promise<WatchRunResult> {
 const statusText: Record<WatchOutcome["baseline"]["status"], string> = {
   advanced: "advanced",
   current: "current",
+  covered: "covered",
   superseded: "superseded",
   "not-advanced": "not advanced",
   failed: "failed",
@@ -541,12 +552,18 @@ export function renderWatchEvent(event: WatchEvent, json = false): string {
     case "retry":
       return `${event.at} ${short(event.commit)} attempt ${event.attempt} failed (${event.error}); retrying`;
     case "escalations": {
-      if (event.answered.length === 0)
+      const posted = event.posted ?? [];
+      const sent = posted.length > 0 ? posted : event.answered;
+      if (sent.length === 0)
         return `${event.at} escalations not answered: ${event.reason ?? "nothing settled"}`;
-      const answered = event.answered
+      const list = sent
         .map((item) => `${item.build} ${item.escalation}`)
         .join(", ");
-      return `${event.at} escalations: answered ${event.answered.length} (${answered}); ${event.open} left open${event.reason === undefined ? "" : ` (${event.reason})`}`;
+      const did =
+        posted.length > 0
+          ? `posted ${sent.length} to the build's lead`
+          : `answered ${sent.length}`;
+      return `${event.at} escalations: ${did} (${list}); ${event.open} left open${event.reason === undefined ? "" : ` (${event.reason})`}`;
     }
     case "stop":
       return `${event.at} stopped${event.inFlight === undefined ? "" : `; ${short(event.inFlight)} will be redone`}`;

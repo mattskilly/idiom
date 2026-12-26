@@ -11,8 +11,9 @@
 //
 // --inbox reads the maintainer reports a dogfood sends, from a local clone of
 // the inbox repository (clone it yourself; this reads only the directory and
-// never the network). Gates 2-4 then use those reports, or the --project
-// checkout when its evidence is newer; gate 1 is not in maintainer reports.
+// never the network). Gates 1-4 then use those reports, or the --project
+// checkout when its evidence is newer; gate 1 only once a report carries a
+// learn --replay summary.
 // Reports are validated with the CLI's own schema; invalid files are skipped.
 //
 // Per gate it prints holds, fails, unmeasured or stale, the value against the

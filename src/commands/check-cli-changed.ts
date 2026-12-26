@@ -37,6 +37,7 @@ export async function checkChangedCli(run: CheckRun): Promise<void> {
   const output = await withFailureJson(options.json, flow, writeOut, () =>
     checkChanged({
       ...options,
+      tested: run.tested,
       stress: undefined,
       salvageInterrupted: true,
       flow,
@@ -65,6 +66,7 @@ export async function checkChangedCli(run: CheckRun): Promise<void> {
               failOn: options.failOn,
               failOnJudged: options.failOnJudged,
               base: context.cwd ?? process.cwd(),
+              tested: run.tested,
             }),
           ),
         )

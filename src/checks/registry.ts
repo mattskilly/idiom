@@ -105,6 +105,7 @@ import { selectedStateCheck } from "./selected-state.js";
 import { selectionOutlineCheck } from "./selection-outline.js";
 import { notApplicable } from "./shared.js";
 import { shellVisibilityCheck } from "./shell-visibility.js";
+import { siblingAffordanceCheck } from "./sibling-affordance.js";
 import { siblingChromeCheck } from "./sibling-chrome.js";
 import { spacingRhythmCheck } from "./spacing-rhythm.js";
 import { spacingTargetCheck } from "./spacing-target.js";
@@ -276,7 +277,11 @@ export const signalChecks: DeterministicCheck[] = [
   rowAlignCheck,
   oversizedControlCheck,
   approvedLookCheck,
+  siblingAffordanceCheck,
 ];
+
+/** Revealed-state checks that judge a reveal against its state's design. */
+const REVEALED_KEEPS_DESIGN = new Set<string>(["sibling-affordance"]);
 
 /**
  * Checks run on revealed states (probe-opened disclosures and one-step mode
@@ -291,6 +296,7 @@ export const revealedStateChecks: DeterministicCheck[] = [
   selectionOutlineCheck,
   rowAlignCheck,
   oversizedControlCheck,
+  siblingAffordanceCheck,
 ];
 
 /**
@@ -372,6 +378,7 @@ export function checksConfigFrom(
     raggedRow: { ...merged.raggedRow },
     rowAlign: { ...merged.rowAlign },
     oversizedControl: { ...merged.oversizedControl },
+    siblingAffordance: { ...merged.siblingAffordance },
     approvedLook: {
       enabled: merged.approvedLook.enabled,
       tolerances: { ...merged.approvedLook.tolerances },
@@ -713,11 +720,16 @@ export function* deterministicCheckUnits(
       for (const check of revealedStateChecks) {
         if (tuple.story !== undefined && PAGE_LEVEL_CHECKS.has(check.id))
           continue;
+        // sibling-affordance reads the state's design for intended
+        // exceptions; a reveal is the same page, so it keeps that design.
+        const judged = REVEALED_KEEPS_DESIGN.has(check.id)
+          ? { ...synthetic, design: tuple.design, designs: tuple.designs }
+          : synthetic;
         const result = check.run({
-          tuple: synthetic,
+          tuple: judged,
           narrowViewport: tuple.width === narrowWidth,
           config,
-          tuples: [synthetic],
+          tuples: [judged],
         });
         for (const candidate of result.candidates) {
           if (revealedIgnoredRules.has(candidate.rule)) continue;

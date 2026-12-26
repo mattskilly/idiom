@@ -15,6 +15,7 @@ import {
 } from "../critique/reference-bound.js";
 import type { CritiqueEvidenceLimits } from "../critique/types.js";
 import type { AcknowledgementLapse } from "../decisions/acknowledgements.js";
+import { designNotes } from "../design/components.js";
 import { tupleDesigns } from "../design/evidence.js";
 import type { LoadedDesign } from "../design/types.js";
 import {
@@ -531,7 +532,13 @@ function designTupleHtml(
   const sources = designs
     .map((design) => {
       const figma = design.descriptor.figma;
-      return `<p>${escapeHtml(designSourceTitle(design.descriptor))}${several ? ` (${escapeHtml(design.descriptor.name ?? "design")})` : ""}: ${escapeHtml(design.descriptor.source)}${figma ? ` · Figma file version ${escapeHtml(figma.version)} · <a href="${escapeHtmlAttribute(figma.link)}">frame</a> · variables: ${escapeHtml(figma.variables)}` : ""}</p>${design.regions?.uncompared.length ? `<p>Not compared${several ? ` (${escapeHtml(design.descriptor.name ?? "design")})` : ""}: ${escapeHtml(design.regions.uncompared.map((band) => `${band.side} rows ${band.top}–${band.top + band.height} px`).join("; "))}</p>` : ""}${design.unavailable ? `<p><strong>Design unavailable${several ? ` (${escapeHtml(design.descriptor.name ?? "design")})` : ""}:</strong> ${escapeHtml(design.unavailable)}</p>` : ""}`;
+      return `<p>${escapeHtml(designSourceTitle(design.descriptor))}${several ? ` (${escapeHtml(design.descriptor.name ?? "design")})` : ""}: ${escapeHtml(design.descriptor.source)}${figma ? ` · Figma file version ${escapeHtml(figma.version)} · <a href="${escapeHtmlAttribute(figma.link)}">frame</a> · variables: ${escapeHtml(figma.variables)}` : ""}</p>${design.regions?.uncompared.length ? `<p>Not compared${several ? ` (${escapeHtml(design.descriptor.name ?? "design")})` : ""}: ${escapeHtml(design.regions.uncompared.map((band) => `${band.side} rows ${band.top}–${band.top + band.height} px`).join("; "))}</p>` : ""}${designNotes(
+        design,
+      )
+        .map((note) => `<p>${escapeHtml(note)}</p>`)
+        .join(
+          "",
+        )}${design.unavailable ? `<p><strong>Design unavailable${several ? ` (${escapeHtml(design.descriptor.name ?? "design")})` : ""}:</strong> ${escapeHtml(design.unavailable)}</p>` : ""}`;
     })
     .join("");
   const figures = designs

@@ -2,9 +2,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { Page } from "playwright";
 import postcss from "postcss";
+import { unwrapComponentMarkers } from "../design/markers.js";
 import { classifyDocument } from "../document.js";
 import { IdiomError } from "../errors.js";
 import { contractRoles } from "../interaction-contract/schema.js";
+import type { AppComponents } from "../schemas/design.js";
 import {
   type EffectiveInvariant,
   invariantLabel,
@@ -15,6 +17,7 @@ import { inlineDeclarations } from "../system/learn/inline.js";
 import { normalizeCssValues } from "../system/learn/normalize.js";
 import { type DesignToken, tokenIdentity } from "../system/learn/schema.js";
 import type { ExtractedToken } from "../system/learn/types.js";
+import { markAppComponents } from "./app-components.js";
 import { ensureAuthoredRuleIndex } from "./authored-rules-dom.js";
 import {
   type ChromeDefaultsResult,
@@ -22,6 +25,7 @@ import {
   ensureChromeDefaultsDom,
 } from "./chrome-defaults-dom.js";
 import { menuTriggerPattern } from "./collection-actions.js";
+import { markControlFacts } from "./control-facts.js";
 import {
   type CopyContextWindow,
   ensureCopyContextDom,
@@ -529,6 +533,10 @@ export type ObserveOptions = {
   visualBlank?: ChecksConfig["visualBlank"];
   loadingStuck?: boolean | undefined;
   designComparison?: boolean | undefined;
+  /** The page is a design board whose component markers were tagged. */
+  boardMarkers?: boolean | undefined;
+  /** How the app marks the components a design board names. */
+  appComponents?: AppComponents | undefined;
   /** Gallery frames are recorded for screenshot band sampling when auto. */
   mediaFill?:
     | { auto: boolean; ignore: string[]; tolerance?: number | undefined }
@@ -597,8 +605,8 @@ export type ObserveOptions = {
    * The in-page legibility and layout scans (hidden-at-rest, edge-text,
    * cramped-padding, heading-rhythm, type-legibility, numeric-align,
    * ragged-row, control-gap, negative-spacing, toolbar-layout,
-   * component-content, row-align, oversized-control); a scan left out records
-   * no field.
+   * component-content, row-align, oversized-control, sibling-affordance); a
+   * scan left out records no field.
    */
   legibility?: LegibilityOptions | undefined;
   /** Record `textOcclusions`: text covered by an opaque element above it. */
@@ -667,6 +675,7 @@ export async function observePage(
       maskMembership: [],
       tokens: { status: "not-configured" },
     };
+  if (observeOptions.boardMarkers) await page.evaluate(unwrapComponentMarkers);
   const liveness = observeOptions.liveness
     ? await sampleLiveness(page, observeOptions.liveness)
     : undefined;
@@ -1177,6 +1186,7 @@ async function observeWithTokens(
         "aria-valuenow",
         "checked",
         "data-assumed",
+        "data-idiom-component",
         "data-idiom-crop",
         "data-idiom-name",
         "translate",
@@ -2259,11 +2269,12 @@ async function observeWithTokens(
             };
       };
       const primaryMarked = new Set<Element>();
-      const isPrimaryAction = (element: Element): boolean => {
-        const html = element as HTMLButtonElement;
-        if (html.disabled === true || element.matches(":disabled"))
-          return false;
-        if (element.getAttribute("aria-disabled") === "true") return false;
+      const isDisabled = (element: Element): boolean =>
+        (element as HTMLButtonElement).disabled === true ||
+        element.matches(":disabled") ||
+        element.getAttribute("aria-disabled") === "true";
+      /** Built as the primary action, whether or not it can be used now. */
+      const isPrimaryControl = (element: Element): boolean => {
         if (primaryMarked.has(element)) return true;
         if (
           (element instanceof HTMLButtonElement ||
@@ -2278,6 +2289,8 @@ async function observeWithTokens(
           element.getAttribute("data-variant") === "primary"
         );
       };
+      const isPrimaryAction = (element: Element): boolean =>
+        !isDisabled(element) && isPrimaryControl(element);
       const textFill = (style: CSSStyleDeclaration) =>
         style.getPropertyValue("-webkit-text-fill-color") || style.color;
       // Label paint at each rendered text owner (child spans, literal
@@ -2594,6 +2607,27 @@ async function observeWithTokens(
               nativeReference(type, styles.colorScheme || "normal"),
         };
       };
+      const nativeStateOf = (element: Element) => {
+        if (
+          element instanceof HTMLInputElement &&
+          (element.type === "checkbox" || element.type === "radio")
+        )
+          return {
+            name: "aria-checked" as const,
+            value:
+              element.type === "checkbox" && element.indeterminate
+                ? ("mixed" as const)
+                : element.checked
+                  ? ("true" as const)
+                  : ("false" as const),
+          };
+        if (element instanceof HTMLOptionElement)
+          return {
+            name: "aria-selected" as const,
+            value: element.selected ? ("true" as const) : ("false" as const),
+          };
+        return undefined;
+      };
       const signalsFor = (element: Element, rect: DOMRect) => {
         const styles = getComputedStyle(element);
         const px = (value: string) => Number.parseFloat(value) || 0;
@@ -2604,8 +2638,13 @@ async function observeWithTokens(
         const haspopup = element.getAttribute("aria-haspopup") ?? undefined;
         const nodeId = element.getAttribute("data-node-id") ?? undefined;
         const nativeControl = nativeControlOf(element, styles);
+        const nativeState = nativeStateOf(element);
         return {
           ...(nativeControl === undefined ? {} : { nativeControl }),
+          ...(nativeState === undefined ? {} : { nativeState }),
+          ...(isDisabled(element) && isPrimaryControl(element)
+            ? { disabledPrimary: true as const }
+            : {}),
           role: implicitRole(element),
           name: accessibleName(element),
           described: describedElsewhere(element),
@@ -2936,6 +2975,7 @@ async function observeWithTokens(
                 .filter(({ mark }) => mark.purpose === "hidden-ok")
                 .flatMap(({ elements }) => elements),
               enabled: legibilityInput,
+              nameOf: accessibleName,
               spacingScope: legibilityInput.negativeSpacingScope,
               spacingDisplaySize: legibilityInput.negativeSpacingDisplaySize,
               spacingDisplayTracking:
@@ -11070,7 +11110,17 @@ async function observeWithTokens(
       const border = borders[i];
       if (border) Object.assign(e.styles, border);
     });
+    await markControlFacts(page, artifact);
   }
+  if (
+    artifact.version === 2 &&
+    Object.keys(observeOptions.appComponents ?? {}).length > 0
+  )
+    await markAppComponents(
+      page,
+      artifact,
+      observeOptions.appComponents as AppComponents,
+    );
 
   signal?.throwIfAborted();
   if (artifact.version === 2 && observeOptions.visualBlank?.enabled)

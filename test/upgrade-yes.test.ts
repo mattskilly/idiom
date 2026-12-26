@@ -1,11 +1,18 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { gateCommand, personalGateReason } from "../src/autobuild/schema.js";
 import { prepareAutobuild, setupAutobuild } from "../src/autobuild/setup.js";
 import { run } from "../src/cli.js";
 import { initProject } from "../src/commands/init.js";
-import { UPGRADE_HINT_LINE } from "../src/commands/upgrade.js";
+import {
+  renderUpgrade,
+  UPGRADE_HINT_LINE,
+  upgradeCommand,
+  upgradeFailed,
+} from "../src/commands/upgrade.js";
 import { put, read, temporary, tree } from "./skill-support.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 // Vitest's stdin is not a TTY: omitting `confirm` is a run with no terminal.
 const original =
@@ -236,5 +243,82 @@ describe("idiom upgrade and the Claude Code hook", () => {
     );
     await upgrade(root, ["--yes"]);
     expect(await read(root, ".claude/settings.json")).toBe("{}\n");
+  });
+});
+
+describe("idiom upgrade --yes on Autobuild 2", () => {
+  const others = {
+    fixStep: "The Idiom fix step",
+    baselineAdvance: "The baseline finalize step",
+    mergeRule: "The design-review merge rule",
+  } as const;
+  const upgrade2 = (root: string, options: { dryRun?: boolean } = {}) =>
+    upgradeCommand(
+      { project: root, yes: true, agent: false, ...options },
+      { autobuildVersion: async () => ({ version: "2.1.1" }) },
+    );
+
+  test("a shared 2.x config gets the gate and setup; the rest is unavailable by name", async () => {
+    const root = await fixture();
+    await put(root, "autobuild.toml", AUTOBUILD_2_CONFIG);
+    await put(root, "package.json", "{}");
+    await put(root, "package-lock.json", "{}");
+    expect((await upgrade2(root, { dryRun: true })).autobuild).toMatchObject({
+      kind: "available-noninteractive",
+      diff: expect.stringContaining('+setup = "npm ci"'),
+    });
+    expect(await read(root, "autobuild.toml")).toBe(AUTOBUILD_2_CONFIG);
+
+    const report = await upgrade2(root);
+    expect(report.autobuild?.kind).toBe("applied");
+    for (const [key, name] of Object.entries(others))
+      expect(report[key as keyof typeof others]).toMatchObject({
+        kind: "unavailable",
+        reason: expect.stringContaining(`${name} has no Autobuild 2 form`),
+      });
+    const wired = await read(root, "autobuild.toml");
+    expect(wired).toContain(`commands = ["${gateCommand}"]`);
+    expect(wired).toContain('[commands]\nsetup = "npm ci"');
+    expect(
+      (await tree(root))[".agents/skills/idiom-verify/SKILL.md"],
+    ).toBeUndefined();
+    expect((await upgrade2(root)).autobuild?.kind).toBe("already-wired");
+    expect(await read(root, "autobuild.toml")).toBe(wired);
+  });
+
+  test("a personal 2.x config is left alone, with the line to add", async () => {
+    const root = await fixture();
+    await rm(join(root, "autobuild.toml"));
+    await put(root, ".autobuild/autobuild.toml", AUTOBUILD_2_CONFIG);
+    const report = await upgrade2(root);
+    expect(report.autobuild).toEqual({
+      kind: "unavailable",
+      reason: personalGateReason,
+    });
+    expect(renderUpgrade(report)).toContain(personalGateReason);
+    expect(await read(root, ".autobuild/autobuild.toml")).toBe(
+      AUTOBUILD_2_CONFIG,
+    );
+  });
+
+  test("a 1.x config under a 2.x binary: every surface is unavailable by name, not a failure", async () => {
+    const reason =
+      "was left unchanged: autobuild.toml uses the Autobuild 1.x schema";
+    const root = await fixture();
+    const report = await upgrade2(root);
+    const text = renderUpgrade(report);
+    const names = { autobuild: "The Idiom gate step", ...others };
+    for (const [key, name] of Object.entries(names)) {
+      expect(report[key as keyof typeof names]).toMatchObject({
+        kind: "unavailable",
+        reason: expect.stringContaining(`${name} ${reason}`),
+      });
+      expect(text).toContain(`${name} ${reason}`);
+    }
+    expect(upgradeFailed(report)).toBe(false);
+    expect(await read(root, "autobuild.toml")).toBe(original);
+    expect(
+      (await tree(root))[".agents/skills/idiom-verify/SKILL.md"],
+    ).toBeUndefined();
   });
 });

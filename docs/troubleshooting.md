@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with [`idiom doctor`](commands.md#doctor), which boots the server once the way a capture does and names the step that fails. Then read the first line on stderr and the exit code: a run that could not happen exits `2` and prints its cause first ([exit codes and setup failures](commands.md#exit-codes-and-setup-failures)).
+Start with [`idiom doctor`](commands.md#doctor), which boots the server once the way a capture does and names the step that fails. Then read the first line on stderr and the exit code: a run that could not happen exits `2` and prints its cause first, after `check`'s `tested:` line ([exit codes and setup failures](commands.md#exit-codes-and-setup-failures)).
 
 ```sh
 idiom doctor            # the project's server
@@ -9,7 +9,7 @@ idiom doctor checkout   # also runs the flow's setup steps
 
 ## The server won't start or readyUrl is wrong
 
-**Symptom.** A capture, `idiom check` or `idiom review` exits `2` with a first line such as `server failed to start: exit 1 — …`, `server failed to start: timeout after <ms>ms waiting for <readyUrl> — …`, `server failed to start: port <n> in use — <readyUrl> already answers` or `server failed to start: port pinned — started on <configured>, not reserved <port>`.
+**Symptom.** A capture, `idiom check` or `idiom review` exits `2` with a first line (after `check`'s `tested:` line) such as `server failed to start: exit 1 — …`, `server failed to start: timeout after <ms>ms waiting for <readyUrl> — …`, `server failed to start: port <n> in use — <readyUrl> already answers` or `server failed to start: port pinned — started on <configured>, not reserved <port>`.
 
 **Cause.** The `server` block in `.idiom/project.json` does not start this application: the start command crashes (often a missing environment variable), it ignores the `PORT` Idiom passes, it takes longer than `server.startupTimeoutMs`, something else already answers at `readyUrl`, or `readyUrl` never returns `200`.
 
@@ -94,7 +94,7 @@ To look at findings without recording a baseline, pass `--all` to `idiom check`.
 
 1. If you only see the warning, nothing is broken: the run finished with this checkout's names.
 2. For a throwaway worktree (a benchmark or an experiment) that should not consult the primary at all, pass `--isolated-registry` for one run, or set `findingNames.isolatedRegistry: true`.
-3. If the refusal's fix says `run <runId>, kept from a build, still names this finding …`, a build's run took a name this checkout has since given to another finding. Run `idiom report --review <runId>` from the primary checkout: it renames the run and records the rename in `.idiom/finding-renames.jsonl` (commit it). Then rerun. A conflict reading `… records finding-N for fingerprint …, but finding-N here is another finding` with no kept run named means the record was made where that name stood for a different finding: fix that line or ticket block to the name this checkout gives its fingerprint.
+3. If the refusal's fix says `run <runId>, kept from a build, still names this finding …`, a build's run took a name this checkout has since given to another finding. Run `idiom report --review <runId>` from the primary checkout: it renames the run and records the rename in the gitignored `.idiom/reports/finding-renames.jsonl`. Then rerun. A conflict reading `… records finding-N for fingerprint …, but finding-N here is another finding` with no kept run named means the record was made where that name stood for a different finding: fix that line or ticket block to the name this checkout gives its fingerprint.
 4. For an unreadable or invalid registry, restore the file from Git:
 
 ```sh

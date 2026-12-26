@@ -8,6 +8,7 @@ import {
   readRenameLedger,
   renameLedgerPath,
   renameResolver,
+  trackedRenameLedgerPath,
 } from "../src/review/rename-ledger.js";
 
 const directories: string[] = [];
@@ -34,7 +35,7 @@ const record = (from: number, to: number, fingerprint = "x") => ({
 test("reading skips blank, garbled and conflict-marker lines and keeps order", async () => {
   const directory = await project();
   expect(await readRenameLedger(directory)).toEqual([]);
-  await mkdir(join(directory, ".idiom"));
+  await mkdir(join(directory, ".idiom", "reports"), { recursive: true });
   await writeFile(
     renameLedgerPath(directory),
     [
@@ -98,6 +99,24 @@ test("a restore replays no line twice, a genuine rename back is written, and a w
   const records = await ledgerForCheckout(directory, primary);
   expect(records).toEqual([r1, r2]);
   expect(renameResolver(records)("finding-1", "x")).toBe("finding-3");
+});
+
+test("a committed ledger is read before the local one and never written", async () => {
+  const directory = await project();
+  const committed = trackedRenameLedgerPath(directory);
+  await mkdir(join(directory, ".idiom"));
+  // No final newline: an append here would have repaired it.
+  const text = JSON.stringify(record(2, 4));
+  await writeFile(committed, text);
+  await appendRenameLedger(directory, [record(2, 4), record(4, 5)]);
+  expect(await readFile(committed, "utf8")).toBe(text);
+  expect(await readFile(renameLedgerPath(directory), "utf8")).toBe(
+    `${JSON.stringify(record(4, 5))}\n`,
+  );
+  expect(await readRenameLedger(directory)).toEqual([
+    record(2, 4),
+    record(4, 5),
+  ]);
 });
 
 test("appending skips what the ledger already resolves and repairs a missing newline", async () => {

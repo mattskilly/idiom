@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Exempt</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  .panel { width: 480px; display: grid; gap: 16px; }
+  section, .row, .tier { border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; }
+  h3 { margin: 0 0 8px; font-size: 15px; }
+  label { display: block; margin: 4px 0; }
+  input, select { font: inherit; }
+  a { color: #1d4ed8; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Exempt</h1>
+  <div class="panel" aria-label="Three siblings">
+    <section><h3>One</h3><a href="#a">Advanced settings</a></section>
+    <section><h3>Two</h3><a href="#a">Advanced settings</a></section>
+    <section><h3>Three</h3><label>Size <input type="text"></label></section>
+  </div>
+  <ul class="panel" aria-label="Row-specific names">
+    <li class="row"><span>Fonts</span> <button type="button">Edit Fonts</button></li>
+    <li class="row"><span>Buttons</span> <button type="button">Edit Buttons</button></li>
+    <li class="row"><span>Shadows</span> <button type="button">Edit Shadows</button></li>
+    <li class="row"><span>Spacing</span> <button type="button">Edit Spacing</button></li>
+  </ul>
+  <ul class="panel" aria-label="Differing names">
+    <li class="row"><span>Inbox</span> <a href="#1">Open inbox</a></li>
+    <li class="row"><span>Drafts</span> <a href="#2">Compose</a></li>
+    <li class="row"><span>Sent</span> <a href="#3">Resend</a></li>
+    <li class="row"><span>Trash</span> <a href="#4">Empty trash now</a></li>
+  </ul>
+  <div class="panel" aria-label="Unavailable siblings">
+    <section><h3>Alpha</h3><a href="#a">Configure</a></section>
+    <section><h3>Beta</h3><a href="#a">Configure</a></section>
+    <section><h3>Gamma</h3><a href="#a">Configure</a></section>
+    <section><h3>Delta</h3><a href="#a">Configure</a></section>
+    <section hidden><h3>Hidden</h3><label>Size <input type="text"></label></section>
+    <section style="display:none"><h3>Gone</h3><label>Size <input type="text"></label></section>
+    <section inert><h3>Inert</h3><label>Size <input type="text"></label></section>
+    <section aria-hidden="true"><h3>Aria hidden</h3><label>Size <input type="text"></label></section>
+    <section aria-disabled="true"><h3>Disabled</h3><label>Size <input type="text"></label></section>
+  </div>
+  <div class="panel" aria-label="Pricing">
+    <div class="tier"><h3>Free</h3><p>For trying it out.</p><button type="button">Buy now</button></div>
+    <div class="tier"><h3>Team</h3><p>For small teams.</p><button type="button">Buy now</button></div>
+    <div class="tier"><h3>Business</h3><p>For growing teams.</p><button type="button">Buy now</button></div>
+    <div class="tier"><h3>Enterprise</h3><p>For large organisations.</p><button type="button">Contact sales</button></div>
+  </div>
+  <div class="panel" aria-label="Lists of rows">
+    <section><h3>Admins</h3><div class="row">Ada <button type="button">Remove</button></div><div class="row">Grace <button type="button">Remove</button></div></section>
+    <section><h3>Editors</h3><div class="row">Alan <button type="button">Remove</button></div><div class="row">Edsger <button type="button">Remove</button></div></section>
+    <section><h3>Viewers</h3><div class="row">Barbara <button type="button">Remove</button></div><div class="row">Donald <button type="button">Remove</button></div></section>
+    <section><h3>Guests</h3><p>No guests yet.</p></section>
+  </div>
+  <ul class="panel" aria-label="Short labels">
+    <li class="row"><span>S</span> <button type="button">Edit size</button> <button type="button">Delete</button></li>
+    <li class="row"><span>M</span> <button type="button">Edit size</button> <button type="button">Delete</button></li>
+    <li class="row"><span>L</span> <button type="button">Edit size</button> <button type="button">Delete</button></li>
+    <li class="row"><span>XL</span> <button type="button">Edit size</button> <button type="button">Delete</button></li>
+  </ul>
+  <table aria-label="Header row without thead">
+    <tr><th>Token</th><th>Value</th><th>Actions</th></tr>
+    <tr><td>Primary</td><td>#1d4ed8</td><td><button type="button">Edit</button></td></tr>
+    <tr><td>Accent</td><td>#be185d</td><td><button type="button">Edit</button></td></tr>
+    <tr><td>Success</td><td>#15803d</td><td><button type="button">Edit</button></td></tr>
+    <tr><td>Danger</td><td>#b91c1c</td><td><button type="button">Edit</button></td></tr>
+  </table>
+</main>
+</body>
+</html>

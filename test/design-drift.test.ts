@@ -5,6 +5,7 @@ import { type Browser, chromium } from "playwright";
 import { PNG } from "pngjs";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { createBrowserLauncher } from "../src/capture/browser.js";
+import { designDriftCheck } from "../src/checks/design-drift.js";
 import { observePage } from "../src/checks/observe.js";
 import { checksConfigFrom } from "../src/checks/registry.js";
 import type { ObservationArtifactV2 } from "../src/checks/types.js";
@@ -118,21 +119,29 @@ test("seven planted departures and identical reference", () => {
     "gap.x",
     "fontWeight",
     "color",
-    "missing",
-    "extra",
-    "text",
+    "label-text",
+    "text-inventory",
   ])
     expect(properties).toContain(property);
+  for (const property of ["missing", "extra", "text"])
+    expect(properties).not.toContain(property);
   expect(
-    candidates.find((c) => c.designDrift?.property === "missing")?.severity,
-  ).toBe("major");
+    candidates.filter((c) => c.designDrift?.property === "text-inventory"),
+  ).toMatchObject([
+    {
+      severity: "major",
+      designDrift: {
+        designValue: 'button "Continue"',
+        appValue: '"Extra badge"',
+      },
+    },
+  ]);
   expect(
-    candidates.find((c) => c.designDrift?.property === "text")?.severity,
-  ).toBe("minor");
-  expect(
-    candidates.find((c) => c.designDrift?.property === "text")?.designDrift
-      ?.method,
-  ).toBe("parent-position");
+    candidates.find((c) => c.designDrift?.property === "label-text"),
+  ).toMatchObject({
+    severity: "minor",
+    designDrift: { method: "parent-position" },
+  });
   const weights = candidates.find(
     (c) => c.designDrift?.property === "fontWeight",
   );
@@ -206,7 +215,14 @@ test("immutable capture replay, seven findings and PNG crop evidence", async () 
     directory,
   );
   const reference = join(directory, "design.html");
-  await writeFile(reference, await readFile(join(fixtures, "design.html")));
+  // A missing image has no text for an inventory to name: it stays "missing".
+  await writeFile(
+    reference,
+    (await readFile(join(fixtures, "design.html"), "utf8")).replace(
+      "</main>",
+      '<img alt="" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></main>',
+    ),
+  );
   try {
     const configuration = createQuickConfiguration([source.url], {
       design: reference,
@@ -231,6 +247,7 @@ test("immutable capture replay, seven findings and PNG crop evidence", async () 
     expect(loaded.tuples).toHaveLength(2);
     for (const tuple of loaded.tuples) {
       expect(tuple.design?.unavailable).toBeUndefined();
+      expect(tuple.design?.renderProblems).toBeUndefined();
       expect(tuple.design?.matches).toBeDefined();
     }
     expect(
@@ -243,9 +260,9 @@ test("immutable capture replay, seven findings and PNG crop evidence", async () 
       "gap.x",
       "fontWeight",
       "color",
+      "label-text",
+      "text-inventory",
       "missing",
-      "extra",
-      "text",
     ])
       expect(
         capture.reviewed.candidates.some(
@@ -289,6 +306,156 @@ test("immutable capture replay, seven findings and PNG crop evidence", async () 
     expect(html).toContain("<figcaption>Design</figcaption>");
     expect(html).toContain("App capture (absent)");
     expect(html).toContain("data:image/png;base64,");
+  } finally {
+    await source.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60000);
+
+test.each([
+  [
+    "a missing script",
+    '<script src="./support.js"></script>',
+    "script 404 ./support.js",
+    "support.js",
+  ],
+  [
+    "a script that throws",
+    "<script>boot();</script>",
+    "uncaught error: boot is not defined",
+    "boot is not",
+  ],
+])(
+  "a board with %s is reported, not compared",
+  async (_, script, cause, allowed) => {
+    const directory = await mkdtemp(join(tmpdir(), "idiom-design-"));
+    const source = await resolveDesignSource(
+      join(fixtures, "app.html"),
+      directory,
+    );
+    const reference = join(directory, "design.html");
+    await writeFile(
+      reference,
+      `${await readFile(join(fixtures, "design.html"), "utf8")}${script}`,
+    );
+    try {
+      const configuration = createQuickConfiguration([source.url], {
+        design: reference,
+        colorSchemes: ["light"],
+      });
+      const capture = await captureLiteralPages({
+        directory,
+        finalDirectory: join(directory, "run"),
+        configuration,
+        checks: checksConfigFrom(),
+        startedAt: new Date(),
+        label: "test",
+        dependencies: { browserLauncher: createBrowserLauncher() },
+      });
+      const loaded = await loadCaptureRun({
+        runDirectory: capture.runDirectory,
+        expectedFlow: configuration.flow.id,
+      });
+      const tuple = loaded.tuples[0];
+      if (!tuple) throw new Error("no tuple");
+      const run = (config = checksConfigFrom()) =>
+        designDriftCheck.run({
+          tuple,
+          config,
+          narrowViewport: false,
+          tuples: [tuple],
+        });
+      const result = run();
+      expect(result.coverage).toMatchObject({
+        status: "ran",
+        reason: `not rendered (${cause}); not compared`,
+      });
+      expect(result.candidates).toHaveLength(1);
+      expect(result.candidates[0]).toMatchObject({
+        severity: "major",
+        fingerprintHint: "not-rendered",
+        explanation: `The design reference did not render: ${cause}. The app was not compared with it.`,
+      });
+      // The error exempted, the same saved run is compared.
+      const exempted = run(
+        checksConfigFrom(
+          checksConfigSchema.parse({
+            designDrift: { allowConsole: [allowed] },
+          }),
+        ),
+      );
+      expect(exempted.candidates.length).toBeGreaterThan(1);
+      expect(exempted.candidates.every((c) => c.designDrift)).toBe(true);
+    } finally {
+      await source.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  60000,
+);
+
+test("a design step reveals a panel that pairs; a failed step is reported, not compared", async () => {
+  const views = join(import.meta.dirname, "fixtures/design-views");
+  const directory = await mkdtemp(join(tmpdir(), "idiom-design-"));
+  const source = await resolveDesignSource(join(views, "app.html"), directory);
+  try {
+    const configuration = createQuickConfiguration([source.url], {
+      colorSchemes: ["light"],
+      // A failed step waits out its whole timeout at every viewport.
+      viewports: ["desktop"],
+    });
+    const state = configuration.flow.states[0];
+    if (!state) throw new Error("no state");
+    const board = {
+      source: join(views, "board.html"),
+      query: "start=templates",
+    };
+    state.design = [
+      { ...board, steps: [{ action: "click", selector: "button" }] },
+      {
+        ...board,
+        name: "broken",
+        steps: [{ action: "click", selector: ".missing" }],
+      },
+    ];
+    const capture = await captureLiteralPages({
+      directory,
+      finalDirectory: join(directory, "run"),
+      configuration,
+      checks: checksConfigFrom(),
+      startedAt: new Date(),
+      label: "test",
+      dependencies: { browserLauncher: createBrowserLauncher() },
+    });
+    expect(capture.counts).toEqual({ passed: 1, failed: 0, total: 1 });
+    const loaded = await loadCaptureRun({
+      runDirectory: capture.runDirectory,
+      expectedFlow: configuration.flow.id,
+    });
+    const tuple = loaded.tuples[0];
+    if (!tuple) throw new Error("no tuple");
+    const { candidates, coverage } = designDriftCheck.run({
+      tuple,
+      config: checksConfigFrom(
+        checksConfigSchema.parse({ designDrift: { allowConsole: ["step"] } }),
+      ),
+      narrowViewport: false,
+      tuples: [tuple],
+    });
+    const cause =
+      "step 1 (click .missing) failed: locator.click: Timeout 10000ms exceeded.";
+    expect(coverage.reason).toContain(
+      `broken: not rendered (${cause}); not compared`,
+    );
+    // Without the click, the app's panel would be reported as extra content.
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({
+      severity: "major",
+      fingerprintHint: "broken:not-rendered",
+      explanation: `The design reference "broken" did not render: ${cause}. The app was not compared with it.`,
+    });
+    expect(candidates[0]?.fix).not.toContain("allowConsole");
+    expect(JSON.stringify(tuple.design?.matches)).toContain("section");
   } finally {
     await source.close();
     await rm(directory, { recursive: true, force: true });
@@ -476,6 +643,19 @@ test("reference evidence is required and unchanged before verification can repor
   expect(
     evaluate(current, true).findings.every((f) => f.status === "unverifiable"),
   ).toBe(true);
+  // An empty comparison against a board that did not render proves nothing.
+  const broken = {
+    ...current,
+    design: {
+      ...current.design,
+      renderProblems: [
+        { kind: "script" as const, cause: "script 404 ./a.js", text: "404" },
+      ],
+    },
+  };
+  expect(
+    evaluate(broken).findings.every((f) => f.status === "unverifiable"),
+  ).toBe(true);
   expect(
     evaluate(tuple(app, app)).findings.every(
       (f) => f.status === "unverifiable",
@@ -644,7 +824,9 @@ test("an inserted wrapper keeps the card paired and measures its own drift", asy
     );
     expect(
       absent.some(
-        (c) => c.designDrift?.property === "missing" && c.severity === "major",
+        (c) =>
+          c.designDrift?.property === "text-inventory" &&
+          c.severity === "major",
       ),
     ).toBe(true);
   } finally {

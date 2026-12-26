@@ -92,6 +92,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 | `brief list` | experimental | the brief workflow and its record shape are still changing |
 | `brief show` | experimental | the brief workflow and its record shape are still changing |
 | `ruling` | stable | — |
+| `ruling import` | stable | — |
 | `learn` | experimental | capturing, importing and replaying human-found misses is still growing |
 | `instruction` | experimental | instruction handling is still changing |
 | `tickets` | experimental | ticket filing depends on the build tool's tracker, which is still changing |
@@ -101,6 +102,7 @@ A command's status covers its flags and positional arguments. It is not a promis
 | `hook post-tool-use` | stable | — |
 | `design` | stable | — |
 | `design add` | stable | — |
+| `design show` | experimental | new; the control facts and their JSON shape may still change |
 | `approve` | experimental | new; the approved-look fingerprint and store format may still change |
 | `reference` | stable | — |
 | `reference add` | stable | — |
@@ -139,6 +141,7 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `doctor --gate` | `doctor` | stable-additive |
 | `check --gate` | `check` | stable-additive |
 | `check --changed` | `check` | stable-additive |
+| `context` | `context` | stable-additive |
 | `quick` | `quick` | stable-additive |
 | `upgrade` | `upgrade` | experimental |
 | `baseline record` | `baseline record` | experimental |
@@ -146,6 +149,7 @@ Every payload is an object that starts with `"interfaceVersion": 1`. The stable-
 | `baseline advance` | `baseline advance` | experimental |
 | `review` | `review` | experimental |
 | `review --page` | `review` | experimental |
+| `design show` | `design show` | experimental |
 | `sweep` | `sweep` | experimental |
 | `coverage` | `coverage` | experimental |
 | `coverage --states` | `coverage` | experimental |
@@ -192,6 +196,9 @@ The stable fields:
 
 - **`designVerdict`**, on `check`, `check --changed`, the skipped and ran forms of `check --gate`, and `quick`: the versioned design verdict, with `version`, `status` (`pass`, `fail`, `unjudged` or `not-covered`), `reason` (always for `unjudged` and `not-covered`), `failOn`, `blocking`, `findings[]` (`id`, `rule`, `severity`, `blocking`, `where`, `measurement`, `fixedWhen[]`, `evidence[]`, and `flow` and `element` when present) and, when present, `unjudgedFlows[]` and `notCoveredFiles[]`. Its own semver rules are in [Schemas](schemas.md#design-verdict).
 - **`check`**, a full run's summary: `flow`, `runDirectory`, `reportPath`, `blocking`, and `findings[]` with `id`, `severity`, `category`, `rule` (when the finding came from a rule), `where`, `problem` and `fix[]`; and `designVerdict`.
+- **`run.tested`**, on `check`, `check --changed` and the skipped and ran forms of `check --gate`: the commit tested and its distance from the base branch, with `commit`, `short`, `base`, `ahead` and `behind` (each `null` when unknown), and `baseCommit` and `note` when present ([Which commit was checked](commands.md#which-commit-was-checked)).
+- **`run.design`**, on `check`, `check --changed` and a `check --gate` that ran: how many checked states were compared with a design, with `states`, `compared` and `without`, plus `notCompared` and `hint` when they apply.
+- **`context`**: `flow` (when there is one), `brief` (the Markdown brief), and `rulings` with `named`, `read`, `missing[]`, `open[]`, `unconfirmed[]`, `designFile`, `fromDesignFile` and `fromDecisionLog` ([Rulings that cannot be read](commands.md#rulings-that-cannot-be-read)).
 - **`quick`**: `runDirectory`, `reportPath`, `htmlReportPath`, `findingsPath`, `findingCount` and `designVerdict`, plus `designSource` (`file`, `tokens`, `components`) when a `DESIGN.md` supplied tokens. Experimental: `counts`, `interaction`, `captureFailures` and `designSource.kinds`.
 - **`run-failure`**, printed instead by `check` and `baseline record|accept` when the run could not happen: `flow` (when one was named) and `failure` with `stage` (`preflight`, `server` or `capture`), `cause`, `hint`, `message` and, when relevant, `paths`.
 - **`init --validate`**: `ready`, `validate.ok`, and `doctor`, which is the `doctor` payload without `interfaceVersion`, or `null`.
@@ -252,7 +259,7 @@ The stable output fields:
 | `idiom_issue` | stable | stable-additive | — |
 | `idiom_fix_plan` | stable | experimental | It mirrors `idiom fix`, an experimental command |
 | `idiom_verify` | stable | stable-additive | — |
-| `idiom_context` | stable | experimental | `context` has no `--json` payload to mirror |
+| `idiom_context` | stable | experimental | It returns the brief text only; the `rulings` block of `context --json` is not mirrored |
 | `idiom_flows` | stable | experimental | No `--json` payload mirrors it |
 | `idiom_decide` | stable | experimental | It mirrors `decide` and `ruling` results whose JSON is experimental (only `decide --pending` is stable, and this tool does not return it) |
 | `idiom_init` | stable | experimental | `init` has no stable `--json` payload besides `init --validate`; its wiring and system learning are still evolving |
@@ -291,14 +298,14 @@ Field-by-field definitions are in [record schemas](schemas.md).
 | `.idiom/baselines/<flow>.json` (or the configured `baselines.directory`) | input | stable-additive |
 | `.idiom/rules.json` (rule overrides) | input | stable-additive |
 | `.idiom/finding-names.json` (the finding-name registry) | input | stable-additive |
-| `.idiom/finding-renames.jsonl` (finding names renamed in kept build runs) | output | stable-additive |
+| `.idiom/finding-renames.jsonl` (finding names renamed in kept build runs; still read, new records go to the gitignored `.idiom/reports/finding-renames.jsonl`) | output | stable-additive |
 | `findings.json` in a run directory | output | stable-additive |
 | The names `report.md`, `report.html` and `findings.json` in a run directory | output | stable |
 | Decision briefs under `.idiom/briefs/` | output | experimental |
 | Rulings that `idiom ruling` writes to `DESIGN.md` | output | experimental |
 | Every other capture artifact in a run directory (`dom.html`, `axe.json`, `observations.json`, timelines, crops, …) and the layout of `.idiom/reports/` beyond the three names | output | experimental |
 
-Commit `.idiom/project.json`, the flow manifests, `decisions.jsonl`, `ratings.jsonl`, baselines, rule overrides, the finding-name registry and `finding-renames.jsonl`. A newer Idiom with the same interface version keeps reading what an older one wrote.
+Commit `.idiom/project.json`, the flow manifests, `decisions.jsonl`, `ratings.jsonl`, baselines, rule overrides, the finding-name registry and, if an earlier version wrote one, `finding-renames.jsonl`. A newer Idiom with the same interface version keeps reading what an older one wrote.
 
 ### Decision actor attribution
 
@@ -322,6 +329,7 @@ Learned records from `idiom learn` without `--state` use the `observation` kind,
 
 Records from `idiom learn --harvest` are `observation` records that also carry an optional `harvest` field (source, key, date, author and the build, escalation or pull request they came from). An older Idiom stops at them the same way it stops at `candidate` and `placement`. The harvest cursor, `.idiom/harvest.json`, is a versioned document.
 Records from `idiom learn --import` are `observation` records that also carry an optional `import` field (the import's name, source file, row id and named checks, and the row's surface, date and source when the table has them). An older Idiom reads them the same way as `candidate` and `placement` above: its summaries skip the line, and its `learn --list`, `--covered` and `--fixture` stop at it. Use this release or newer once a project has imported a table.
+Records of a learn that wrote configuration also carry an optional `edit` field, which `idiom learn --undo` reverses. An older Idiom stops at them the same way.
 
 The finding-name registry, decision briefs and a run's `run.json` have no record types; a change to them follows the Input rules above.
 
@@ -356,7 +364,7 @@ How upgrade treats each file:
 
 `idiom upgrade --dry-run` lists the migrations it would make without writing anything, and `upgrade --json` reports every file under `projectFiles` ([upgrade](commands.md#upgrade)).
 
-These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), `.idiom/ratings.jsonl` (each record carries its own `version`), `.idiom/finding-renames.jsonl` (append-only; one rename per line), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
+These carry no format version and upgrade never touches them: `.idiom/decisions.jsonl` (append-only; new record types are additive, see [Records a newer Idiom wrote](#records-a-newer-idiom-wrote)), `.idiom/ratings.jsonl` (each record carries its own `version`), `.idiom/finding-renames.jsonl` (one rename per line; read only, new records go to `.idiom/reports/finding-renames.jsonl`), flow manifests under `.idiom/flows/`, `.idiom/glossary.json`, and run outputs and caches (`.idiom/reports/`, `.idiom/cache/`, `.idiom/agent-hooks/`, `.idiom/designs/`, images under `.idiom/learned/`, `.idiom/backups/`). A `baselines.directory` configured outside `.idiom/` is not scanned.
 
 ## Package entry points
 

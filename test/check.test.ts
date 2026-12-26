@@ -19,6 +19,7 @@ import {
 import { digestFlows } from "../src/digest/build.js";
 import { type DigestRecord, digestRecordSchema } from "../src/digest/record.js";
 import { RUN_FAILURE_EXIT_CODE, RunFailure } from "../src/errors.js";
+import { findingNamesOverlayPath } from "../src/review/names.js";
 import { comparePriority } from "../src/review/ranking.js";
 import type { Finding } from "../src/schemas/finding.js";
 import { parseFindingBlocks } from "../src/verify/spec.js";
@@ -847,8 +848,9 @@ test("a linked worktree whose registry diverged from the primary still checks, w
     from,
   });
   expect(primary.findingNameWarning).toBeUndefined();
+  // The registry is tracked, so the check kept its names beside the reports.
   const primaryNames = JSON.parse(
-    await readFile(join(project, ".idiom", "finding-names.json"), "utf8"),
+    await readFile(findingNamesOverlayPath(project), "utf8"),
   );
   expect(primaryNames.entries.length).toBeGreaterThan(0);
 

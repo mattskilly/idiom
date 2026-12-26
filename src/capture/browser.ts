@@ -12,7 +12,10 @@ import { inferredComponentInputs } from "../checks/design-components.js";
 import { observePage } from "../checks/observe.js";
 import { checksConfigFrom } from "../checks/registry.js";
 import type { ActionTimelineArtifact } from "../checks/types.js";
+import { collectDesignControls } from "../design/controls.js";
+import { unwrapComponentMarkers } from "../design/markers.js";
 import { navigateDesign } from "../design/source.js";
+import { runDesignSteps } from "../design/steps.js";
 import type { TestListing } from "../playwright/reporter.js";
 import {
   createSourceCapture,
@@ -25,6 +28,7 @@ import {
   type ColorScheme,
   checkMarks,
   chromeDefaultsOptions,
+  designLegibilityOptions,
   emptyOkMarks,
   hiddenOkMarks,
   jumpOkMarks,
@@ -360,64 +364,75 @@ export function observeOptionsFor(
   >,
   hasLinkChecker: boolean,
 ) {
-  return tuple.designReference
-    ? { designComparison: true }
-    : {
-        designComparison: tuple.state.design !== undefined,
-        touchReachability: tuple.project.checks.touchReachability,
-        liveness: tuple.project.checks.liveness,
-        mediaFill: tuple.project.checks.mediaFill,
-        visualBlank: tuple.project.checks.visualBlank,
-        loadingStuck: tuple.project.checks.loadingStuck.enabled,
-        ...(tuple.project.checks.collections.length === 0
-          ? {}
-          : {
-              collections: tuple.project.checks.collections.map(
-                ({ selector }) => ({ selector }),
-              ),
-            }),
-        components: tuple.project.checks.components,
-        spacingTargets: tuple.project.checks.spacingTargets,
-        inferredComponents: inferredComponentInputs(tuple.designComponents),
-        invariants: tuple.invariants,
-        shell: tuple.shell,
-        floatingOverlays:
-          tuple.project.checks.shellVisibility?.floatingOverlays,
-        fresh: tuple.state.fresh === true,
-        marks: [
-          ...checkMarks(tuple.project.checks),
-          ...briefMarks(tuple.briefSelectors),
-          ...emptyOkMarks(tuple.state.intentionallyEmpty),
-          ...hiddenOkMarks(tuple.state),
-          ...jumpOkMarks(tuple.state.intendedChanges),
-        ],
-        frameOrnaments: {
-          emptyFrame: tuple.project.checks.emptyFrame.enabled,
-          rowOrnament: tuple.project.checks.repeatedRowOrnament.enabled,
-          glyphOverIcon: tuple.project.checks.glyphOverIcon.enabled,
-        },
-        chromeDefaults: chromeDefaultsOptions(tuple.project.checks),
-        legibility: legibilityOptions(tuple.project.checks),
-        textOcclusion: tuple.project.checks.textOcclusion.enabled,
-        a11yTree: a11yTreeCaptureOptions(tuple.project.checks),
-        ...(tuple.approvedLookTargets?.length
-          ? { approvedLooks: tuple.approvedLookTargets }
-          : {}),
-        ...(tuple.approveAll ? { approveAll: true } : {}),
-        ...(tuple.published ? { images: true } : {}),
-        emptyState: tuple.project.checks.emptyState,
-        bandEdges: tuple.project.checks.bandEdges?.enabled === true,
-        wordBreak: tuple.project.checks.wordBreak?.enabled === true,
-        // Cheap facts, recorded even when a check is disabled so replay
-        // works once it is re-enabled. Links cost network, so they follow
-        // the setting.
-        fonts: true,
-        lineLength: true,
-        orphanWord: true,
-        imageRenders: true,
-        layoutShift: true,
-        links: hasLinkChecker,
-      };
+  if (tuple.designReference) {
+    // An HTML design records the sibling-affordance scan, so a section the
+    // design also leaves without an action reads as an intended exception.
+    const legibility = designLegibilityOptions(tuple.project.checks);
+    return {
+      designComparison: true,
+      ...(tuple.designReference.markers ? { boardMarkers: true } : {}),
+      ...(legibility === undefined ? {} : { legibility }),
+    };
+  }
+  return {
+    designComparison: tuple.state.design !== undefined,
+    appComponents:
+      tuple.state.design === undefined
+        ? undefined
+        : tuple.project.design.appComponents,
+    touchReachability: tuple.project.checks.touchReachability,
+    liveness: tuple.project.checks.liveness,
+    mediaFill: tuple.project.checks.mediaFill,
+    visualBlank: tuple.project.checks.visualBlank,
+    loadingStuck: tuple.project.checks.loadingStuck.enabled,
+    ...(tuple.project.checks.collections.length === 0
+      ? {}
+      : {
+          collections: tuple.project.checks.collections.map(({ selector }) => ({
+            selector,
+          })),
+        }),
+    components: tuple.project.checks.components,
+    spacingTargets: tuple.project.checks.spacingTargets,
+    inferredComponents: inferredComponentInputs(tuple.designComponents),
+    invariants: tuple.invariants,
+    shell: tuple.shell,
+    floatingOverlays: tuple.project.checks.shellVisibility?.floatingOverlays,
+    fresh: tuple.state.fresh === true,
+    marks: [
+      ...checkMarks(tuple.project.checks),
+      ...briefMarks(tuple.briefSelectors),
+      ...emptyOkMarks(tuple.state.intentionallyEmpty),
+      ...hiddenOkMarks(tuple.state),
+      ...jumpOkMarks(tuple.state.intendedChanges),
+    ],
+    frameOrnaments: {
+      emptyFrame: tuple.project.checks.emptyFrame.enabled,
+      rowOrnament: tuple.project.checks.repeatedRowOrnament.enabled,
+      glyphOverIcon: tuple.project.checks.glyphOverIcon.enabled,
+    },
+    chromeDefaults: chromeDefaultsOptions(tuple.project.checks),
+    legibility: legibilityOptions(tuple.project.checks),
+    textOcclusion: tuple.project.checks.textOcclusion.enabled,
+    a11yTree: a11yTreeCaptureOptions(tuple.project.checks),
+    ...(tuple.approvedLookTargets?.length
+      ? { approvedLooks: tuple.approvedLookTargets }
+      : {}),
+    ...(tuple.approveAll ? { approveAll: true } : {}),
+    ...(tuple.published ? { images: true } : {}),
+    emptyState: tuple.project.checks.emptyState,
+    bandEdges: tuple.project.checks.bandEdges?.enabled === true,
+    wordBreak: tuple.project.checks.wordBreak?.enabled === true,
+    // Cheap facts, recorded even when a check is disabled so replay
+    // works once it is re-enabled. Links cost network, so they follow
+    // the setting.
+    fonts: true,
+    lineLength: true,
+    orphanWord: true,
+    imageRenders: true,
+    layoutShift: true,
+    links: hasLinkChecker,
+  };
 }
 
 async function captureInContext(
@@ -705,8 +720,16 @@ async function captureInContext(
       statusExpectation: tuple.state.expect.status ?? 200,
       reachStage: "navigation",
       reach: async () => {
-        if (tuple.designReference)
-          return navigateDesign(target, tuple.designReference);
+        if (tuple.designReference) {
+          const status = await navigateDesign(target, tuple.designReference);
+          const failed = await runDesignSteps(target, tuple.designSteps ?? [], {
+            timeout: attemptTimeouts(tuple).readiness,
+            signal: tuple.signal,
+            onActivity: tuple.onActivity,
+          });
+          if (failed !== undefined) records.push(failed);
+          return status;
+        }
         const begun = clock();
         try {
           return await reach(
@@ -786,6 +809,15 @@ async function captureInContext(
         tuple.designReference || tuple.project.checks.devServer === "allow"
           ? undefined
           : () => detectDevServer(page as Page),
+      designControls:
+        tuple.designReference && tuple.designControls
+          ? async () => {
+              // As observation does later: a wrapper's marker is its control's.
+              if (tuple.designReference?.markers)
+                await (page as Page).evaluate(unwrapComponentMarkers);
+              return (page as Page).evaluate(collectDesignControls, undefined);
+            }
+          : undefined,
       textSettings:
         tuple.designReference || tuple.stress !== undefined
           ? undefined

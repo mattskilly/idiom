@@ -14,6 +14,7 @@ import {
 } from "../rulings/names.js";
 import { flowSchema } from "../schemas/flow.js";
 import {
+  type LearnedEdit,
   type LearnedEntry,
   type LearnedKind,
   type LearnedPlacement,
@@ -28,8 +29,13 @@ import { candidateFor, sentence } from "./candidate.js";
 import type { StateCapture } from "./capture.js";
 import { fileDiff } from "./diff.js";
 import { type Interpretation, singularize } from "./interpret.js";
-import { appendJsonArrayItem } from "./json-edit.js";
-import { lawConfigEdit, lawEditText, lawSummary } from "./law.js";
+import {
+  appendJsonArrayItem,
+  firstMissingPath,
+  type JsonPath,
+  jsonTextAt,
+} from "./json-edit.js";
+import { type LawEdit, lawConfigEdit, lawEditText, lawSummary } from "./law.js";
 import { type BrowserLaunch, resolveSubject } from "./target.js";
 
 export type LearnWrite = {
@@ -99,6 +105,41 @@ function edited(
     : json(value);
 }
 
+/** What an append to `path` in `before` does, for the learned record. */
+function appendRecord(
+  before: string,
+  file: string,
+  path: JsonPath,
+): LearnedEdit {
+  const created = firstMissingPath(before, path);
+  return {
+    op: "append",
+    file,
+    path,
+    ...(created === undefined ? {} : { created }),
+  };
+}
+
+/** What a law's config edit does to `before`, for the learned record. */
+function lawEditRecord(
+  before: string,
+  file: string,
+  edit: LawEdit | undefined,
+): LearnedEdit {
+  if (edit === undefined) return { op: "none", file };
+  if (edit.kind === "append") return appendRecord(before, file, edit.path);
+  const previous = jsonTextAt(before, edit.path);
+  const created = firstMissingPath(before, edit.path);
+  return {
+    op: "set",
+    file,
+    path: edit.path,
+    ...(created === undefined ? {} : { created }),
+    value: edit.value,
+    ...(previous === undefined ? {} : { previous }),
+  };
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -126,8 +167,8 @@ function issues(error: {
 
 /**
  * The entry an observation keeps for when its state exists: the interpreted
- * entry, minus the selector only the state's DOM can resolve. A ruling keeps
- * nothing; its wording is the candidate rule.
+ * entry, minus the selector only the state's DOM can resolve. Words that
+ * measure nothing keep nothing; the candidate rule holds the wording.
  */
 export function observationEntry(interpretation: DraftInterpretation): unknown {
   switch (interpretation.kind) {
@@ -166,12 +207,34 @@ export function observationEntry(interpretation: DraftInterpretation): unknown {
 const logFile = (projectDirectory: string) =>
   join(projectDirectory, ".idiom", "learned.jsonl");
 
-/** The id the next learned record gets: the log's line count plus one. */
+/** The number in a learned id: `learned-12` is 12. */
+export const learnedNumber = (id: string): number =>
+  Number(id.slice("learned-".length));
+
+/**
+ * The number the next learned record gets: one past the log's line count or
+ * its highest id, whichever is greater, so an id still in use is never reused
+ * after `learn --dedupe` removed earlier lines.
+ */
+export function nextLearnedNumber(logText: string): number {
+  const lines = logText.split("\n").filter((line) => line.trim() !== "");
+  let highest = lines.length;
+  for (const line of lines) {
+    let id: unknown;
+    try {
+      id = JSON.parse(line)?.id;
+    } catch {
+      continue;
+    }
+    if (typeof id === "string" && /^learned-[1-9]\d*$/.test(id))
+      highest = Math.max(highest, learnedNumber(id));
+  }
+  return highest + 1;
+}
+
+/** The id the next learned record gets. */
 export async function nextLearnedId(projectDirectory: string): Promise<string> {
-  const count = ((await optionalText(logFile(projectDirectory))) ?? "")
-    .split("\n")
-    .filter((line) => line.trim() !== "").length;
-  return `learned-${count + 1}`;
+  return `learned-${nextLearnedNumber((await optionalText(logFile(projectDirectory))) ?? "")}`;
 }
 
 /**
@@ -198,6 +261,11 @@ export async function draftLearning(options: {
    * that changes no config, against the proposal file.
    */
   asObservation?: boolean | undefined;
+  /**
+   * The human asked for a ruling. Without it, words that measure nothing are
+   * recorded as an `observation`: a ruling never comes from a fallback.
+   */
+  ruling?: boolean | undefined;
   observation: string;
   interpretation: DraftInterpretation;
   capture?: StateCapture | undefined;
@@ -271,6 +339,7 @@ export async function draftLearning(options: {
       );
   };
 
+  let configEdit: LearnedEdit | undefined;
   const projectPath = join(projectDirectory, ".idiom", "project.json");
   const editProject = async (
     path: string[],
@@ -294,6 +363,10 @@ export async function draftLearning(options: {
       after,
     });
     diffs.push(fileDiff(display(projectPath), before, after));
+    configEdit = appendRecord(before, display(projectPath), [
+      "checks",
+      ...path,
+    ]);
   };
 
   let entry: unknown;
@@ -328,6 +401,11 @@ export async function draftLearning(options: {
       );
     writes.push({ path, displayPath: display(path), before, after });
     diffs.push(fileDiff(display(path), before, after));
+    configEdit = appendRecord(before, display(path), [
+      "states",
+      index,
+      "invariants",
+    ]);
     return display(path);
   };
 
@@ -347,16 +425,26 @@ export async function draftLearning(options: {
   }
 
   const observing =
-    options.asObservation === true &&
-    interpretation.kind !== "glossary" &&
-    interpretation.kind !== "ruling";
+    interpretation.kind === "ruling"
+      ? options.ruling !== true
+      : options.asObservation === true && interpretation.kind !== "glossary";
   if (observing) {
     // Kept for when the state exists: the interpreted entry, minus the
     // selector only the state's DOM can resolve.
-    if (options.proposal === undefined)
-      throw new IdiomError("unreachable: an observation needs a proposal");
+    const file =
+      options.proposal?.displayPath ??
+      (options.flow === undefined ? undefined : display(options.flow.file));
+    if (file === undefined)
+      throw new IdiomError(`no flow declares ${stateLabel}`);
+    if (
+      interpretation.kind === "ruling" &&
+      interpretation.notCompiled !== undefined
+    )
+      headers.push(
+        `Not compiled to a check: ${interpretation.notCompiled}. Recorded as an observation; pass --ruling to make it design law.`,
+      );
     entry = observationEntry(interpretation);
-    target = { file: options.proposal.displayPath };
+    target = { file };
   } else
     switch (interpretation.kind) {
       case "component": {
@@ -507,6 +595,7 @@ export async function draftLearning(options: {
           });
           diffs.push(fileDiff(display(projectPath), before, after));
         }
+        configEdit = lawEditRecord(before, display(projectPath), compiled.edit);
         entry = compiled.entry;
         target = {
           file: display(projectPath),
@@ -621,6 +710,7 @@ export async function draftLearning(options: {
       ? {}
       : { placement: options.placement }),
     ...(silence === undefined ? {} : { silence }),
+    ...(configEdit === undefined ? {} : { edit: configEdit }),
   });
   const logAfter = `${logBefore ?? ""}${logBefore === undefined || logBefore.endsWith("\n") || logBefore === "" ? "" : "\n"}${JSON.stringify(learned)}\n`;
   writes.push({

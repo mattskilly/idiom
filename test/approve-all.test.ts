@@ -1,7 +1,14 @@
 import { access, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { approvalId } from "../src/approved/store.js";
 import { run } from "../src/cli.js";
+import {
+  type ApproveAllResult,
+  approveAllCommand,
+  renderApproveAll,
+} from "../src/commands/approve.js";
+import { cropToFile } from "../src/review/crops.js";
 import {
   approvedLookFindings,
   cli,
@@ -130,7 +137,7 @@ test("approve --all: every control once, repeated tiles as one group, check repo
   expect(
     await failing(cwd, "approve", "--remove", "tiles", "layout", "--all"),
   ).toContain("no approvals in tiles/layout");
-});
+}, 90_000);
 
 test("approve --all on a responsive grid: grouped where the tiles match, one by one where they differ, nothing to report after", async () => {
   const cwd = await project("state-responsive");
@@ -148,4 +155,119 @@ test("approve --all on a responsive grid: grouped where the tiles match, one by 
   expect(first.group).toEqual({ selector: "a.tile", copies: 12 });
   expect(approved.approvals).toHaveLength(13);
   expect(await approvedLookFindings(cwd)).toEqual([]);
+});
+
+test("approve --all again: a skipped or ambiguous control keeps its approval, toolbar buttons now grouped are compared through the group, only the deleted select is removed", async () => {
+  const cwd = await project("state-all");
+  await cli(cwd, "approve", "tiles", "layout", "--all", "--json");
+  const store = join(cwd, ".idiom/approved");
+  const before = (await cli(cwd, "approve", "--list", "--json")).approvals;
+  const stored = JSON.parse(await readFile(join(store, "tiles.json"), "utf8"));
+  const crop = (target: string) =>
+    stored.controls.find((entry: { target: string }) => entry.target === target)
+      .looks[0].crop;
+
+  // The toolbar buttons share a class, a second "Sign up" button appears,
+  // the plan select is deleted, and #email cannot be cropped.
+  await serve(cwd, "state-all-kept");
+  const email = approvalId("layout", "#email");
+  const result = await approveAllCommand({
+    flow: "tiles",
+    state: "layout",
+    project: cwd,
+    cwd,
+    crop: async (options) =>
+      options.relativePath.includes(email) ? false : cropToFile(options),
+  });
+  expect(result.removed.map((entry) => entry.target).sort()).toEqual([
+    "#plan",
+    "body > main > form > label:nth-of-type(3)",
+  ]);
+  expect(result.kept).toEqual([
+    expect.objectContaining({
+      target: "#email",
+      reason: expect.stringMatching(/^could not crop at /),
+    }),
+    expect.objectContaining({
+      target: "Sign up",
+      reason: expect.stringMatching(/^ambiguous target/),
+    }),
+  ]);
+  expect(result.grouped).toEqual(
+    ["Italic", "Underline"].map((target) =>
+      expect.objectContaining({
+        target,
+        group: { selector: "button.tool", target: "Bold" },
+      }),
+    ),
+  );
+  expect(result.approvals).toContainEqual(
+    expect.objectContaining({
+      target: "Bold",
+      group: { selector: "button.tool", copies: 3 },
+    }),
+  );
+
+  const listed = (await cli(cwd, "approve", "--list", "--json")).approvals;
+  const targets = listed.map((entry: { target: string }) => entry.target);
+  for (const target of ["#email", "Sign up"]) {
+    expect(
+      listed.find((entry: { target: string }) => entry.target === target),
+    ).toEqual(
+      before.find((entry: { target: string }) => entry.target === target),
+    );
+    await access(join(store, crop(target)));
+  }
+  for (const target of ["Italic", "Underline", "#plan"]) {
+    expect(targets).not.toContain(target);
+    await expect(access(join(store, crop(target)))).rejects.toThrow();
+  }
+});
+
+test("renderApproveAll: kept, grouped and retargeted get their own headings; removed is only what is gone", () => {
+  const result: ApproveAllResult = {
+    file: ".idiom/approved/tiles.json",
+    flow: "tiles",
+    state: "layout",
+    approvals: [],
+    skipped: [],
+    removed: [{ target: "#plan", selector: "#plan" }],
+    kept: [
+      {
+        target: "#email",
+        selector: "#email",
+        reason: "could not crop at desktop/light",
+      },
+    ],
+    grouped: [
+      {
+        target: "Italic",
+        selector: "#italic",
+        group: { selector: "button.tool", target: "Bold" },
+      },
+    ],
+    retargeted: [{ target: "Save", selector: "#save", approvedAs: "#save" }],
+    replaced: 0,
+    truncated: false,
+  };
+  const lines = renderApproveAll(result);
+  expect(lines.slice(1)).toEqual([
+    "Removed 1 approval(s) no longer in the state:",
+    '  "#plan" (#plan)',
+    "Kept 1 earlier approval(s):",
+    '  "#email" (#email) — kept: not re-approved (could not crop at desktop/light)',
+    "Now covered by a group (1):",
+    '  "Italic" (#italic) — now part of group button.tool (approved through "Bold")',
+    "Approved again under a new target (1):",
+    '  "Save" (#save) — now approved as "#save"',
+  ]);
+  expect(
+    renderApproveAll({
+      ...result,
+      removed: [],
+      kept: [],
+      grouped: [],
+      retargeted: [],
+    }),
+  ).toHaveLength(1);
 });

@@ -59,7 +59,7 @@ export async function reportQueueDirectory(
   return join(dirname(dirname(store)), "cache", "reports");
 }
 
-async function ensureDirectory(directory: string): Promise<void> {
+export async function ensureDirectory(directory: string): Promise<void> {
   await mkdir(directory, { recursive: true });
   const ignore = join(directory, ".gitignore");
   try {
@@ -67,7 +67,7 @@ async function ensureDirectory(directory: string): Promise<void> {
   } catch {}
 }
 
-async function writeAtomic(path: string, text: string): Promise<void> {
+export async function writeAtomic(path: string, text: string): Promise<void> {
   const temporary = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
   await writeFile(temporary, text);
   await rename(temporary, path);

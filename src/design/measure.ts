@@ -12,13 +12,26 @@ import {
   designDriftConfigSchema,
 } from "../schemas/design.js";
 import type { DesignDriftEvidence } from "../schemas/finding.js";
+import { appSignature, compareComponent, signatureText } from "./components.js";
+import { compareControlFacts, controlFactLabels } from "./control-compare.js";
+import { readWords, renderedText } from "./inventory.js";
+import { boardComponent } from "./markers.js";
 import {
   contentElements,
+  flatControlPair,
+  foldText,
   isFigma,
   matchElements,
   nodeKey,
   normalizeText,
 } from "./match.js";
+import {
+  controlVariants,
+  pairLabel,
+  regionLabel,
+  selectedItems,
+  siblingOrders,
+} from "./structure.js";
 import type { DesignMatches, DesignPair } from "./types.js";
 
 export function numericAllowance(
@@ -230,15 +243,31 @@ export function designValuesAgree(
         );
     }
   }
+  // References that both match the build's component do not disagree about
+  // it, even where one declares roles the other leaves out.
+  if (first.property === "variant")
+    return (
+      first.within === second.within &&
+      (first.within || first.designValue === second.designValue)
+    );
   if (first.property === "fontFamily")
     return (
       normalizeFamily(String(first.designValue)).split(",")[0] ===
       normalizeFamily(String(second.designValue)).split(",")[0]
     );
-  if (first.property === "text")
+  // The app half differs per reference too: each lists its own extras.
+  if (first.property === "text-inventory")
     return (
+      first.within === second.within &&
+      first.designValue === second.designValue &&
+      first.appValue === second.appValue
+    );
+  if (first.property === "text" || first.property.startsWith("control-facts."))
+    return (
+      // Both already read as the build does, however each side splits its text.
+      (first.within && second.within) ||
       normalizeText(String(first.designValue)) ===
-      normalizeText(String(second.designValue))
+        normalizeText(String(second.designValue))
     );
   return String(first.designValue) === String(second.designValue);
 }
@@ -301,7 +330,14 @@ export function measureComparisons(
     dn?: string | number,
     an?: string | number,
     neighbour?: DesignDriftEvidence["neighbour"],
-    major = false,
+    options: {
+      major?: boolean;
+      explanation?: string;
+      fix?: string;
+      acceptance?: string;
+      /** The fingerprint hint, when it isn't the property's own. */
+      hint?: string;
+    } = {},
   ) => {
     const missing = property === "missing",
       extra = property === "extra";
@@ -358,15 +394,20 @@ export function measureComparisons(
     const candidate: FindingCandidate = {
       allowRemoval: extra,
       category: "design-drift",
-      severity: major ? "major" : "minor",
+      severity: options.major ? "major" : "minor",
       rule: "idiom:design-drift",
       selectorHint: missing ? (parent?.app ?? "body") : pair.app,
-      fingerprintHint: `${pair.id}:${property}${neighbour ? `:${neighbour.pairId}` : ""}`,
-      explanation: `${property}: ${designLabel} ${JSON.stringify(dv)}; app ${JSON.stringify(av)}${allowance === undefined ? "" : ` (allowance ${allowance})`}. Match: ${evidence.method}.${link ? ` Figma node: ${link}` : ""}`,
-      fix: `${fix} Or accept this departure through a normal decision.`,
+      fingerprintHint:
+        options.hint ??
+        `${pair.id}:${property}${neighbour ? `:${neighbour.pairId}` : ""}`,
+      explanation:
+        options.explanation ??
+        `${property}: ${designLabel} ${JSON.stringify(dv)}; app ${JSON.stringify(av)}${allowance === undefined ? "" : ` (allowance ${allowance})`}. Match: ${evidence.method}.${link ? ` Figma node: ${link}` : ""}`,
+      fix: `${options.fix ?? fix} Or accept this departure through a normal decision.`,
       designDrift: evidence,
       acceptance: [
-        `${property} agrees with the intended design within tolerance, or the departure is accepted.`,
+        options.acceptance ??
+          `${property} agrees with the intended design within tolerance, or the departure is accepted.`,
       ],
       verification: {
         check: "design-drift",
@@ -380,6 +421,117 @@ export function measureComparisons(
     candidates.push(candidate);
     return candidate;
   };
+  const record = (
+    pair: DesignPair,
+    d: ObservedElementV2,
+    property: string,
+    dv: string | number,
+    av: string | number,
+    kind: Comparison["kind"],
+    neighbour: DesignDriftEvidence["neighbour"] | undefined,
+    extra: {
+      policy?: Policy;
+      basis?: number;
+      allowance?: number;
+      within: boolean;
+    },
+  ): Comparison => {
+    const layerPath = d.attributes["data-figma-path"],
+      link = d.attributes["data-figma-link"];
+    const record: Comparison = {
+      key: `${pair.app}\0${property}\0${neighbour?.appSelector ?? ""}`,
+      pair,
+      property,
+      designValue: dv,
+      appValue: av,
+      kind,
+      ...extra,
+      hint: `${pair.id}:${property}${neighbour ? `:${neighbour.pairId}` : ""}`,
+      ...(neighbour ? { neighbour } : {}),
+      ...(layerPath ? { layerPath } : {}),
+      ...(link ? { link } : {}),
+    };
+    comparisons.push(record);
+    return record;
+  };
+  type ColorProperty =
+    | "backgroundColor"
+    | "borderTopColor"
+    | "borderRightColor"
+    | "borderBottomColor"
+    | "borderLeftColor"
+    | "color"
+    | "fill"
+    | "stroke";
+  /** Colour delta against the tolerance; `property` names the finding. */
+  const compareColor = (
+    pair: DesignPair,
+    d: ObservedElementV2,
+    a: ObservedElementV2,
+    style: ColorProperty,
+    property: string,
+  ) => {
+    const dv = d.styles[style],
+      av = a.styles[style];
+    const dn = normalizeColor(dv),
+      an = normalizeColor(av);
+    const dc = designColor(dv),
+      ac = designColor(av);
+    const delta =
+      dc && ac
+        ? Math.max(
+            Math.abs(dc.r - ac.r),
+            Math.abs(dc.g - ac.g),
+            Math.abs(dc.b - ac.b),
+            Math.abs(dc.a - ac.a) * 255,
+          )
+        : undefined;
+    const result = record(pair, d, property, dv, av, "color", undefined, {
+      allowance: settings.color,
+      within: delta !== undefined ? delta <= settings.color : dn === an,
+    });
+    if (!result.within)
+      result.candidate = emit(pair, property, dv, av, settings.color, dn, an);
+  };
+  // Group views: sibling order, component variant and the selected item.
+  const structure = { matches, dmap, amap, colorTolerance: settings.color };
+  const orders = siblingOrders(structure),
+    variants = controlVariants(structure),
+    selections = selectedItems(structure);
+  // Labels and region text, for HTML designs: Figma layers have no roles, so
+  // their text and missing or extra layers are reported one by one.
+  const reading = ds.some(isFigma) ? undefined : readWords(structure);
+  /** Pair id → the order axis along which it was displaced. */
+  const displaced = new Map<string, "x" | "y">();
+  for (const order of orders)
+    for (const id of order.displaced) displaced.set(id, order.axis);
+  const tracks = new Set(
+      variants
+        .filter((v) => v.trackOnMatchedContainer)
+        .map((v) => v.subject.id),
+    ),
+    wrappers = {
+      Design: new Set(
+        variants.flatMap((v) =>
+          v.wrapper?.side === "design" ? [v.wrapper.selector] : [],
+        ),
+      ),
+      App: new Set(
+        variants.flatMap((v) =>
+          v.wrapper?.side === "app" ? [v.wrapper.selector] : [],
+        ),
+      ),
+    };
+  /** Selected on both sides: its text colour is design even without owned text. */
+  const selectedBoth = new Set<string>(),
+    /** Selected on one side only: fill and text compare between the selected items. */
+    selectedOneSide = new Set<string>();
+  for (const s of selections)
+    if (s.design.id === s.app.id) selectedBoth.add(s.design.id);
+    else {
+      selectedOneSide.add(s.design.id);
+      selectedOneSide.add(s.app.id);
+    }
   for (const pair of matches.pairs) {
     const d = dmap.get(pair.design),
       a = amap.get(pair.app);
@@ -396,25 +548,9 @@ export function measureComparisons(
         allowance?: number;
         within: boolean;
       },
-    ): Comparison => {
-      const layerPath = d.attributes["data-figma-path"],
-        link = d.attributes["data-figma-link"];
-      const record: Comparison = {
-        key: `${pair.app}\0${property}\0${neighbour?.appSelector ?? ""}`,
-        pair,
-        property,
-        designValue: dv,
-        appValue: av,
-        kind,
-        ...extra,
-        hint: `${pair.id}:${property}${neighbour ? `:${neighbour.pairId}` : ""}`,
-        ...(neighbour ? { neighbour } : {}),
-        ...(layerPath ? { layerPath } : {}),
-        ...(link ? { link } : {}),
-      };
-      comparisons.push(record);
-      return record;
-    };
+    ) => record(pair, d, property, dv, av, kind, neighbour, extra);
+    const colour = (property: ColorProperty) =>
+      compareColor(pair, d, a, property, property);
     const compare = (
       property: string,
       dv: string | number | undefined,
@@ -444,11 +580,13 @@ export function measureComparisons(
             dn,
             an,
             neighbour,
-            crossesStep(
-              dn,
-              an,
-              scaleFor(property, d, a, design, app, config, dn, an),
-            ),
+            {
+              major: crossesStep(
+                dn,
+                an,
+                scaleFor(property, d, a, design, app, config, dn, an),
+              ),
+            },
           );
       } else {
         const record = comparison(property, dv, av, "string", neighbour, {
@@ -476,42 +614,51 @@ export function measureComparisons(
     const parent = pair.parent ? pairById.get(pair.parent) : undefined,
       dp = parent && dmap.get(parent.design),
       ap = parent && amap.get(parent.app);
+    // A displaced item's offset along the order axis is the order finding.
+    const moved = displaced.get(pair.id);
     if (dp && ap) {
-      compare(
-        "position.x",
-        d.rect.x - dp.rect.x,
-        a.rect.x - ap.rect.x,
-        "position",
-        d.rect.width,
-      );
-      compare(
-        "position.y",
-        d.rect.y - dp.rect.y,
-        a.rect.y - ap.rect.y,
-        "position",
-        d.rect.height,
-      );
+      if (moved !== "x")
+        compare(
+          "position.x",
+          d.rect.x - dp.rect.x,
+          a.rect.x - ap.rect.x,
+          "position",
+          d.rect.width,
+        );
+      if (moved !== "y")
+        compare(
+          "position.y",
+          d.rect.y - dp.rect.y,
+          a.rect.y - ap.rect.y,
+          "position",
+          d.rect.height,
+        );
     }
-    for (const property of [
-      "borderTopLeftRadius",
-      "borderTopRightRadius",
-      "borderBottomRightRadius",
-      "borderBottomLeftRadius",
-    ] as const)
-      compare(property, d.styles[property], a.styles[property], "radius");
-    for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
-      compare(
-        `border${side}Width`,
-        d.styles[`border${side}Width`],
-        a.styles[`border${side}Width`],
-        "borderWidth",
-      );
-      compare(
-        `border${side}Style`,
-        d.styles[`border${side}Style`],
-        a.styles[`border${side}Style`],
-      );
-    }
+    // A container drawn as a track on one side only is the variant finding;
+    // its fill, border and corners are part of that track.
+    const track = tracks.has(pair.id);
+    if (!track)
+      for (const property of [
+        "borderTopLeftRadius",
+        "borderTopRightRadius",
+        "borderBottomRightRadius",
+        "borderBottomLeftRadius",
+      ] as const)
+        compare(property, d.styles[property], a.styles[property], "radius");
+    if (!track)
+      for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+        compare(
+          `border${side}Width`,
+          d.styles[`border${side}Width`],
+          a.styles[`border${side}Width`],
+          "borderWidth",
+        );
+        compare(
+          `border${side}Style`,
+          d.styles[`border${side}Style`],
+          a.styles[`border${side}Style`],
+        );
+      }
     // Typography is meaningful only where the element owns rendered text.
     if (
       normalizeText(d.directText) ||
@@ -574,22 +721,30 @@ export function measureComparisons(
           af,
         );
     }
-    const colors = [
-      "backgroundColor",
-      "borderTopColor",
-      "borderRightColor",
-      "borderBottomColor",
-      "borderLeftColor",
-      ...(d.directText || a.directText ? ["color" as const] : []),
+    // A different selected item on each side compares the two selected
+    // items instead (below); the same selected item compares its text colour.
+    const selection = selectedOneSide.has(pair.id);
+    const colors: ColorProperty[] = [
+      ...(track || selection ? [] : ["backgroundColor" as const]),
+      ...(track
+        ? []
+        : ([
+            "borderTopColor",
+            "borderRightColor",
+            "borderBottomColor",
+            "borderLeftColor",
+          ] as const)),
+      ...((d.directText || a.directText || selectedBoth.has(pair.id)) &&
+      !selection
+        ? ["color" as const]
+        : []),
       ...(["svg", "path", "circle", "rect", "line", "polygon", "g"].includes(
         d.tag,
       )
         ? ["fill" as const, "stroke" as const]
         : []),
-    ] as const;
+    ];
     for (const property of colors) {
-      const dv = d.styles[property],
-        av = a.styles[property];
       if (
         property.startsWith("border") &&
         numberValue(
@@ -600,46 +755,62 @@ export function measureComparisons(
         ) === 0
       )
         continue;
-      const dn = normalizeColor(dv),
-        an = normalizeColor(av);
-      const dc = designColor(dv),
-        ac = designColor(av);
-      const delta =
-        dc && ac
-          ? Math.max(
-              Math.abs(dc.r - ac.r),
-              Math.abs(dc.g - ac.g),
-              Math.abs(dc.b - ac.b),
-              Math.abs(dc.a - ac.a) * 255,
-            )
-          : undefined;
-      const record = comparison(property, dv, av, "color", undefined, {
-        allowance: settings.color,
-        within: delta !== undefined ? delta <= settings.color : dn === an,
-      });
-      if (!record.within)
-        record.candidate = emit(pair, property, dv, av, settings.color, dn, an);
+      colour(property);
     }
-    const text = comparison(
-      "text",
-      d.directText,
-      a.directText,
-      "string",
-      undefined,
-      {
-        within: normalizeText(d.directText) === normalizeText(a.directText),
-      },
-    );
-    if (!text.within)
-      text.candidate = emit(
+    const renamed = reading?.differences.get(pair.id);
+    if (renamed && !renamed.suppressed) {
+      const { design: dv, app: av, kind } = renamed;
+      // Keyed and fingerprinted as this pair's text, so references meet and
+      // decisions made on its text finding still apply.
+      const label = comparison("text", dv, av, "string", undefined, {
+        within: false,
+      });
+      const values = `design ${JSON.stringify(dv)}; app ${JSON.stringify(av)}`;
+      label.candidate = emit(
         pair,
-        "text",
-        d.directText,
-        a.directText,
+        kind,
+        dv,
+        av,
         undefined,
-        normalizeText(d.directText),
-        normalizeText(a.directText),
+        undefined,
+        undefined,
+        undefined,
+        {
+          hint: label.hint,
+          major: renamed.major,
+          explanation:
+            kind === "label-case"
+              ? `label-case: ${values} (capitals only). Match: ${pair.method}.`
+              : `label-text: ${d.signals?.role || d.tag}: ${values}. Match: ${pair.method}.`,
+          fix: `Set the label of ${pair.app} to ${JSON.stringify(dv)}.`,
+          acceptance:
+            "The label reads as in the design, or the departure is accepted.",
+        },
       );
+    } else if (!renamed) {
+      // A flat box or its control may hold the label in a nested element, so
+      // this pair is read by the words each side shows.
+      const flat = reading && flatControlPair(a, d);
+      const dt = flat ? reading.visibleText("design", d) : d.directText,
+        at = flat ? reading.visibleText("app", a) : a.directText;
+      const text = comparison("text", dt, at, "string", undefined, {
+        within: flat
+          ? dt === at
+          : reading
+            ? renderedText(d) === renderedText(a)
+            : normalizeText(d.directText) === normalizeText(a.directText),
+      });
+      if (!text.within)
+        text.candidate = emit(
+          pair,
+          "text",
+          dt,
+          at,
+          undefined,
+          normalizeText(dt),
+          normalizeText(at),
+        );
+    }
     if (parent) {
       const siblings = siblingsOf.get(parent.id) ?? [];
       const index = siblings.indexOf(pair),
@@ -669,6 +840,11 @@ export function measureComparisons(
                 : 0;
           };
           const dir = direction(d, nd);
+          if (
+            displaced.get(pair.id) === axis ||
+            displaced.get(next.id) === axis
+          )
+            continue;
           if (dir && dir === direction(a, na)) {
             const gap = (
               first: ObservedElementV2,
@@ -686,6 +862,244 @@ export function measureComparisons(
         }
       }
     }
+  }
+  for (const order of orders) {
+    const d = dmap.get(order.parent.design);
+    if (!d) continue;
+    // Labelled from the app side, so every reference names the same items.
+    const labels = (sequence: DesignPair[]) =>
+      sequence.map((p) => pairLabel(amap.get(p.app), undefined)).join(", ");
+    const dv = labels(order.design),
+      av = labels(order.app);
+    const result = record(
+      order.parent,
+      d,
+      "order",
+      dv,
+      av,
+      "string",
+      undefined,
+      {
+        within: order.displaced.size === 0,
+      },
+    );
+    if (result.within) continue;
+    const region = regionLabel(order.parent, structure);
+    result.candidate = emit(
+      order.parent,
+      "order",
+      dv,
+      av,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        major: true,
+        explanation: `order: ${region}: design ${dv}; app ${av}. Match: ${order.parent.method}.`,
+        fix: `Reorder the items in ${order.parent.app} to the design order: ${dv}.`,
+        acceptance: `The items in ${region} follow the design order, or the departure is accepted.`,
+      },
+    );
+  }
+  for (const variant of variants) {
+    const d = dmap.get(variant.subject.design);
+    if (!d) continue;
+    // Recorded for every compared component, so several references meet
+    // under one key; the finding names only what differs.
+    const result = record(
+      variant.subject,
+      d,
+      "variant",
+      variant.designComponent,
+      variant.appComponent,
+      "string",
+      undefined,
+      { within: !variant.differs },
+    );
+    if (result.within) continue;
+    const { designSummary: dv, appSummary: av } = variant;
+    result.candidate = emit(
+      variant.subject,
+      "variant",
+      dv,
+      av,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        major: true,
+        explanation: `variant: ${variant.label}: design ${dv}; app ${av}. Match: ${variant.subject.method}.`,
+        fix: `Rebuild ${variant.subject.app} as the design's component (${dv}).`,
+        acceptance: `${variant.label} is the design's kind of component, or the departure is accepted.`,
+      },
+    );
+  }
+  // The component a board's source names, against the app's mark for it.
+  for (const pair of matches.pairs) {
+    const d = dmap.get(pair.design),
+      a = amap.get(pair.app);
+    const board = d && boardComponent(d);
+    const mapped = board && appSignature(config.appComponents, board);
+    if (!d || !a || !mapped) continue;
+    // An older capture never looked for this mark, so its absence says nothing.
+    if (!app.componentSignatures?.includes(mapped.key)) continue;
+    const { designValue, appValue, within, major } = compareComponent(
+      board,
+      a,
+      mapped,
+    );
+    const result = record(
+      pair,
+      d,
+      "component",
+      designValue,
+      appValue,
+      "string",
+      undefined,
+      { within },
+    );
+    if (within) continue;
+    const { signature } = mapped;
+    const stated = (["variant", "size"] as const).flatMap((part) =>
+      board[part] === undefined
+        ? []
+        : [
+            `${part} ${board[part]}${signature[part] === undefined ? "" : ` (\`${signature[part]}\`)`}`,
+          ],
+    );
+    result.candidate = emit(
+      pair,
+      "component",
+      designValue,
+      appValue,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        major,
+        explanation: `component: board: ${designValue}; build: ${appValue}. Match: ${pair.method}.`,
+        fix: `Render ${pair.app} with the app's ${board.name} component (${signatureText(signature)})${stated.length ? `, ${stated.join(", ")}` : ""}.`,
+        acceptance: `${pair.app} is the design's component, variant and size, or the departure is accepted.`,
+      },
+    );
+  }
+  // The icon, tooltip and accessible name of each control the board draws.
+  for (const pair of design.controlFacts && app.controlFacts
+    ? matches.pairs
+    : []) {
+    const d = dmap.get(pair.design),
+      a = amap.get(pair.app);
+    if (!d?.control || !a?.control) continue;
+    const names = [d.control.name, a.control.name].map(foldText);
+    const says = (dv: string, av: string) =>
+      foldText(dv) === names[0] && foldText(av) === names[1];
+    // A name made of words the page shows changes because those words did,
+    // here or in the heading or label that names the control.
+    const shown = !d.attributes["aria-label"] && !a.attributes["aria-label"];
+    const nameReported =
+      reading?.differences.has(pair.id) ||
+      (shown &&
+        (says(renderedText(d), renderedText(a)) ||
+          [...(reading?.differences.values() ?? [])].some((x) =>
+            says(x.design, x.app),
+          )));
+    for (const { fact, designValue, appValue, within } of compareControlFacts(
+      d.control,
+      a.control,
+      { nameReported },
+    )) {
+      const result = record(
+        pair,
+        d,
+        `control-facts.${fact}`,
+        designValue,
+        appValue,
+        "string",
+        undefined,
+        { within },
+      );
+      if (within) continue;
+      const label = controlFactLabels[fact],
+        name = d.control.name || a.control.name;
+      result.candidate = emit(
+        pair,
+        "control-facts",
+        designValue,
+        appValue,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          hint: result.hint,
+          explanation: `control-facts: ${d.signals?.role || d.tag}${name ? ` ${JSON.stringify(name)}` : ""}: ${label}: board ${JSON.stringify(designValue)}; app ${JSON.stringify(appValue)}. Match: ${pair.method}.`,
+          fix: {
+            icon: `Use the board's icon (${designValue}) in ${pair.app}.`,
+            "icon-size": `Draw the icon in ${pair.app} at ${designValue} px.`,
+            tooltip: `Set the tooltip of ${pair.app} to ${JSON.stringify(designValue)}.`,
+            name: `Set the accessible name of ${pair.app} to ${JSON.stringify(designValue)}.`,
+          }[fact],
+          acceptance: `The control's ${label} matches the board, or the departure is accepted.`,
+        },
+      );
+    }
+  }
+  for (const selection of selections) {
+    if (selection.design.id === selection.app.id) continue;
+    const d = dmap.get(selection.design.design),
+      a = amap.get(selection.app.app);
+    if (!d || !a) continue;
+    // Crops show the two selected items side by side.
+    const pair = { ...selection.app, design: selection.design.design };
+    compareColor(pair, d, a, "backgroundColor", "selected.backgroundColor");
+    compareColor(pair, d, a, "color", "selected.color");
+  }
+  for (const region of reading?.regions ?? []) {
+    const d = dmap.get(region.pair.design);
+    if (!d) continue;
+    // Recorded even when both sides show the same, so references meet here.
+    const result = record(
+      region.pair,
+      d,
+      "text-inventory",
+      region.design,
+      region.app,
+      "string",
+      undefined,
+      { within: !region.design && !region.app },
+    );
+    if (result.within) continue;
+    const { label, designSummary: dv, appSummary: av } = region;
+    const shown = [
+      ...(dv ? [`design shows, app doesn't: ${dv}`] : []),
+      ...(av ? [`app shows, design doesn't: ${av}`] : []),
+    ].join("; ");
+    result.candidate = emit(
+      region.pair,
+      "text-inventory",
+      dv,
+      av,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        major: region.major,
+        explanation: `text-inventory: ${label}: ${shown}. Match: ${region.pair.method}.`,
+        fix: [
+          ...(dv ? [`Add what the design shows to ${region.pair.app}.`] : []),
+          ...(av
+            ? [
+                `Remove or reconsider what the design doesn't show in ${region.pair.app}.`,
+              ]
+            : []),
+        ].join(" "),
+        acceptance: `${label} shows the design's text and controls, or the departure is accepted.`,
+      },
+    );
   }
   const majorRoles = new Set([
     "button",
@@ -745,6 +1159,8 @@ export function measureComparisons(
             e,
           ]);
     for (const selector of unmatched) {
+      // A wrapper already named as a track belongs to the variant finding.
+      if (wrappers[side].has(selector)) continue;
       const element = map.get(selector);
       if (
         !element ||
@@ -756,6 +1172,9 @@ export function measureComparisons(
       const absent = [element, ...(descendants.get(selector) ?? [])].filter(
         (e) => unmatched.has(e.selector),
       );
+      // Its text is in the region's inventory, which reports it once.
+      if (reading?.covers(side === "Design" ? "design" : "app", absent))
+        continue;
       const major =
         side === "Design" &&
         absent.some(
@@ -802,7 +1221,7 @@ export function measureComparisons(
         undefined,
         undefined,
         undefined,
-        major,
+        { major },
       );
     }
   }

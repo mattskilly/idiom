@@ -339,6 +339,10 @@ export async function baselineAdvanceCommand(options: {
 const short = (commit: string | undefined) => (commit ?? "").slice(0, 12);
 
 export function renderBaselineAdvance(result: BaselineAdvanceResult): string {
+  // Covered is all or nothing, with one reason: the other advance.
+  const covered = result.flows.filter((flow) => flow.status === "covered");
+  if (covered[0] !== undefined)
+    return `covered ${covered.map((flow) => flow.flow).join(", ")}: ${covered[0].reason}`;
   const lines = result.flows.map((flow) => {
     switch (flow.status) {
       case "advanced":

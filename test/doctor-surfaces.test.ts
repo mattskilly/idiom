@@ -35,7 +35,9 @@ import { readAutobuildTemplate } from "../src/templates.js";
 import { codexMcpAddCommand, updateCommand } from "../src/update/notice.js";
 import { IDIOM_VERSION } from "../src/version.js";
 import {
+  AUTOBUILD_2_SKILLS,
   AUTOBUILD_SKILLS,
+  autobuildRoleSkillWriter,
   autobuildSkillWriter,
 } from "../src/wiring/autobuild-skills.js";
 import { claudeHookWriter } from "../src/wiring/claude-hook.js";
@@ -43,6 +45,7 @@ import { githubWriter } from "../src/wiring/github.js";
 import { huskyWriter, lefthookWriter } from "../src/wiring/hooks.js";
 import { cursorWriter, instructionWriter } from "../src/wiring/instructions.js";
 import { markedBlock, markers, sectionSpan } from "../src/wiring/sections.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 // Every test uses a temporary repository and a fake home, so nothing reads
 // the developer's real ~/.claude or ~/.codex.
@@ -998,6 +1001,10 @@ test("one unreadable surface does not hide the others", async () => {
     "autobuild-plan",
     "autobuild-implement",
     "autobuild-code-review",
+    "autobuild-planner",
+    "autobuild-coder",
+    "autobuild-tester",
+    "autobuild-code-reviewer",
     "github",
     "ci-gitlab",
     "ci-circleci",
@@ -1070,6 +1077,10 @@ test("read-only, offline and under a second with every surface wired", async () 
     "autobuild-plan": "not-applicable",
     "autobuild-implement": "not-applicable",
     "autobuild-code-review": "not-applicable",
+    "autobuild-planner": "not-applicable",
+    "autobuild-coder": "not-applicable",
+    "autobuild-tester": "not-applicable",
+    "autobuild-code-reviewer": "not-applicable",
     github: "wired",
     "ci-gitlab": "wired",
     "ci-circleci": "wired",
@@ -1198,6 +1209,58 @@ for (const target of AUTOBUILD_SKILLS) {
     });
   });
 }
+
+test.each(AUTOBUILD_2_SKILLS)(
+  "$surface: absent, personal, missing, wired and stale, read-only",
+  async (target) => {
+    const f = await fixture({ autobuild: "2.1.1" });
+    const source = await readFile(
+      new URL(
+        `./fixtures/autobuild-2-skills/${target.identity}.md`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    expect(await f.entry(target.surface)).toMatchObject({
+      status: "not-applicable",
+      detail: `${target.identity} not installed`,
+    });
+    await f.write(target.personalPath, source);
+    expect(await f.entry(target.surface)).toMatchObject({
+      status: "not-applicable",
+      path: target.personalPath,
+      detail: expect.stringContaining("not supported yet"),
+    });
+    await f.write(
+      `.agents/skills/.ab-pristine/${target.identity}/SKILL.md`,
+      source,
+    );
+    const current = autobuildRoleSkillWriter(source, target).candidate;
+    const select = `${WIRE} (select and accept ${target.surface})`;
+    for (const [content, status, fix] of [
+      [source, "missing", select],
+      [`${current}\nUnrelated local policy.\n`, "wired", undefined],
+      [current.replace("### Idiom", "### Old Idiom"), "stale", select],
+      [
+        source.replace("\n## Repository Customizations\n", "\n"),
+        "stale",
+        expect.stringContaining("by hand"),
+      ],
+      [
+        source.replace(`name: ${target.identity}`, "name: wrong"),
+        "stale",
+        expect.stringContaining("by hand"),
+      ],
+    ] as const) {
+      await f.write(target.path, content);
+      const before = await snapshot(f.root);
+      const entry = await f.entry(target.surface);
+      expect([entry.path, entry.status]).toEqual([target.path, status]);
+      expect(entry.fix).toEqual(fix);
+      expect(await snapshot(f.root)).toEqual(before);
+    }
+  },
+);
 
 test("mixed phase skill states remain independent", async () => {
   const f = await fixture();
@@ -1339,6 +1402,7 @@ test("doctor prints one advisory line on an Autobuild older than the tested rele
     ["1.0.1", true],
     ["1.11.1", false],
     ["1.12.0", false],
+    ["2.1.1", false],
     [undefined, false],
   ] as const) {
     const f = await fixture(
@@ -1347,11 +1411,11 @@ test("doctor prints one advisory line on an Autobuild older than the tested rele
     await f.write("autobuild.toml", BASE_TOML);
     const report = await f.inspect();
     const lines = renderSurfaces(report).filter((line) =>
-      line.includes("newest release Idiom is tested with"),
+      line.includes("release Idiom is tested with"),
     );
     if (advised) {
       expect(lines).toEqual([
-        "  ! Autobuild 1.0.1 is older than 1.11.1, the newest release Idiom is tested with. Upgrade: bun add -d --exact @defrex/autobuild@1.11.1 && bun ab upgrade --no-self-update, then idiom upgrade",
+        "  ! Autobuild 1.0.1 is older than 1.11.1, the newest 1.x release Idiom is tested with. Upgrade: bun add -d --exact @defrex/autobuild@1.11.1 && bun ab upgrade --no-self-update, then idiom upgrade",
       ]);
       expect(report.autobuild).toMatchObject({
         version: "1.0.1",
@@ -1370,4 +1434,99 @@ test("no autobuild.toml: the version is never looked up", async () => {
   expect(
     report.entries.find((entry) => entry.id === "autobuild-landing")?.status,
   ).toBe("not-applicable");
+});
+
+// ── Autobuild 2 ──────────────────────────────────────────────────────────
+
+const add = (path: string) =>
+  `add "${gateCommand}" to [verify].commands in ${path}`;
+
+test.each([
+  ["autobuild.toml", `${WIRE}, or ${add("autobuild.toml")}`],
+  [
+    ".autobuild/autobuild.toml",
+    `${add(".autobuild/autobuild.toml")} (${WIRE} does not write a personal setup yet)`,
+  ],
+])(
+  "Autobuild 2 at %s: the gate is judged from [verify].commands",
+  async (path, fix) => {
+    const f = await fixture({ autobuild: "2.1.1" });
+    await f.write(path, AUTOBUILD_2_CONFIG);
+    expect(await f.entry("autobuild-gate")).toMatchObject({
+      status: "missing",
+      path,
+      detail: "no Idiom gate in [verify].commands",
+      fix,
+    });
+    await f.write(
+      path,
+      AUTOBUILD_2_CONFIG.replace(
+        "commands = []",
+        `commands = ["${gateCommand}"]`,
+      ),
+    );
+    expect(await f.entry("autobuild-gate")).toMatchObject({
+      status: "wired",
+      detail: `[verify].commands runs \`${gateCommand}\``,
+    });
+    await f.write(path, "[verify]\ncommands = [1]\n");
+    expect(await f.entry("autobuild-gate")).toMatchObject({
+      status: "stale",
+      detail: "[verify].commands is not a list of shell commands",
+      fix: `edit ${path} by hand`,
+    });
+  },
+);
+
+test("Autobuild 2: the 1.x-only surfaces are listed as unavailable, with no fix", async () => {
+  const f = await fixture({ autobuild: "2.1.1" });
+  await f.write("autobuild.toml", AUTOBUILD_2_CONFIG);
+  await f.write(
+    ".agents/skills/ab-plan/SKILL.md",
+    "---\nname: ab-plan\ndescription: plan\n---\n# Plan\n",
+  );
+  await f.write(
+    ".agents/skills/ab-planner/SKILL.md",
+    "---\nname: ab-planner\ndescription: plan\n---\n# Plan\n\n## Repository Customizations\n",
+  );
+  const report = await f.inspect();
+  expect(report.autobuildSchema).toBe("2.x");
+  expect(report.unavailable?.map(({ id }) => id)).toEqual([
+    "autobuild-fix",
+    "autobuild-baseline",
+    "autobuild-verifier",
+    "autobuild-landing",
+    "autobuild-plan",
+    "autobuild-implement",
+    "autobuild-code-review",
+  ]);
+  for (const entry of report.entries.filter(
+    ({ id }) =>
+      id.startsWith("autobuild-") &&
+      id !== "autobuild-gate" &&
+      !AUTOBUILD_2_SKILLS.some(({ surface }) => surface === id),
+  )) {
+    expect(entry.status).toBe("not-applicable");
+    expect(entry.detail).toContain("has no Autobuild 2 form");
+  }
+  // The 2.x role skills keep their own rows, and wiring can fix them.
+  expect(
+    report.entries.find(({ id }) => id === "autobuild-planner"),
+  ).toMatchObject({
+    status: "missing",
+    fix: `${WIRE} (select and accept autobuild-planner)`,
+  });
+  expect(renderSurfaces(report).join("\n")).toContain(
+    "– Autobuild 2: not available: the Idiom fix step, the baseline finalize step,",
+  );
+});
+
+test("an older Autobuild 2 is advised with the 2.x upgrade", async () => {
+  const f = await fixture({ autobuild: "2.0.0" });
+  await f.write("autobuild.toml", AUTOBUILD_2_CONFIG);
+  expect((await f.inspect()).autobuild).toMatchObject({
+    tested: "2.1.1",
+    advisory:
+      "Autobuild 2.0.0 is older than 2.1.1, the newest release Idiom is tested with. Upgrade: update the @defrex/autobuild package to 2.1.1 with your package manager, then ab skills upgrade, then idiom upgrade",
+  });
 });

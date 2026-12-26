@@ -25,6 +25,7 @@ import { readNamedDecisionLog } from "../src/decisions/named.js";
 import { planFromRun } from "../src/fix/from.js";
 import { EvidenceStore } from "../src/mcp/evidence.js";
 import { resolveRateRun } from "../src/rate/run.js";
+import { directoryBytes, GB } from "../src/report/directory-size.js";
 import {
   type BuildRunsConfig,
   holdKeptRun,
@@ -123,6 +124,7 @@ const keep = (
     copy?: (source: string, target: string) => Promise<void>;
     rename?: (source: string, target: string) => Promise<void>;
     lockWaitMs?: number;
+    sizeOf?: (container: string) => Promise<number>;
   } = {},
 ) => {
   const warnings: string[] = [];
@@ -136,6 +138,7 @@ const keep = (
       copy: extra.copy,
       rename: extra.rename,
       lockWaitMs: extra.lockWaitMs,
+      sizeOf: extra.sizeOf,
     },
   }).then(() => warnings);
 };
@@ -323,6 +326,92 @@ test("pruning keeps the newest, drops the old, and never drops a run decided on"
 
   await keepRun(9, { keep: 0 });
   expect(await runs()).toEqual(["run-2", "run-8"]);
+});
+
+test("kept runs past the total size cap go oldest first, in one line; held and decided runs stay but count", async () => {
+  const at = (minute: number) =>
+    new Date(Date.parse("2026-12-01T09:00:00.000Z") + minute * 60_000);
+  const checkout = async (branch: string) => {
+    const primary = await primaryCheckout();
+    const linked = await linkedWorktree(primary, branch);
+    return {
+      primary,
+      // Every run takes 2 GB.
+      keepRun: async (index: number, config?: BuildRunsConfig) =>
+        keep(
+          linked,
+          [
+            await buildRun(linked, `run-${index}`, {
+              commit: `c${index}`,
+              completedAt: at(index).toISOString(),
+            }),
+          ],
+          {
+            ...(config === undefined ? {} : { config }),
+            now: () => at(index),
+            sizeOf: async () => 2 * GB,
+          },
+        ),
+      runs: async () =>
+        (await listKeptRuns(kept(primary))).map((item) => item.runId),
+    };
+  };
+
+  // The default cap is 4 GB; exactly at it, nothing goes.
+  const plain = await checkout("build/size");
+  expect(await plain.keepRun(1)).toEqual([]);
+  expect(await plain.keepRun(2)).toEqual([]);
+  expect(await plain.keepRun(3)).toEqual([
+    "idiom: kept build runs exceeded buildRuns.maxGB (4 GB): removed run-1; freed 2.0 GB",
+  ]);
+  expect(await plain.runs()).toEqual(["run-3", "run-2"]);
+  // An unreadable container counts, and goes before any readable run.
+  await mkdir(join(kept(plain.primary), "run-broken"));
+  expect(await plain.keepRun(4, { maxGB: 2 })).toEqual([
+    "idiom: kept build runs exceeded buildRuns.maxGB (2 GB): removed run-broken, run-2, run-3; freed 6.0 GB",
+  ]);
+  expect(await plain.runs()).toEqual(["run-4"]);
+
+  // Under a reviewer run-1 stays, and its size still pushes run-2 out.
+  const held = await checkout("build/size-held");
+  await held.keepRun(1);
+  const release = await holdKeptRun({
+    projectDirectory: held.primary,
+    runId: "run-1",
+  });
+  await held.keepRun(2);
+  await held.keepRun(3);
+  await release();
+  expect(await held.runs()).toEqual(["run-3", "run-1"]);
+
+  const decided = await checkout("build/size-decided");
+  await decided.keepRun(1);
+  await writeFile(
+    join(decided.primary, ".idiom", "decisions.jsonl"),
+    `${JSON.stringify({
+      at: at(30).toISOString(),
+      commit: "c1",
+      findingId: "IDM-run-0001",
+      fingerprint: finding("IDM-run-0001").fingerprint,
+      decision: "accept",
+      scope: "instance",
+      reason,
+      actor: "human",
+    })}\n`,
+  );
+  await decided.keepRun(2);
+  await decided.keepRun(3);
+  expect(await decided.runs()).toEqual(["run-3", "run-1"]);
+});
+
+test("a directory's size covers nested files, and a missing one is 0", async () => {
+  const directory = await temporary("idiom-directory-size-");
+  await mkdir(join(directory, "a", "b"), { recursive: true });
+  await writeFile(join(directory, "a", "b", "file"), "x".repeat(100_000));
+  const size = await directoryBytes(directory);
+  expect(size).toBeGreaterThanOrEqual(100_000);
+  expect(size).toBeLessThan(200_000);
+  expect(await directoryBytes(join(directory, "missing"))).toBe(0);
 });
 
 test("a failed keep is one warning line, never a throw, and leaves no stage", async () => {
@@ -896,7 +985,7 @@ test("MCP idiom_decide and idiom_choose decide findings and groups only a kept r
 const ledger = async (primary: string) =>
   (
     await readFile(
-      join(primary, ".idiom", "finding-renames.jsonl"),
+      join(primary, ".idiom", "reports", "finding-renames.jsonl"),
       "utf8",
     ).catch(() => "")
   )
@@ -942,6 +1031,10 @@ const nameOf = async (primary: string, fingerprint: string) =>
 test("a kept run's renames go to the ledger, which outlives the run and maps the build's merged decision and ticket", async () => {
   const primary = await primaryCheckout();
   await claimFindingTwo(primary);
+  // Committed by an earlier release: read, never written.
+  const committed = join(primary, ".idiom", "finding-renames.jsonl");
+  const earlier = `{"from":"finding-90","to":"finding-91","fingerprint":"old"}\n`;
+  await writeFile(committed, earlier);
   const linked = await linkedWorktree(primary, "build/ledger");
   const fixture = await namedRun(linked, "run-clash", "finding-4");
   await keep(linked, [fixture.runDirectory]);
@@ -964,7 +1057,7 @@ test("a kept run's renames go to the ledger, which outlives the run and maps the
 
   // Lost to a working-tree reset (or renamed by an older release): the next
   // keep restores it from the run's build.json.
-  await rm(join(primary, ".idiom", "finding-renames.jsonl"));
+  await rm(join(primary, ".idiom", "reports", "finding-renames.jsonl"));
   await keep(linked, [await buildRun(linked, "run-next")]);
   expect(await ledger(primary)).toEqual(recorded);
 
@@ -977,6 +1070,7 @@ test("a kept run's renames go to the ledger, which outlives the run and maps the
   });
   expect(await listKeptRuns(kept(primary))).toEqual([]);
   expect(await ledger(primary)).toEqual(recorded);
+  expect(await readFile(committed, "utf8")).toBe(earlier);
 
   const ticket = await mergeBuildRecords(primary, "finding-2");
   const state = await loadFindingNames({ projectDirectory: primary });

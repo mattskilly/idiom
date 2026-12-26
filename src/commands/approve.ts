@@ -1,6 +1,11 @@
 import { rm } from "node:fs/promises";
 import type { PNG } from "pngjs";
-import { groupApprovableControls } from "../approved/discover.js";
+import {
+  type ApprovableControl,
+  groupApprovableControls,
+  type SkippedControl,
+} from "../approved/discover.js";
+import { classifyPreviousAll } from "../approved/replace.js";
 import { type ApprovedControl, effectiveGroup } from "../approved/schema.js";
 import {
   approvalId,
@@ -288,8 +293,30 @@ export type ApproveAllResult = {
     }
   >;
   skipped: Array<{ selector: string; name: string; reason: string }>;
-  /** Earlier `--all` approvals in the state whose controls are gone. */
+  /**
+   * Earlier `--all` approvals removed because their control was found at no
+   * captured viewport and scheme.
+   */
   removed: Array<{ target: string; selector: string }>;
+  /**
+   * Earlier `--all` approvals not re-approved this run whose control may
+   * still be on the page (skipped, ambiguous, not measured); they stay.
+   */
+  kept: Array<{ target: string; selector: string; reason: string }>;
+  /**
+   * Earlier `--all` approvals whose element is now a copy in a group this
+   * run approved; replaced by the group's approval.
+   */
+  grouped: Array<{
+    target: string;
+    selector: string;
+    group: { selector: string; target: string };
+  }>;
+  /**
+   * Earlier `--all` approvals whose element this run approved under another
+   * target (`approvedAs`); replaced by that approval.
+   */
+  retargeted: Array<{ target: string; selector: string; approvedAs: string }>;
   /** Approvals that replaced an earlier one for the same target. */
   replaced: number;
   /** The page had more candidates than discovery records. */
@@ -302,10 +329,13 @@ export type ApproveAllResult = {
  * `idiom approve <flow> <state> --all`: one capture at every viewport and
  * scheme discovers every approvable control, repeated copies collapse to one
  * representative per group, and all of them are approved in one store write.
- * The set replaces the state's previous `--all` set: those approvals whose
- * controls are gone are removed and listed; single approvals are kept.
- * A capture failure approves nothing; a control that cannot be cropped is
- * skipped with its reason.
+ * Earlier `--all` approvals the run does not re-approve are classified
+ * from the same capture (`classifyPreviousAll`): one whose control is found
+ * at no viewport and scheme is removed; one now covered by a group or
+ * approved under a new target is replaced by that approval; any other is
+ * kept with its reason. Single approvals are never removed. A capture
+ * failure approves nothing; a control that cannot be cropped is skipped with
+ * its reason.
  */
 export async function approveAllCommand(options: {
   flow: string;
@@ -375,17 +405,18 @@ export async function approveAllCommand(options: {
   const stateDirectory =
     validated.stateProjectDirectory ?? validated.projectDirectory;
   // A store that cannot be read fails before anything is written.
-  const existing = new Set(
-    (await readFlowApprovals(stateDirectory, options.flow)).controls
-      .filter((control) => control.state === options.state)
-      .map((control) => control.target),
-  );
+  const inState = (
+    await readFlowApprovals(stateDirectory, options.flow)
+  ).controls.filter((control) => control.state === options.state);
+  const existing = new Set(inState.map((control) => control.target));
   const crop = options.crop ?? cropToFile;
   const staging = approvedStagingDirectory(stateDirectory);
   const images = new Map<string, PNG | undefined>();
   const approvedAt = (options.now?.() ?? new Date()).toISOString();
-  const skipped = [...grouped.skipped];
+  const skipped: SkippedControl[] = [...grouped.skipped];
   const controls: ApprovedControl[] = [];
+  const committed: ApprovableControl[] = [];
+  let outcomes: ReturnType<typeof classifyPreviousAll> = [];
   let stored: Awaited<ReturnType<typeof commitApprovals>>;
   try {
     for (const control of grouped.controls) {
@@ -440,9 +471,11 @@ export async function approveAllCommand(options: {
           selector: control.selector,
           name: control.name,
           reason: failed,
+          target: control.target,
         });
         continue;
       }
+      committed.push(control);
       controls.push({
         id,
         state: options.state,
@@ -462,13 +495,38 @@ export async function approveAllCommand(options: {
       throw new IdiomError(
         `no approvable controls in ${options.flow}/${options.state}${skipped.length ? ` (${skipped.length} skipped)` : ""}; nothing was approved`,
       );
+    const batch = new Set(controls.map((control) => control.target));
+    outcomes = classifyPreviousAll({
+      previous: inState.filter(
+        (control) => control.source === "all" && !batch.has(control.target),
+      ),
+      tuples: measured.map(
+        ({ tuple, colorScheme, observations, discovery }) => ({
+          viewport: tuple.viewport,
+          colorScheme,
+          approvedLooks:
+            observations.version === 2 ? observations.approvedLooks : undefined,
+          truncated: discovery.truncated,
+        }),
+      ),
+      committed,
+      groups: grouped.groups,
+      skipped,
+    });
     stored = await commitApprovals(
       stateDirectory,
       options.flow,
       controls,
       staging,
       {},
-      { replaceAllIn: options.state },
+      {
+        removeAll: {
+          state: options.state,
+          targets: outcomes
+            .filter(({ outcome }) => outcome.kind !== "kept")
+            .map(({ control }) => control.target),
+        },
+      },
     );
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -489,15 +547,45 @@ export async function approveAllCommand(options: {
       replaced: existing.has(control.target),
       ...groupSummary(control.looks),
     })),
-    skipped,
-    removed: stored.removed.map(({ target, selector }) => ({
-      target,
+    skipped: skipped.map(({ selector, name, reason }) => ({
       selector,
+      name,
+      reason,
     })),
+    ...previousOutcomes(outcomes, stored.removed),
     replaced: stored.replaced,
     truncated: grouped.truncated,
     ...(reason ? { reason } : {}),
   };
+}
+
+/** The result's four lists from the classified outcomes and the store write. */
+function previousOutcomes(
+  outcomes: ReturnType<typeof classifyPreviousAll>,
+  deleted: readonly ApprovedControl[],
+): Pick<ApproveAllResult, "removed" | "kept" | "grouped" | "retargeted"> {
+  const gone = new Set(deleted.map((control) => control.target));
+  const lists: Pick<
+    ApproveAllResult,
+    "removed" | "kept" | "grouped" | "retargeted"
+  > = { removed: [], kept: [], grouped: [], retargeted: [] };
+  for (const { control, outcome } of outcomes) {
+    const { target, selector } = control;
+    if (outcome.kind === "kept")
+      lists.kept.push({ target, selector, reason: outcome.reason });
+    else if (!gone.has(target)) continue;
+    else if (outcome.kind === "removed")
+      lists.removed.push({ target, selector });
+    else if (outcome.kind === "grouped")
+      lists.grouped.push({ target, selector, group: outcome.group });
+    else
+      lists.retargeted.push({
+        target,
+        selector,
+        approvedAs: outcome.approvedAs,
+      });
+  }
+  return lists;
 }
 
 async function stateDirectoryFor(options: {
@@ -655,6 +743,29 @@ export function renderApproveAll(result: ApproveAllResult): string[] {
     );
     for (const entry of result.removed)
       lines.push(`  ${JSON.stringify(entry.target)} (${entry.selector})`);
+  }
+  if (result.kept.length) {
+    lines.push(`Kept ${result.kept.length} earlier approval(s):`);
+    for (const entry of result.kept)
+      lines.push(
+        `  ${JSON.stringify(entry.target)} (${entry.selector}) — kept: not re-approved (${entry.reason})`,
+      );
+  }
+  if (result.grouped.length) {
+    lines.push(`Now covered by a group (${result.grouped.length}):`);
+    for (const entry of result.grouped)
+      lines.push(
+        `  ${JSON.stringify(entry.target)} (${entry.selector}) — now part of group ${entry.group.selector} (approved through ${JSON.stringify(entry.group.target)})`,
+      );
+  }
+  if (result.retargeted.length) {
+    lines.push(
+      `Approved again under a new target (${result.retargeted.length}):`,
+    );
+    for (const entry of result.retargeted)
+      lines.push(
+        `  ${JSON.stringify(entry.target)} (${entry.selector}) — now approved as ${JSON.stringify(entry.approvedAs)}`,
+      );
   }
   if (result.skipped.length) {
     lines.push(`Skipped ${result.skipped.length}:`);

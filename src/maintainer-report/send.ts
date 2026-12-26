@@ -102,6 +102,7 @@ export async function sendQueued(options: SendOptions): Promise<void> {
           entries,
           state,
           now: now(),
+          queueDirectory: directory,
         });
         await removeEntries(directory, built.invalid);
       } catch {

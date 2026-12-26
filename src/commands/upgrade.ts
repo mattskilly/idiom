@@ -5,6 +5,7 @@ import {
   recordFirstBaselines,
 } from "../autobuild/first-baseline.js";
 import {
+  readAutobuildSchema,
   type SetupOptions,
   setupAutobuild,
   setupBaselineAdvance,
@@ -63,10 +64,26 @@ export async function upgradeCommand(
   );
   // Before the gate's wiring, so a first baseline under --yes sees safe ids.
   const stateIds = await setupStateIdRenames({ ...options, projectDirectory });
+  // The installed Autobuild, detected once for this run.
+  const hasAutobuild =
+    (await readAutobuildSchema(projectDirectory)).kind !== "absent";
+  const autobuildVersion = hasAutobuild
+    ? (
+        await (dependencies.autobuildVersion ?? detectAutobuildVersion)(
+          projectDirectory,
+        )
+      )?.version
+    : undefined;
+  const autobuildSchema = await readAutobuildSchema(
+    projectDirectory,
+    autobuildVersion,
+  );
+  const detected = { autobuildVersion, autobuildSchema };
   let firstBaseline: FirstBaselineOutcome | undefined;
   const autobuild = await setupAutobuild({
     ...options,
     projectDirectory,
+    ...detected,
     skip: options.skipWiring?.includes("autobuild-gate"),
     // Recorded before the wiring writes, while HEAD may still be clean.
     beforeApply: async () => {
@@ -82,34 +99,26 @@ export async function upgradeCommand(
   const fixStep =
     autobuild.kind === "applied" ||
     autobuild.kind === "already-wired" ||
-    autobuild.kind === "available-noninteractive"
+    autobuild.kind === "available-noninteractive" ||
+    // Reported by name too, never applied.
+    autobuild.kind === "unavailable"
       ? await setupFixStep({
           ...options,
           projectDirectory,
+          ...detected,
           skip: options.skipWiring?.includes("autobuild-fix"),
         })
       : undefined;
   const baselineAdvance = await setupBaselineAdvance({
     ...options,
     projectDirectory,
+    ...detected,
     skip: options.skipWiring?.includes("autobuild-baseline"),
   });
-  // The installed Autobuild, detected once for this run.
-  const hasAutobuild = await inspect(projectDirectory, "autobuild.toml").then(
-    (entry) => entry.kind === "file",
-    () => false,
-  );
-  const autobuildVersion = hasAutobuild
-    ? (
-        await (dependencies.autobuildVersion ?? detectAutobuildVersion)(
-          projectDirectory,
-        )
-      )?.version
-    : undefined;
   const mergeRule = await setupMergeRule({
     ...options,
     projectDirectory,
-    autobuildVersion,
+    ...detected,
     skip: options.skipWiring?.includes("autobuild-landing"),
   });
   const claudeHook = await setupClaudeHook({
@@ -222,6 +231,8 @@ export function renderUpgrade(report: UpgradeReport): string {
       lines.push(report.autobuild.diff ?? "", report.autobuild.migration ?? "");
     if (report.autobuild.kind === "manual")
       lines.push(report.autobuild.reason, report.autobuild.addition);
+    if (report.autobuild.kind === "unavailable")
+      lines.push(report.autobuild.reason);
   }
   lines.push(...firstBaselineLines(report.firstBaseline));
   const fix = report.fixStep;
@@ -230,6 +241,7 @@ export function renderUpgrade(report: UpgradeReport): string {
     if ("diff" in fix && fix.kind !== "applied" && fix.diff)
       lines.push(fix.diff);
     if (fix.kind === "manual") lines.push(fix.reason, fix.addition);
+    if (fix.kind === "unavailable") lines.push(fix.reason);
   }
   const advance = report.baselineAdvance;
   if (advance !== undefined && advance.kind !== "not-detected") {
@@ -237,6 +249,7 @@ export function renderUpgrade(report: UpgradeReport): string {
     if ("diff" in advance && advance.kind !== "applied" && advance.diff)
       lines.push(advance.diff);
     if (advance.kind === "manual") lines.push(advance.reason, advance.addition);
+    if (advance.kind === "unavailable") lines.push(advance.reason);
   }
   const merge = report.mergeRule;
   if (merge !== undefined && merge.kind !== "not-detected") {
@@ -244,6 +257,7 @@ export function renderUpgrade(report: UpgradeReport): string {
     if ("diff" in merge && merge.kind !== "applied" && merge.diff)
       lines.push(merge.diff);
     if (merge.kind === "manual") lines.push(merge.reason, merge.addition);
+    if (merge.kind === "unavailable") lines.push(merge.reason);
   }
   const hook = report.claudeHook;
   if (hook !== undefined && hook.kind !== "not-detected") {

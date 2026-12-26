@@ -1,0 +1,14 @@
+body {
+  margin: 0;
+  background: #fff;
+  color: #111;
+  font: 16px / 24px sans-serif;
+}
+main {
+  padding: 24px;
+}
+button {
+  min-width: 44px;
+  height: 44px;
+  font: inherit;
+}

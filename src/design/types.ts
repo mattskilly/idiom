@@ -176,6 +176,8 @@ export const designDescriptorSchema = z
     runtimeVersion: z.string(),
     status: z.enum(["captured", "failed"]),
     failure: z.string().optional(),
+    /** Component markers in the board's source that no element rendered. */
+    notes: z.array(z.string().min(1)).optional(),
     figma: figmaProvenanceSchema.optional(),
     artifacts: z
       .object({
@@ -242,6 +244,7 @@ export type CapturedDesign = {
   runtimeVersion: string;
   result?: TupleResult | undefined;
   failure?: string | undefined;
+  notes?: string[] | undefined;
 };
 export type LoadedDesign = {
   descriptor: DesignDescriptor;
@@ -249,5 +252,7 @@ export type LoadedDesign = {
   screenshotPath?: string | undefined;
   matches?: DesignMatches | undefined;
   regions?: DesignRegions | undefined;
+  /** Why the reference did not render, before `checks.designDrift.allowConsole`. */
+  renderProblems?: import("./render.js").DesignRenderProblem[] | undefined;
   unavailable?: string | undefined;
 };

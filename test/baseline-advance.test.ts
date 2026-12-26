@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -11,11 +11,14 @@ import type {
 } from "../src/baseline/base.js";
 import {
   baseCachePath,
+  engineIdentity,
   readBaseCache,
   writeBaseCacheRecord,
 } from "../src/baseline/base-cache.js";
 import { checksConfigHash } from "../src/baseline/config-hash.js";
+import { gitAncestry } from "../src/baseline/resolve.js";
 import type { BaselineRecord } from "../src/baseline/schema.js";
+import { type GitRead, readGit } from "../src/changed/git.js";
 import { run } from "../src/cli.js";
 import { validateProject } from "../src/validation.js";
 
@@ -222,32 +225,254 @@ test("the CLI exits 2 and says so on stderr when a capture fails", async () => {
   await expect(readFile(cachePath, "utf8")).rejects.toThrow();
 });
 
-test("advances are serialised, and an older target never overwrites a newer one", async () => {
+/** An `advance.lock` held by this live process, with or without a claim. */
+async function heldLock(claim?: Record<string, unknown>) {
+  const path = join(dirname(cachePath), "advance.lock");
+  const text = JSON.stringify({
+    token: "holder",
+    pid: process.pid,
+    hostname: hostname(),
+    startedAt: new Date().toISOString(),
+    description: "target main",
+    ...(claim === undefined
+      ? {}
+      : {
+          data: {
+            advance: {
+              engine: engineIdentity(),
+              configHash,
+              flows: ["site"],
+              ...claim,
+            },
+          },
+        }),
+  });
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text);
+  return { path, text };
+}
+
+/** Commits A (the first) and its descendant B, on main. */
+async function twoCommits() {
   const a = await git("rev-parse", "HEAD");
   await write("app/page.tsx", "export default 2;\n");
-  const b = await commit("b");
+  return { a, b: await commit("b") };
+}
+
+/** An advance at `target` holding the lock, stopped inside its capture. */
+async function holdingAdvance(target: string) {
   let release: () => void = () => undefined;
-  const gate = new Promise<void>((done) => {
-    release = done;
+  const slow = fakeCapture({
+    gate: new Promise<void>((done) => {
+      release = done;
+    }),
   });
-  const slow = fakeCapture({ gate });
-  const quick = fakeCapture();
-  const forB = advance(slow.capture, { target: b });
-  // Let B take the lock and reach its capture.
+  const result = advance(slow.capture, { target });
   while (slow.calls.length === 0)
     await new Promise((done) => setTimeout(done, 5));
-  const forA = advance(quick.capture, { target: a });
+  return { result, release: () => release() };
+}
+
+test("a waiter the holder covers exits at once, capturing nothing", async () => {
+  const { a, b } = await twoCommits();
+  const lock = await heldLock({ commit: b });
+  for (const target of [b, a]) {
+    const spy = fakeCapture();
+    const result = await advance(spy.capture, { target });
+    expect(result.commit).toBe(target);
+    expect(result.flows).toEqual([
+      {
+        flow: "site",
+        status: "covered",
+        coveredBy: b,
+        reason: `another baseline advance is covering ${b.slice(0, 12)} (pid ${process.pid})`,
+      },
+    ]);
+    expect(spy.calls).toHaveLength(0);
+  }
+  expect(await readFile(lock.path, "utf8")).toBe(lock.text);
+  await expect(readFile(cachePath)).rejects.toThrow();
+});
+
+test("a waiter the holder does not cover waits as before", async () => {
+  const { a, b } = await twoCommits();
+  const cases: [string, Record<string, unknown> | undefined, boolean?][] = [
+    ["an older version's lock", undefined],
+    ["an older commit", { commit: a }],
+    ["another engine", { commit: b, engine: "other" }],
+    ["another checks configuration", { commit: b, configHash: "other" }],
+    ["a flow it leaves out", { commit: b, flows: ["other"] }],
+    ["--commit-file", { commit: b }, true],
+  ];
+  for (const [name, claim, commitFile] of cases) {
+    await heldLock(claim);
+    const spy = fakeCapture();
+    await expect(
+      advance(spy.capture, {
+        commitFile,
+        dependencies: {
+          capture: spy.capture,
+          lock: { pollMs: 5, waitMs: 20 },
+        },
+      }),
+      name,
+    ).rejects.toThrow(/another baseline advance holds .*; waited 20 ms/);
+    expect(spy.calls, name).toHaveLength(0);
+  }
+});
+
+test("a long wait asks git about each holder once", async () => {
+  const { a } = await twoCommits();
+  await heldLock({ commit: a });
+  let asked = 0;
+  await expect(
+    advance(fakeCapture().capture, {
+      dependencies: {
+        lock: { pollMs: 1, waitMs: 50 },
+        ancestry: {
+          ...gitAncestry,
+          isAncestor: async () => {
+            asked += 1;
+            return false;
+          },
+        },
+      },
+    }),
+  ).rejects.toThrow("holds");
+  expect(asked).toBe(1);
+});
+
+test("an uncovered waiter waits for the holder, then advances", async () => {
+  const { a, b } = await twoCommits();
+  const holder = await holdingAdvance(a);
+  const quick = fakeCapture();
+  const waiter = advance(quick.capture, { target: b });
   await new Promise((done) => setTimeout(done, 60));
   expect(quick.calls).toHaveLength(0);
-  release();
-  const [resultB, resultA] = await Promise.all([forB, forA]);
-  expect(resultB.flows[0]?.status).toBe("advanced");
-  expect(resultA.flows[0]).toMatchObject({
+  holder.release();
+  expect((await holder.result).flows[0]?.status).toBe("advanced");
+  expect((await waiter).flows[0]?.status).toBe("advanced");
+  expect(quick.calls).toHaveLength(1);
+  expect(await cacheCommits()).toEqual([b, a]);
+});
+
+test("a running advance covers an older target, which never overwrites it later", async () => {
+  const { a, b } = await twoCommits();
+  const holder = await holdingAdvance(b);
+  const quick = fakeCapture();
+  expect((await advance(quick.capture, { target: a })).flows[0]).toMatchObject({
+    status: "covered",
+    coveredBy: b,
+  });
+  holder.release();
+  expect((await holder.result).flows[0]?.status).toBe("advanced");
+  expect((await advance(quick.capture, { target: a })).flows[0]).toMatchObject({
     status: "superseded",
     supersededBy: b,
   });
   expect(quick.calls).toHaveLength(0);
   expect(await cacheCommits()).toEqual([b]);
+});
+
+test("an advance that waited takes the target as it is now, and claims that", async () => {
+  const a = await git("rev-parse", "HEAD");
+  // An older version's lock: never covering.
+  const lock = await heldLock();
+  let claimed: unknown;
+  const fake = fakeCapture();
+  let polled = false;
+  const result = advance(fake.capture, {
+    dependencies: {
+      capture: async (call) => {
+        claimed = JSON.parse(await readFile(lock.path, "utf8")).data.advance
+          .commit;
+        return fake.capture(call);
+      },
+      lock: {
+        sleep: async () => {
+          if (polled) return;
+          polled = true;
+          await twoCommits();
+          await rm(lock.path);
+        },
+      },
+    },
+  });
+  const { commit: advanced } = await result;
+  const b = await git("rev-parse", "HEAD");
+  expect(b).not.toBe(a);
+  expect(advanced).toBe(b);
+  expect(claimed).toBe(b);
+  expect(await cacheCommits()).toEqual([b]);
+});
+
+test("a fetch that loses a race is retried; one that keeps failing is reported", async () => {
+  const fetching = (failures: number) => {
+    let attempts = 0;
+    return {
+      attempts: () => attempts,
+      git: async (cwd: string, args: string[]) => {
+        if (args[0] === "remote") return "origin\n";
+        if (args[0] !== "fetch") return readGit(cwd, args);
+        attempts += 1;
+        if (attempts <= failures) throw new Error("cannot lock ref");
+        return "";
+      },
+    };
+  };
+  await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const run = (git: GitRead) =>
+    advance(fakeCapture().capture, {
+      target: "origin/main",
+      fetch: true,
+      dependencies: { capture: fakeCapture().capture, git },
+    });
+  const raced = fetching(1);
+  expect((await run(raced.git)).fetched).toBe("fetched origin/main");
+  expect(raced.attempts()).toBe(2);
+  await expect(run(fetching(Infinity).git)).rejects.toThrow(
+    "could not fetch origin/main: cannot lock ref",
+  );
+});
+
+test("the CLI prints one line for a covered advance and exits 0", async () => {
+  await write(
+    ".idiom/flows/extra.json",
+    flow().replace('"id":"site"', '"id":"extra"'),
+  );
+  const head = await commit("extra flow");
+  await heldLock({ commit: head, flows: ["extra", "site"] });
+  const cli = async (...flags: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const status = await run(
+      [
+        "node",
+        "idiom",
+        "--project",
+        directory,
+        "baseline",
+        "advance",
+        "--target",
+        "main",
+        ...flags,
+      ],
+      {
+        stdout: (value) => out.push(value),
+        stderr: (value) => err.push(value),
+        baselineAdvance: { capture: fakeCapture().capture },
+      },
+    );
+    return { status, out: out.join(""), err: err.join("") };
+  };
+  const text = await cli();
+  expect(text).toMatchObject({ status: 0, err: "" });
+  expect(text.out.trim()).toBe(
+    `covered extra, site: another baseline advance is covering ${head.slice(0, 12)} (pid ${process.pid})`,
+  );
+  const json = await cli("--json");
+  expect(json.status).toBe(0);
+  expect(JSON.parse(json.out).flows[0].status).toBe("covered");
 });
 
 test("in order, each advance is recorded, newest first", async () => {

@@ -48,18 +48,38 @@ export function fieldPath(path: PropertyKey[]): string {
   return rendered || "<root>";
 }
 
+/** The value is not this union branch's kind at all, so its issues say little. */
+function rejectsKind(issue: ZodIssue): boolean {
+  if (issue.path.length > 0) return false;
+  return (
+    issue.code === "invalid_type" ||
+    (issue.code === "invalid_union" &&
+      issue.errors.length > 0 &&
+      issue.errors.every((branch) => branch.some(rejectsKind)))
+  );
+}
+
 export function actionableIssues(issues: ZodIssue[]): Array<{
   path: PropertyKey[];
   message: string;
 }> {
   return issues.flatMap((issue) => {
     if (issue.code === "invalid_union") {
-      const branches = issue.errors.map((branch) => actionableIssues(branch));
-      const actionableBranches = branches.filter((branch) => branch.length > 0);
+      const sameKind = issue.errors.filter(
+        (branch) => !branch.some(rejectsKind),
+      );
+      const actionableBranches = (sameKind.length ? sameKind : issue.errors)
+        .map((branch) => actionableIssues(branch))
+        .filter((branch) => branch.length > 0);
+      const closest = actionableBranches.sort(
+        (left, right) => left.length - right.length,
+      )[0];
+      // A branch's paths start at the union, not at the document.
       return (
-        actionableBranches.sort(
-          (left, right) => left.length - right.length,
-        )[0] ?? [{ path: issue.path, message: issue.message }]
+        closest?.map(({ path, message }) => ({
+          path: [...issue.path, ...path],
+          message,
+        })) ?? [{ path: issue.path, message: issue.message }]
       );
     }
     if (issue.code === "unrecognized_keys") {
@@ -70,6 +90,15 @@ export function actionableIssues(issues: ZodIssue[]): Array<{
     }
     return [{ path: issue.path, message: issue.message }];
   });
+}
+
+/** One `<file>: <field>: <message>` line per issue. */
+export function issueLines(displayFile: string, issues: ZodIssue[]): string {
+  return actionableIssues(issues)
+    .map(
+      (issue) => `${displayFile}: ${fieldPath(issue.path)}: ${issue.message}`,
+    )
+    .join("\n");
 }
 
 async function parseJsonFile<T>(
@@ -112,12 +141,7 @@ async function parseJsonFile<T>(
 
   const result = schema.safeParse(value);
   if (!result.success) {
-    const issues = actionableIssues(result.error.issues)
-      .map(
-        (issue) => `${displayFile}: ${fieldPath(issue.path)}: ${issue.message}`,
-      )
-      .join("\n");
-    throw new IdiomError(issues);
+    throw new IdiomError(issueLines(displayFile, result.error.issues));
   }
   return result.data;
 }

@@ -15,7 +15,11 @@ const summary = (probeCoverage?: CheckSummary["probeCoverage"]) =>
     ...(probeCoverage === undefined ? {} : { probeCoverage }),
   }) as unknown as CheckSummary;
 
-const verdictOptions = { failOn: "major", base: "/tmp" } as const;
+const verdictOptions = {
+  failOn: "major",
+  base: "/tmp",
+  tested: { commit: null, short: null, base: null, ahead: null, behind: null },
+} as const;
 
 const output = (summaries: CheckSummary[]) =>
   ({

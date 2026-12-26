@@ -3,8 +3,19 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { parse, type TomlTable, type TomlValue } from "smol-toml";
-import type { StepSkill } from "../autobuild/setup.js";
 import {
+  AUTOBUILD_1_SURFACES,
+  type Autobuild1Surface,
+  type AutobuildClassification,
+  type AutobuildSchema,
+  autobuild1OnlySurfaces,
+  isAutobuild2Shared,
+  noAutobuild2Form,
+  SHARED_CONFIG,
+} from "../autobuild/schema.js";
+import { readAutobuildSchema, type StepSkill } from "../autobuild/setup.js";
+import {
+  AUTOBUILD_2_UPGRADE,
   type AutobuildFeatures,
   type AutobuildVersion,
   type AutobuildVersionSource,
@@ -12,7 +23,7 @@ import {
   autobuildUpgradeCommand,
   compareVersions,
   detectAutobuildVersion,
-  TESTED_AUTOBUILD,
+  testedAutobuild,
 } from "../autobuild/version.js";
 import {
   gateCommand,
@@ -38,9 +49,9 @@ import {
 } from "../update/notice.js";
 import { IDIOM_VERSION } from "../version.js";
 import {
-  AUTOBUILD_SKILLS,
-  type AutobuildSkill,
-  autobuildSkillWriter,
+  AUTOBUILD_SKILL_TARGETS,
+  type AutobuildSkillTarget,
+  skillWriter,
 } from "../wiring/autobuild-skills.js";
 import {
   CLAUDE_HOOK_PATH,
@@ -53,6 +64,7 @@ import { cursorWriter, instructionWriter } from "../wiring/instructions.js";
 import { isDesignReviewRule } from "../wiring/landing.js";
 import { markers, sectionSpan } from "../wiring/sections.js";
 import type { DetectionDependencies, Writer } from "../wiring/types.js";
+import { readAutobuild2Gate } from "./gate-wiring.js";
 
 export const SURFACE_STATUSES = [
   "wired",
@@ -68,6 +80,10 @@ export const SURFACE_IDS = [
   "autobuild-plan",
   "autobuild-implement",
   "autobuild-code-review",
+  "autobuild-planner",
+  "autobuild-coder",
+  "autobuild-tester",
+  "autobuild-code-reviewer",
   "github",
   "ci-gitlab",
   "ci-circleci",
@@ -97,13 +113,17 @@ export type SurfacesReport = {
   notice?: string | undefined;
   ms: number;
   entries: SurfaceEntry[];
-  /** The installed Autobuild, when autobuild.toml exists and it is found. */
+  /** The Autobuild config's schema, when a config exists. */
+  autobuildSchema?: AutobuildSchema | undefined;
+  /** On Autobuild 2: the surfaces that exist only on Autobuild 1.x. */
+  unavailable?: Array<{ id: string; reason: string }> | undefined;
+  /** The installed Autobuild, when a config exists and it is found. */
   autobuild?:
     | {
         version: string;
         source: AutobuildVersionSource;
         tested: string;
-        /** One line naming the gap to the newest tested release. */
+        /** One line naming the gap to the newest tested release of its major. */
         advisory?: string | undefined;
       }
     | undefined;
@@ -123,9 +143,9 @@ const LABELS: Record<SurfaceId, string> = {
   "autobuild-gate": "Autobuild gate step",
   "autobuild-verifier": "Autobuild verifier step",
   "autobuild-landing": "Autobuild design-review rule",
-  "autobuild-plan": AUTOBUILD_SKILLS[0].label,
-  "autobuild-implement": AUTOBUILD_SKILLS[1].label,
-  "autobuild-code-review": AUTOBUILD_SKILLS[2].label,
+  ...(Object.fromEntries(
+    AUTOBUILD_SKILL_TARGETS.map((target) => [target.surface, target.label]),
+  ) as Record<AutobuildSkillTarget["surface"], string>),
   github: "GitHub workflow",
   "ci-gitlab": "GitLab CI job",
   "ci-circleci": "CircleCI job",
@@ -225,10 +245,10 @@ type Autobuild =
   | { kind: "unreadable"; problem: string }
   | { kind: "parsed"; source: string; document: TomlTable };
 
-async function readAutobuild(root: string): Promise<Autobuild> {
+async function readAutobuild(root: string, path: string): Promise<Autobuild> {
   let entry: Entry;
   try {
-    entry = await inspect(root, "autobuild.toml");
+    entry = await inspect(root, path);
   } catch (error) {
     return { kind: "unreadable", problem: message(error) };
   }
@@ -236,7 +256,7 @@ async function readAutobuild(root: string): Promise<Autobuild> {
   if (entry.kind !== "file")
     return {
       kind: "unreadable",
-      problem: "autobuild.toml is not a regular file",
+      problem: `${path} is not a regular file`,
     };
   try {
     return {
@@ -247,7 +267,7 @@ async function readAutobuild(root: string): Promise<Autobuild> {
   } catch (error) {
     return {
       kind: "unreadable",
-      problem: `autobuild.toml does not parse: ${message(error).split("\n")[0]}`,
+      problem: `${path} does not parse: ${message(error).split("\n")[0]}`,
     };
   }
 }
@@ -339,6 +359,54 @@ async function autobuildGate(autobuild: Autobuild, root: string): Promise<Row> {
       plan.kind === "manual"
         ? "edit autobuild.toml by hand (idiom init --wire cannot change it safely)"
         : `${WIRE} (accept the Autobuild gate at the prompt)`,
+  };
+}
+
+/**
+ * The gate on Autobuild 2: one `[verify].commands` entry. `writable` is false
+ * where `idiom init --wire` refuses (a personal setup, or a conflict).
+ */
+function autobuild2Gate(
+  autobuild: Autobuild,
+  path: string,
+  writable: boolean,
+): Row {
+  if (autobuild.kind === "absent")
+    return { status: "not-applicable", detail: `no ${path}` };
+  if (autobuild.kind === "unreadable")
+    return {
+      status: "stale",
+      path,
+      detail: autobuild.problem,
+      fix: `fix ${path} so it parses, then ${writable ? WIRE : "idiom doctor"}`,
+    };
+  let read: ReturnType<typeof readAutobuild2Gate>;
+  try {
+    read = readAutobuild2Gate(autobuild.document);
+  } catch (error) {
+    return {
+      status: "stale",
+      path,
+      detail: message(error),
+      fix: `edit ${path} by hand`,
+    };
+  }
+  if (read.gate !== undefined)
+    return {
+      status: "wired",
+      path,
+      detail: `[verify].${read.single ? "command" : "commands"} runs \`${read.gate}\``,
+    };
+  const add = `add "${gateCommand}" to [verify].commands in ${path}`;
+  return {
+    status: "missing",
+    path,
+    detail: "no Idiom gate in [verify].commands",
+    fix: writable
+      ? `${WIRE}, or ${add}`
+      : path === SHARED_CONFIG
+        ? add
+        : `${add} (${WIRE} does not write a personal setup yet)`,
   };
 }
 
@@ -1154,20 +1222,31 @@ async function gitHook(root: string): Promise<Row> {
 /** Skill health is independent of autobuild.toml and unrelated local prose. */
 async function autobuildSkill(
   root: string,
-  target: AutobuildSkill,
+  target: AutobuildSkillTarget,
 ): Promise<Row> {
   const path = target.path;
   try {
     const state = await inspect(root, path);
-    if (state.kind === "absent")
+    if (state.kind === "absent") {
+      if (
+        "personalPath" in target &&
+        (await inspect(root, target.personalPath)).kind !== "absent"
+      )
+        return {
+          status: "not-applicable",
+          path: target.personalPath,
+          detail:
+            "personal Autobuild setup (.autobuild/skills/) is not supported yet",
+        };
       return {
         status: "not-applicable",
         path,
         detail: `${target.identity} not installed`,
       };
+    }
     if (state.kind !== "file")
       throw new Error(`Protected ${path}: ${state.kind}`);
-    const candidate = autobuildSkillWriter(state.content, target).candidate;
+    const candidate = skillWriter(state.content, target).candidate;
     const span = sectionSpan(state.content, markers(target.surface, "html"));
     if (!span || candidate !== state.content)
       return {
@@ -1243,9 +1322,9 @@ export async function inspectSurfaces(
       posix(relative(root, join(repository, CI_TARGETS[provider].path))),
       () => ciRecipe(root, repository, provider),
     );
-  const autobuild = await readAutobuild(root);
+  const present = await readAutobuildSchema(root);
   const installed =
-    autobuild.kind === "absent"
+    present.kind === "absent"
       ? undefined
       : await (
           dependencies.autobuildVersion ??
@@ -1261,9 +1340,30 @@ export async function inspectSurfaces(
             }))
         )(root).catch(() => undefined);
   const features = autobuildFeatures(installed?.version);
+  const classification: AutobuildClassification =
+    installed === undefined
+      ? present
+      : await readAutobuildSchema(root, installed.version);
+  const config =
+    classification.kind === "absent" ? SHARED_CONFIG : classification.path;
+  // A conflict reads as the schema its keys are written in.
+  const autobuildSchema =
+    classification.kind === "absent"
+      ? undefined
+      : classification.kind === "conflict"
+        ? classification.config
+        : classification.schema;
+  const two = autobuildSchema === "2.x";
+  const autobuild = await readAutobuild(root, config);
+  const only1 = (id: Autobuild1Surface, path = config): Row => ({
+    status: "not-applicable",
+    path,
+    detail: noAutobuild2Form(id),
+  });
   const upgrade = installed
-    ? `${autobuildUpgradeCommand(installed.source)}, then idiom upgrade`
+    ? `${features.schema2 ? AUTOBUILD_2_UPGRADE : autobuildUpgradeCommand(installed.source)}, then idiom upgrade`
     : undefined;
+  const tested = testedAutobuild(installed?.version);
   const [
     gate,
     verifier,
@@ -1279,10 +1379,20 @@ export async function inspectSurfaces(
     codex,
     hook,
   ] = await Promise.all([
-    guard("autobuild.toml", () => autobuildGate(autobuild, root)),
-    guard("autobuild.toml", () => autobuildVerifier(autobuild, root, features)),
-    guard("autobuild.toml", async () =>
-      autobuildLanding(autobuild, features, upgrade),
+    guard(config, async () =>
+      two
+        ? autobuild2Gate(autobuild, config, isAutobuild2Shared(classification))
+        : autobuildGate(autobuild, root),
+    ),
+    guard(config, async () =>
+      two
+        ? only1("autobuild-verifier")
+        : autobuildVerifier(autobuild, root, features),
+    ),
+    guard(config, async () =>
+      two
+        ? only1("autobuild-landing")
+        : autobuildLanding(autobuild, features, upgrade),
     ),
     guard(".github/workflows", () => github(root)),
     ciGuard("gitlab"),
@@ -1295,15 +1405,20 @@ export async function inspectSurfaces(
     guard("Codex config", () => codexMcp(context)),
     guard(".husky/pre-push", () => gitHook(root)),
   ]);
-  const [planSkill, implementSkill, reviewSkill] = await Promise.all([
-    autobuildSkill(root, AUTOBUILD_SKILLS[0]),
-    autobuildSkill(root, AUTOBUILD_SKILLS[1]),
-    autobuildSkill(root, AUTOBUILD_SKILLS[2]),
-  ]);
+  // Wiring refuses the 1.x skill sections on 2.x, so no fix may point at it;
+  // the 2.x role skills are wired there and judged by their own files.
+  const skills = Object.fromEntries(
+    await Promise.all(
+      AUTOBUILD_SKILL_TARGETS.map(async (target) => [
+        target.surface,
+        two && !("personalPath" in target)
+          ? only1(target.surface, target.path)
+          : await autobuildSkill(root, target),
+      ]),
+    ),
+  ) as Record<AutobuildSkillTarget["surface"], Row>;
   const rows: Record<SurfaceId, Row> = {
-    "autobuild-plan": planSkill,
-    "autobuild-implement": implementSkill,
-    "autobuild-code-review": reviewSkill,
+    ...skills,
     "autobuild-gate": gate,
     "autobuild-verifier": verifier,
     "autobuild-landing": landing,
@@ -1322,15 +1437,24 @@ export async function inspectSurfaces(
     root,
     initialized,
     ...(initialized ? {} : { notice: NOT_INITIALIZED_NOTICE }),
+    ...(autobuildSchema === undefined ? {} : { autobuildSchema }),
+    ...(two
+      ? {
+          unavailable: autobuild1OnlySurfaces().map((id) => ({
+            id,
+            reason: noAutobuild2Form(id),
+          })),
+        }
+      : {}),
     ...(installed
       ? {
           autobuild: {
             version: installed.version,
             source: installed.source,
-            tested: TESTED_AUTOBUILD,
-            ...(compareVersions(installed.version, TESTED_AUTOBUILD) < 0
+            tested,
+            ...(compareVersions(installed.version, tested) < 0
               ? {
-                  advisory: `Autobuild ${installed.version} is older than ${TESTED_AUTOBUILD}, the newest release Idiom is tested with. Upgrade: ${upgrade}`,
+                  advisory: `Autobuild ${installed.version} is older than ${tested}, the newest ${features.schema2 ? "" : "1.x "}release Idiom is tested with. Upgrade: ${upgrade}`,
                 }
               : {}),
           },
@@ -1372,6 +1496,12 @@ export function renderSurfaces(report: SurfacesReport): string[] {
   if (report.notice !== undefined) lines.push(`  ! ${report.notice}`);
   if (report.autobuild?.advisory !== undefined)
     lines.push(`  ! ${report.autobuild.advisory}`);
+  if (report.unavailable !== undefined)
+    lines.push(
+      `  – Autobuild 2: not available: ${autobuild1OnlySurfaces()
+        .map((id) => AUTOBUILD_1_SURFACES[id].replace(/^The/, "the"))
+        .join(", ")} (no Autobuild 2 form)`,
+    );
   for (const entry of report.entries) {
     lines.push(
       `  ${MARK[entry.status]} ${WORD[entry.status].padEnd(status)}  ${entry.label.padEnd(label)}  ${entry.detail}`.trimEnd(),

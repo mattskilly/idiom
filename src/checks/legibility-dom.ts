@@ -18,6 +18,9 @@ import type {
   RowAlignRow,
   RowAlignSlot,
   RowControlKind,
+  SiblingActionKind,
+  SiblingAffordanceObservation,
+  SiblingAffordanceSibling,
   ToolbarControlObservation,
   ToolbarItemObservation,
   ToolbarLayoutObservation,
@@ -38,6 +41,7 @@ export type LegibilityToggles = {
   componentContent: boolean;
   rowAlign: boolean;
   oversizedControl: boolean;
+  siblingAffordance: boolean;
 };
 
 /** What observe passes for the legibility scans: the toggles and the negative-spacing scope. */
@@ -55,6 +59,11 @@ export type LegibilityInput = {
   /** Elements a state declares hidden on purpose; they and their subtrees are skipped. */
   exempt: readonly Element[];
   enabled: LegibilityToggles;
+  /**
+   * sibling-affordance: a control's accessible name (observe passes its own);
+   * without it the scan reads `aria-label`, then the text content.
+   */
+  nameOf?: ((element: Element) => string) | undefined;
   /** negative-spacing: "interface" judges controls and chrome; "all" judges every painted text. */
   spacingScope?: "interface" | "all" | undefined;
   /** negative-spacing: subtrees judged whatever the scope. */
@@ -97,6 +106,7 @@ export type LegibilityResult = {
   componentContents?: GeometryScan<ComponentContentObservation>;
   rowAligns?: GeometryScan<RowAlignObservation>;
   oversizedControls?: GeometryScan<OversizedControlObservation>;
+  siblingAffordances?: GeometryScan<SiblingAffordanceObservation>;
 };
 
 export type LegibilityWindow = Window & {
@@ -169,6 +179,18 @@ export const legibilityLimits = {
   oversizedFloor: 12,
   /** oversized-control: or at least this many times their siblings' median height. */
   oversizedRatio: 1.5,
+  /** sibling-affordance: eligible siblings a group needs. */
+  siblingAffordanceMinSiblings: 4,
+  /** sibling-affordance: siblings recorded per group. */
+  siblingAffordanceMaxSiblings: 40,
+  /** sibling-affordance: actions recorded per sibling. */
+  siblingAffordanceMaxActions: 12,
+  /** sibling-affordance: a sibling with more elements than this is not compared. */
+  siblingAffordanceMaxElements: 600,
+  /** sibling-affordance: a normalised action name longer than this is content, not an action. */
+  siblingAffordanceMaxName: 40,
+  /** sibling-affordance: a label from a sibling's own text is at most this long. */
+  siblingAffordanceMaxLabel: 80,
   /** Text blocks scanned per state before the scans report partial. */
   maxBlocks: 2000,
 } as const;
@@ -2435,6 +2457,247 @@ export function installLegibilityDom(limits: typeof legibilityLimits) {
       return scan(records, 50);
     };
 
+    const affordanceControlSelector =
+      "a[href], button, summary, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=menuitem], [role=switch], [role=checkbox], [role=radio], [role=tab], [role=combobox]";
+    const affordanceLabelSelector =
+      "h1, h2, h3, h4, h5, h6, [role=heading], legend, summary";
+    const affordanceKind = (element: Element): SiblingActionKind => {
+      const tag = element.tagName.toLowerCase();
+      const role = (element.getAttribute("role") ?? "").toLowerCase();
+      const type = (element.getAttribute("type") ?? "").toLowerCase();
+      if (["switch", "checkbox", "radio"].includes(role)) return "toggle";
+      if (role === "link") return "link";
+      if (role === "combobox") return "field";
+      if (role === "button" || role === "menuitem" || role === "tab")
+        return "button";
+      if (tag === "a") return "link";
+      if (tag === "button" || tag === "summary") return "button";
+      if (tag === "input") {
+        if (["checkbox", "radio"].includes(type)) return "toggle";
+        if (["button", "submit", "reset", "image"].includes(type))
+          return "button";
+      }
+      return "field";
+    };
+    const affordanceNames = new Map<Element, string>();
+    const affordanceName = (element: Element): string => {
+      let value = affordanceNames.get(element);
+      if (value === undefined) {
+        value = clean(
+          input.nameOf
+            ? input.nameOf(element)
+            : (element.getAttribute("aria-label") ?? element.textContent),
+        );
+        affordanceNames.set(element, value);
+      }
+      return value;
+    };
+    const affordanceRendered = new Map<Element, boolean>();
+    /** Rendered (opacity 0 counts: hover-revealed row actions are present). */
+    const affordanceShown = (element: Element): boolean => {
+      let value = affordanceRendered.get(element);
+      if (value === undefined) {
+        value =
+          element.getClientRects().length > 0 &&
+          style(element).visibility !== "hidden" &&
+          element.closest(shut) === null;
+        affordanceRendered.set(element, value);
+      }
+      return value;
+    };
+    const headerRow = (element: Element) =>
+      (element.tagName === "TR" || element.getAttribute("role") === "row") &&
+      element.children.length > 0 &&
+      [...element.children].every(
+        (cell) =>
+          cell.tagName === "TH" || cell.getAttribute("role") === "columnheader",
+      );
+    const affordanceEligible = (element: Element) =>
+      !element.matches(affordanceControlSelector) &&
+      !headerRow(element) &&
+      element.closest(shut) === null &&
+      !inExempt(element) &&
+      element.getAttribute("aria-disabled") !== "true" &&
+      element.closest('[aria-disabled="true"]') === null &&
+      !element.hasAttribute("disabled") &&
+      element.closest("fieldset[disabled]") === null &&
+      painted(element) &&
+      !visuallyHidden(element) &&
+      element.getElementsByTagName("*").length <=
+        limits.siblingAffordanceMaxElements;
+    const labelHeading = (element: Element) =>
+      element.querySelector(affordanceLabelSelector);
+    const headingLevel = (heading: Element | null): string => {
+      if (heading === null) return "none";
+      const tag = heading.tagName.toLowerCase();
+      if (/^h[1-6]$/.test(tag)) return tag;
+      if (heading.getAttribute("role") === "heading")
+        return `aria${heading.getAttribute("aria-level") ?? ""}`;
+      return tag;
+    };
+    /** The sibling's heading text, else its own short text outside its controls. */
+    const affordanceLabel = (element: Element, heading: Element | null) => {
+      if (heading !== null) return clean(heading.textContent);
+      const parts: string[] = [];
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        if (parent === null) continue;
+        if (parent.closest("script, style, template") !== null) continue;
+        const control = parent.closest(affordanceControlSelector);
+        if (control !== null && element.contains(control)) continue;
+        parts.push(node.textContent ?? "");
+      }
+      const text = clean(parts.join(" "));
+      return text.length <= limits.siblingAffordanceMaxLabel ? text : "";
+    };
+    const escapeRegExp = (value: string) =>
+      value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    /** The name with the sibling's own label stripped; empty when nothing action-like is left. */
+    const normaliseAction = (name: string, label: string): string => {
+      let value = name;
+      if (label !== "")
+        // Whole words only: a row labelled "S" keeps "Edit size" intact.
+        value = value.replace(
+          new RegExp(
+            `(?<![\\p{L}\\p{N}])${escapeRegExp(label)}(?![\\p{L}\\p{N}])`,
+            "iu",
+          ),
+          " ",
+        );
+      value = clean(value).replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, "");
+      if (!/[\p{L}\p{N}]/u.test(value)) return "";
+      if (value.length > limits.siblingAffordanceMaxName) return "";
+      return value;
+    };
+    const scanSiblingAffordances =
+      (): GeometryScan<SiblingAffordanceObservation> => {
+        const min = limits.siblingAffordanceMinSiblings;
+        const ranked: Array<{
+          record: SiblingAffordanceObservation;
+          share: number;
+        }> = [];
+        for (const parent of document.body?.querySelectorAll("*") ?? []) {
+          if (parent.childElementCount < min) continue;
+          if (
+            parent.closest(shut) !== null ||
+            inExempt(parent) ||
+            !painted(parent)
+          )
+            continue;
+          type Candidate = { element: Element; heading: Element | null };
+          const byLevel = new Map<string, Candidate[]>();
+          for (const child of parent.children) {
+            if (!affordanceEligible(child)) continue;
+            const heading = labelHeading(child);
+            const key = `${child.tagName}|${headingLevel(heading)}`;
+            const group = byLevel.get(key) ?? [];
+            group.push({ element: child, heading });
+            byLevel.set(key, group);
+          }
+          const groups: Candidate[][] = [];
+          const bySignature = new Map<string, Candidate[]>();
+          for (const group of byLevel.values()) {
+            if (group.length >= min) {
+              groups.push(group);
+              continue;
+            }
+            for (const candidate of group) {
+              const key = `${candidate.element.tagName}|${[
+                ...candidate.element.classList,
+              ]
+                .sort()
+                .join(" ")}`;
+              const other = bySignature.get(key) ?? [];
+              other.push(candidate);
+              bySignature.set(key, other);
+            }
+          }
+          for (const group of bySignature.values())
+            if (group.length >= min) groups.push(group);
+          for (const group of groups) {
+            const members = group.slice(0, limits.siblingAffordanceMaxSiblings);
+            const siblings = members.map(({ element, heading }) => {
+              const label = affordanceLabel(element, heading);
+              const actions: SiblingAffordanceSibling["actions"] = [];
+              for (const control of element.querySelectorAll(
+                affordanceControlSelector,
+              )) {
+                if (!affordanceShown(control)) continue;
+                const name = normaliseAction(affordanceName(control), label);
+                if (name === "") continue;
+                actions.push({ name, kind: affordanceKind(control) });
+              }
+              return { element, label, actions };
+            });
+            // Per name: how many siblings hold it exactly once, and how many not at all.
+            const counts = siblings.map((sibling) => {
+              const count = new Map<string, number>();
+              for (const action of sibling.actions) {
+                const key = action.name.toLowerCase();
+                count.set(key, (count.get(key) ?? 0) + 1);
+              }
+              return count;
+            });
+            const names = new Set(counts.flatMap((count) => [...count.keys()]));
+            let best = 0;
+            const shared = new Set<string>();
+            for (const name of names) {
+              const carriers = counts.filter((c) => c.get(name) === 1).length;
+              const missing = counts.filter((c) => !c.has(name)).length;
+              const held = counts.filter((c) => c.has(name)).length;
+              if (held >= 2) shared.add(name);
+              if (carriers < 2 || missing < 1) continue;
+              best = Math.max(best, carriers / siblings.length);
+            }
+            if (best === 0) continue;
+            const max = limits.siblingAffordanceMaxActions;
+            const record: SiblingAffordanceObservation = {
+              parent: selectorFor(parent),
+              siblings: siblings.map((sibling, index) => {
+                let actions = sibling.actions;
+                if (actions.length > max) {
+                  // Keep the shared names and each kind's last control (substitutes).
+                  const lastOfKind = new Set(
+                    (["link", "button", "field", "toggle"] as const).flatMap(
+                      (kind) => {
+                        let last = actions.length - 1;
+                        while (last >= 0 && actions[last]?.kind !== kind)
+                          last--;
+                        return last < 0 ? [] : [last];
+                      },
+                    ),
+                  );
+                  actions = actions
+                    .filter(
+                      (action, at) =>
+                        shared.has(action.name.toLowerCase()) ||
+                        lastOfKind.has(at),
+                    )
+                    .slice(-max);
+                }
+                return {
+                  selector: selectorFor(sibling.element),
+                  index,
+                  label: sibling.label.slice(
+                    0,
+                    limits.siblingAffordanceMaxLabel,
+                  ),
+                  actions,
+                };
+              }),
+            };
+            ranked.push({ record, share: best });
+          }
+        }
+        // The strongest groups first, so a capped scan drops the weakest.
+        ranked.sort((a, b) => b.share - a.share);
+        return scan(
+          ranked.map(({ record }) => record),
+          50,
+        );
+      };
+
     const toggleSelector =
       "[role=switch], input[type=checkbox], [role=checkbox], input[type=radio], [role=radio]";
     const nativeToggle = (element: Element) =>
@@ -2706,6 +2969,9 @@ export function installLegibilityDom(limits: typeof legibilityLimits) {
       ...(enabled.rowAlign ? { rowAligns: scanRowAligns() } : {}),
       ...(enabled.oversizedControl
         ? { oversizedControls: scanOversizedControls() }
+        : {}),
+      ...(enabled.siblingAffordance
+        ? { siblingAffordances: scanSiblingAffordances() }
         : {}),
     };
   };

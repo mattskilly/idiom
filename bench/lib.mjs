@@ -5,7 +5,7 @@ import { replaceGeneratedSection as replaceBetween } from "../scripts/field-test
 
 export const ARMS = ["with", "without"];
 export const DEFAULT_AGENT = "claude";
-export const DEFAULT_MODEL = "claude-opus-5-5";
+export const DEFAULT_MODEL = "claude-opus-5-6";
 export const AGENTS = ["claude"];
 /** Statuses a resume never reruns. */
 export const FINAL_STATUSES = ["scored", "broken"];

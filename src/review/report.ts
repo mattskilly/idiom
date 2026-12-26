@@ -13,6 +13,8 @@ import {
 import type { ProductionBuild } from "../capture/types.js";
 import { coverageStatusText, paintedCoverageText } from "../checks/painted.js";
 import type { CheckCoverage, CheckTuple } from "../checks/types.js";
+import { type TestedCommit, testedText } from "../commands/check-tested.js";
+import { designCoverageLine } from "../coverage/design.js";
 import { describeEvidenceLimits } from "../critique/claude-code-sessions.js";
 import {
   type DeterministicContextLimit,
@@ -24,6 +26,7 @@ import {
 } from "../critique/reference-bound.js";
 import type { CritiqueEvidenceLimits } from "../critique/types.js";
 import type { AcknowledgementLapse } from "../decisions/acknowledgements.js";
+import { designNotes } from "../design/components.js";
 import { tupleDesigns } from "../design/evidence.js";
 import type { DesignDescriptor } from "../design/types.js";
 import {
@@ -376,6 +379,8 @@ export function renderReport(options: {
   now?: Date | undefined;
   flow: string;
   commit: string;
+  /** `idiom check` only: the commit's distance from the base branch. */
+  tested?: TestedCommit | undefined;
   build?: ProductionBuild | undefined;
   reportCoverage?: ReportCoverage | undefined;
   findings: Finding[];
@@ -465,6 +470,14 @@ export function renderReport(options: {
     options.outcome.kind === "quick"
       ? `Source commit: \`${options.commit}\` (live URL capture; no Git source identity)`
       : `Captured commit: \`${options.commit}\``,
+    ...(options.tested === undefined
+      ? []
+      : [`Tested: ${testedText(options.tested, (part) => `\`${part}\``)}`]),
+    ...(options.reportCoverage?.designCoverage === undefined
+      ? []
+      : [
+          `Design: ${designCoverageLine(options.reportCoverage.designCoverage, { text, code: (command) => `\`${command}\`` })}`,
+        ]),
     ...(options.build === undefined
       ? []
       : [`Production build: \`${options.build.id}\``]),
@@ -647,6 +660,7 @@ export function renderReport(options: {
               ]
             : []),
         );
+        for (const note of designNotes(design)) lines.push(text(note), "");
         const figma = design.descriptor.figma;
         if (figma)
           lines.push(

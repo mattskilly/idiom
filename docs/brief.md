@@ -469,7 +469,7 @@ Briefs whose assertions all name other flows are left out. A brief with no asser
 
 `idiom context` lists decided briefs under "Decided design briefs", so an agent writing code sees the decision: the title and file, the chosen option, and each criterion, marked `[checked]` when it carries assertions. With a flow, it keeps briefs with an assertion on that flow and briefs with none.
 
-When a human rejects a build anyway, `idiom learn --from-brief <slug> "<what is wrong>"` turns the rejection into something checkable. The state comes from the brief when its assertions name exactly one flow state; otherwise pass `--state`. Words Idiom can measure become a check entry as usual. Otherwise the brief's size assertions for that state become state invariants in the flow manifest, judged by `layout-invariants` whatever happens to the brief later; when they are already declared, the rejection becomes a design-law ruling that names the brief. The `.idiom/learned.jsonl` line records the brief.
+When a human rejects a build anyway, `idiom learn --from-brief <slug> "<what is wrong>"` turns the rejection into something checkable. The state comes from the brief when its assertions name exactly one flow state; otherwise pass `--state`. Words Idiom can measure become a check entry as usual. Otherwise the brief's size assertions for that state become state invariants in the flow manifest, judged by `layout-invariants` whatever happens to the brief later; when they are already declared, the rejection is recorded as an observation that carries the brief, or, with `--ruling`, as a design-law ruling that names it. The `.idiom/learned.jsonl` line records the brief.
 
 ## Attach to an autobuild ticket
 

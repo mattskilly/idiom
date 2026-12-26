@@ -33,12 +33,20 @@ function precedentSentence(match: Match): string {
   }
 }
 
-/** The guidance sent through `ab answer` for a decisive match. */
-export function guidanceText(match: Match): string {
+/**
+ * The guidance sent for a decisive match: through `ab answer`, or `posted` to
+ * an Autobuild 2 build's channel, where the build stays blocked.
+ */
+export function guidanceText(
+  match: Match,
+  options: { posted?: boolean | undefined } = {},
+): string {
   return [
     GUIDANCE_MARKER,
     precedentSentence(match),
-    "Follow it. If it does not apply to this case, escalate again and say why; a person will answer.",
+    options.posted
+      ? "Idiom posted this as guidance; it does not clear the block. If it applies, follow it and unblock the build. If it does not, keep the build blocked and say why; a person will answer."
+      : "Follow it. If it does not apply to this case, escalate again and say why; a person will answer.",
   ].join("\n");
 }
 

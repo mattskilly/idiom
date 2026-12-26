@@ -65,6 +65,8 @@ export type ClusterTicketsOptions = {
   issueScores?: TicketScores | undefined;
   /** Ignore the primary checkout's finding names; defaults to the config. */
   isolatedRegistry?: boolean | undefined;
+  /** Check's intent: naming never writes a registry or ticket Git tracks. */
+  leaveTracked?: boolean | undefined;
 };
 
 export async function emitClusterTickets(

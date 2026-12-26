@@ -273,9 +273,8 @@ test("a live site reference runs the full element comparison", async () => {
       "gap.x",
       "fontWeight",
       "color",
-      "missing",
-      "extra",
-      "text",
+      "label-text",
+      "text-inventory",
     ])
       expect(
         run.drift.some(

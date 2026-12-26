@@ -1,6 +1,12 @@
 import { resolve } from "node:path";
 import { parse } from "smol-toml";
 import {
+  autobuildRefusal,
+  isAutobuild1Surface,
+  isAutobuild2Shared,
+  SHARED_CONFIG,
+} from "../autobuild/schema.js";
+import {
   prepareAutobuild,
   prepareFixStep,
   prepareOptionalVerifier,
@@ -15,10 +21,18 @@ import {
   planBaselineFinalize,
   verifierCommandForm,
 } from "../autobuild/wiring.js";
+import { planAutobuild2Gate } from "../autobuild/wiring-2.js";
 import { setupRefusal } from "../errors.js";
 import { scheduleFor } from "../nightly/schedule.js";
 import { inspect, type Write } from "../skills/paths.js";
-import { AUTOBUILD_SKILLS, autobuildSkillWriter } from "./autobuild-skills.js";
+import {
+  AUTOBUILD_2_SKILLS,
+  AUTOBUILD_SKILL_TARGETS,
+  AUTOBUILD_SKILLS,
+  autobuildRoleSkillWriter,
+  autobuildSkillWriter,
+  CUSTOMIZATIONS_HEADING,
+} from "./autobuild-skills.js";
 import { CLAUDE_HOOK_PATH, claudeHookCandidate } from "./claude-hook.js";
 import { detectWiring } from "./detect.js";
 import { githubWriter } from "./github.js";
@@ -140,9 +154,11 @@ export function defaultSelection(
         /^\s*\[finalize\.idiom-baseline\]/m.test(autobuild.content)))
   )
     selected.push("autobuild-baseline");
-  for (const target of AUTOBUILD_SKILLS)
+  const conflict = detection.autobuildSchema?.kind === "conflict";
+  for (const target of AUTOBUILD_SKILL_TARGETS)
     if (
       found(detection, target.path) &&
+      !(conflict && "personalPath" in target) &&
       (options.offerAutobuildSkills ||
         managed(detection, target.path, target.surface, "html"))
     )
@@ -160,10 +176,35 @@ export function defaultSelection(
       workflow.content.includes("idiom baseline advance"));
   return {
     selected: [...new Set(selected)].filter(
-      (id) => !options.skipWiring?.includes(id),
+      (id) =>
+        !options.skipWiring?.includes(id) &&
+        // A refused Autobuild row can never be selected.
+        !(
+          isAutobuild1Surface(id) &&
+          autobuildRefusal(detection.autobuildSchema, id)
+        ),
     ),
     nightly,
     advanceBaseline,
+  };
+}
+
+/** The gate on Autobuild 2: the config edit alone, with no skill to install. */
+function autobuild2Writer(source: string, setup: string | undefined): Writer {
+  const plan = planAutobuild2Gate(source, { setup });
+  if (plan.kind === "manual") throw new Error(plan.reason);
+  const written = `[commands].setup = ${JSON.stringify(setup)}`;
+  const added = plan.setup === "added";
+  const reason =
+    plan.gate === "added"
+      ? `Add the Idiom gate to [verify].commands${added ? ` and ${written}` : ""}.`
+      : `Gate already in [verify].commands${added ? `; add ${written}` : ""}.`;
+  return {
+    candidate: plan.candidate,
+    reason:
+      plan.setup === "not-detected"
+        ? `${reason} No dependency install command was detected, so [commands].setup was left unset.`
+        : reason,
   };
 }
 
@@ -212,6 +253,19 @@ export async function planWiring(
     proposals.push(row);
     if (skipped(surface)) {
       row.reason = "Individually skipped; left unchanged.";
+      return;
+    }
+    // Decided before any writer runs, so a refused row reads and writes nothing.
+    const schema = detection.autobuildSchema;
+    const refusal = isAutobuild1Surface(surface)
+      ? autobuildRefusal(schema, surface)
+      : undefined;
+    if (refusal) {
+      Object.assign(row, refusal);
+      row.selected = false;
+      row.disposition = "unavailable";
+      if (path === SHARED_CONFIG && schema && schema.kind !== "absent")
+        row.path = schema.path;
       return;
     }
     if (!available) {
@@ -355,12 +409,14 @@ export async function planWiring(
   // Every step skill they install shares one transaction.
   const installs = new SkillInstalls(root);
   let migrating = false;
+  const autobuild2 = isAutobuild2Shared(detection.autobuildSchema);
   await offer(
     "autobuild-gate",
     "autobuild.toml",
     hasAutobuild,
-    "The Idiom UI gate in Autobuild verify steps (offered at a prompt and applied by idiom init --wire --yes).",
+    `The Idiom UI gate in Autobuild${autobuild2 ? "'s [verify].commands" : " verify steps"} (offered at a prompt and applied by idiom init --wire --yes).`,
     async (source) => {
+      if (autobuild2) return autobuild2Writer(source, detection.setup?.command);
       const prepared = await prepareAutobuild(root, source, installs);
       if (!prepared) throw new Error("Autobuild not detected");
       for (const [path, snapshot] of prepared.snapshots)
@@ -387,8 +443,16 @@ export async function planWiring(
   ) {
     // Not offered (for example under a scaffold --yes), but an existing gate is reported.
     try {
-      const prepared = await prepareAutobuild(root);
-      if (prepared && !prepared.preview) {
+      const entry = detection.signals[SHARED_CONFIG]?.entry;
+      const prepared = autobuild2 ? undefined : await prepareAutobuild(root);
+      const wired =
+        autobuild2 && entry?.kind === "file"
+          ? planAutobuild2Gate(entry.content, {})
+          : undefined;
+      if (
+        (prepared && !prepared.preview) ||
+        (wired?.kind === "ready" && wired.gate === "present")
+      ) {
         gate.disposition = "unchanged";
         gate.reason = "Gate already wired.";
       }
@@ -453,6 +517,7 @@ export async function planWiring(
       const messages: string[] = [];
       const prepared = await prepareOptionalVerifier({
         projectDirectory: root,
+        autobuildSchema: detection.autobuildSchema,
         source,
         selected: true,
         installs,
@@ -498,6 +563,42 @@ export async function planWiring(
       true,
       true,
     );
+  const schema = detection.autobuildSchema;
+  for (const target of AUTOBUILD_2_SKILLS) {
+    const unavailable = {
+      surface: target.surface,
+      selected: false,
+      disposition: "unavailable",
+    } as const;
+    if (!skipped(target.surface) && schema?.kind === "conflict")
+      proposals.push({
+        ...unavailable,
+        path: target.path,
+        blocked: "autobuild-conflict",
+        reason: `${target.label} was left unchanged: ${schema.reason}.`,
+      });
+    else if (
+      !skipped(target.surface) &&
+      !found(detection, target.path) &&
+      found(detection, target.personalPath)
+    )
+      proposals.push({
+        ...unavailable,
+        path: target.personalPath,
+        blocked: "autobuild-personal",
+        reason: `${target.label}: a personal Autobuild setup (.autobuild/skills/) is not supported yet; add the Idiom section under ${CUSTOMIZATIONS_HEADING} by hand (docs/configuration.md#autobuild). Nothing was written.`,
+      });
+    else
+      await offer(
+        target.surface,
+        target.path,
+        found(detection, target.path),
+        `${target.label}: short Idiom instructions under ${CUSTOMIZATIONS_HEADING} (offered at a prompt and applied by idiom init --wire --yes).`,
+        (source) => autobuildRoleSkillWriter(source, target),
+        true,
+        true,
+      );
+  }
   plan.writes = [...writes.values()];
   plan.schedule = {
     cron: (

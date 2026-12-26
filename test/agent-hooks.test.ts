@@ -483,6 +483,7 @@ test("corrupt evidence is never a successful check and ignore updates preserve e
     join(root, ".idiom/.gitignore"),
     "# custom\nreports/\nextra/",
   );
+  await git(root, "rm", "-q", "--cached", "-f", ".idiom/.gitignore");
   await checked(root);
   await writeFile(join(root, ".idiom/agent-hooks/state.json"), "{broken");
   await writeFile(join(root, "src/components/Card.tsx"), "new");
@@ -500,6 +501,48 @@ test("corrupt evidence is never a successful check and ignore updates preserve e
       ".idiom/agent-hooks/foo.tmp",
     ),
   ).toContain("state.json");
+});
+
+test("a check leaves a tracked .idiom/.gitignore and a tracked state file alone, with one hint", async () => {
+  const root = await fixture();
+  const ignore = join(root, ".idiom/.gitignore");
+  const statePath = join(root, ".idiom/agent-hooks/state.json");
+  const record = async () => {
+    const hints: string[] = [];
+    const budget = createBudget(5000);
+    try {
+      const wrote = await mutateState(
+        await context(root),
+        budget,
+        () => true,
+        undefined,
+        { leaveTracked: true, onHint: (line) => hints.push(line) },
+      );
+      return { wrote, hints };
+    } finally {
+      budget.close();
+    }
+  };
+  await writeFile(ignore, "reports/\n");
+  await commit(root, "no agent-hooks line");
+  expect(await record()).toEqual({
+    wrote: true,
+    hints: [expect.stringContaining("does not ignore /agent-hooks/")],
+  });
+  expect(await readFile(ignore, "utf8")).toBe("reports/\n");
+
+  // Ignored by another file: nothing to say.
+  await writeFile(join(root, ".gitignore"), ".idiom/agent-hooks/\n");
+  expect(await record()).toEqual({ wrote: true, hints: [] });
+
+  await git(root, "add", "-f", statePath);
+  await commit(root, "tracked state");
+  const before = await readFile(statePath, "utf8");
+  expect(await record()).toEqual({
+    wrote: false,
+    hints: [expect.stringContaining("git rm --cached")],
+  });
+  expect(await readFile(statePath, "utf8")).toBe(before);
 });
 
 test("Git-ignored observed files remain in subsequent successful-check fingerprints", async () => {

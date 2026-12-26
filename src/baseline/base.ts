@@ -586,6 +586,7 @@ async function captureFlowAtBase(
     prod: options.prod,
     deterministicOnly: true,
     isolatedRegistry: true,
+    leaveTracked: true,
     // The base commit's own `checks.stress`: gated profiles are baselined.
     ...stressReviewOption(validated.project),
     ...(options.probeBudgetMs === undefined

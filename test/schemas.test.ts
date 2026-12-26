@@ -177,7 +177,7 @@ describe("schema behavior", () => {
     ).toBe(false);
   });
 
-  test("accepts buildRuns and rejects unknown keys and a negative keep", async () => {
+  test("accepts buildRuns and rejects unknown keys and out-of-range limits", async () => {
     const legacy = (await json(
       "examples/booking/.idiom/project.json",
     )) as Record<string, unknown>;
@@ -185,7 +185,15 @@ describe("schema behavior", () => {
       projectSchema.parse({ ...legacy, buildRuns: { keep: 0, days: 7 } })
         .buildRuns,
     ).toEqual({ keep: 0, days: 7 });
-    for (const buildRuns of [{ keep: 5, size: 1 }, { keep: -1 }, { days: 0 }])
+    expect(
+      projectSchema.parse({ ...legacy, buildRuns: { maxGB: 0.5 } }).buildRuns,
+    ).toEqual({ maxGB: 0.5 });
+    for (const buildRuns of [
+      { keep: 5, size: 1 },
+      { keep: -1 },
+      { days: 0 },
+      { maxGB: 0 },
+    ])
       expect(projectSchema.safeParse({ ...legacy, buildRuns }).success).toBe(
         false,
       );

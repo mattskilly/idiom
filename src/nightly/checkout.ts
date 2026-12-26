@@ -32,7 +32,12 @@ export type FetchBase = (
 
 export const FETCH_TIMEOUT_MS = 30_000;
 
-const fetchBase: FetchBase = async (repository, remote, branch, timeoutMs) => {
+export const fetchBase: FetchBase = async (
+  repository,
+  remote,
+  branch,
+  timeoutMs,
+) => {
   await exec("git", ["fetch", "--quiet", "--end-of-options", remote, branch], {
     cwd: repository,
     timeout: timeoutMs,
@@ -44,7 +49,8 @@ const fetchBase: FetchBase = async (repository, remote, branch, timeoutMs) => {
 /**
  * Resolve the checkout nightly is about to check: HEAD, the base it should
  * match (nightly.base, else the remote HEAD), fetched first so `behind` is
- * current. Never throws; undefined outside a Git repository.
+ * current unless `refresh` is false. Never throws; undefined outside a Git
+ * repository.
  */
 export async function resolveCheckout(options: {
   directory: string;
@@ -52,6 +58,8 @@ export async function resolveCheckout(options: {
   git?: GitRead | undefined;
   fetch?: FetchBase | undefined;
   timeoutMs?: number | undefined;
+  /** False counts against the refs already here and never fetches. */
+  refresh?: boolean | undefined;
 }): Promise<CheckoutRecord | undefined> {
   const git = options.git ?? readGit;
   const optional = async (cwd: string, args: string[]) => {
@@ -106,16 +114,20 @@ export async function resolveCheckout(options: {
   let reason: string | undefined;
   const slash = base.indexOf("/");
   const remote = slash > 0 ? base.slice(0, slash) : undefined;
+  const refresh = options.refresh !== false;
   const isLocalBranch =
-    ref.startsWith("refs/heads/") ||
-    (!ref.startsWith("refs/remotes/") &&
-      (await optional(repository, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        `refs/heads/${base}`,
-      ])) !== undefined);
-  if (isLocalBranch) reason = `${base} is a local branch; nothing to fetch`;
+    refresh &&
+    (ref.startsWith("refs/heads/") ||
+      (!ref.startsWith("refs/remotes/") &&
+        (await optional(repository, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/heads/${base}`,
+        ])) !== undefined));
+  if (!refresh) reason = undefined;
+  else if (isLocalBranch)
+    reason = `${base} is a local branch; nothing to fetch`;
   else if (remote === undefined || !remotes.has(remote))
     reason = `no remote named ${remote ?? base}`;
   else {

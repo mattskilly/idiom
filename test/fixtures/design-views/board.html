@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Create board</title><style>body{margin:0;font:16px/24px Arial;background:white;color:rgb(20,20,20)}main{padding:20px}section{width:240px;padding:12px;background:rgb(240,240,240)}</style></head><body><main><h1></h1><p></p><button type="button">Browse</button><section aria-label="Templates" hidden><h2>Pick a template</h2></section></main><script>
+document.querySelector("h1").textContent = "View: " + (new URLSearchParams(location.search).get("start") ?? "start");
+document.querySelector("p").textContent = "Pane: " + (location.hash.slice(1) || "none");
+document.querySelector("button").onclick = () => { document.querySelector("section").hidden = false; };
+</script></body></html>

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
 import type { GitRead } from "../changed/git.js";
+import { type DesignCoverage, designCoverageLine } from "../coverage/design.js";
 import {
   type ProbeReach,
   type ProbeRetry,
@@ -12,7 +13,7 @@ import type { FigmaDependencies } from "../design/figma/client.js";
 import { type DigestFlow, digestFlows } from "../digest/build.js";
 import { renderDigest } from "../digest/render.js";
 import { IdiomError, RunFailure, type RunFailureJson } from "../errors.js";
-import { autobuildTracker } from "../nightly/autobuild.js";
+import { resolveAutobuildTracker } from "../nightly/autobuild.js";
 import {
   type CheckoutRecord,
   checkoutLine,
@@ -107,6 +108,8 @@ export type NightlyFlowResult = {
   newFindings: number;
   /** Host busy: some coordinates were not reviewed. */
   deferred?: boolean | undefined;
+  /** How many states were compared with a design. */
+  design?: DesignCoverage | undefined;
   /** In-scope probe reach; absent when nothing was probed. */
   probeCoverage?: ProbeReach | undefined;
   /** The probe reached none of its candidates: probe-dependent rules not judged. */
@@ -331,6 +334,9 @@ export async function nightlyCommand(
         ...(summary.verdict === "deferred" || summary.erroredStates?.length
           ? { deferred: true }
           : {}),
+        ...(summary.coverage?.designCoverage === undefined
+          ? {}
+          : { design: summary.coverage.designCoverage }),
         ...(summary.probeCoverage === undefined
           ? {}
           : { probeCoverage: summary.probeCoverage }),
@@ -629,7 +635,10 @@ export async function resolveSink(options: {
         : "--tracker autobuild needs the autobuild CLI (ab) on PATH; use --tracker directory to write proposals instead",
     );
   }
-  const tracker = autobuildTracker({ root, environment: options.environment });
+  const tracker = await resolveAutobuildTracker({
+    root,
+    environment: options.environment,
+  });
   const configured = options.triageState;
   let triageStates: string[] | undefined;
   let discovery: string;
@@ -741,6 +750,9 @@ export function renderNightly(result: NightlyResult): string {
       .filter((flow) => flow.status === "checked")
       .flatMap((flow) => [
         `${flow.flow}: ${flow.newFindings} new finding(s)${flow.probeNotJudged !== undefined ? "; unjudged (probe reached nothing)" : flow.deferred ? "; deferred (host busy), incomplete" : ""}`,
+        ...(flow.design === undefined
+          ? []
+          : [`  design: ${designCoverageLine(flow.design)}`]),
         ...(flow.probeCoverage === undefined
           ? []
           : [`  ${probeReachLine(flow.probeCoverage).line}`]),

@@ -1,17 +1,24 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { parseModelResponse } from "../src/critique/schema.js";
 import { aggregateDecisionObservations } from "../src/rulings/aggregate.js";
 import { rulingFingerprint } from "../src/rulings/fingerprint.js";
-import { appendRuling, parseRulingBlocks } from "../src/rulings/law.js";
+import {
+  appendRuling,
+  parseRulingBlocks,
+  removeRuling,
+} from "../src/rulings/law.js";
 import {
   loadRulingNames,
   nameUnruledDecisions,
   persistRulingNames,
+  reserveRulingFingerprint,
+  rulingNamesOverlayPath,
 } from "../src/rulings/names.js";
 import type { DecisionObservation } from "../src/schemas/ruling.js";
+import { commit, git } from "./baseline-support.js";
 
 const directories: string[] = [];
 
@@ -182,6 +189,51 @@ test("ruling names are stable and persisted before reuse", async () => {
   expect(nameUnruledDecisions(reloaded, decision)[0]?.id).toBe("ruling-1");
 });
 
+test("a check's ruling names leave a tracked registry alone until a command writes it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "idiom-ruling-names-"));
+  directories.push(directory);
+  const load = (leaveTracked?: boolean) =>
+    loadRulingNames({
+      projectDirectory: directory,
+      gitTopology: async () => undefined,
+      leaveTracked,
+    });
+  const first = await load();
+  reserveRulingFingerprint(first, "a");
+  await persistRulingNames(first);
+  await git(directory, "init", "-q", "-b", "main");
+  await commit(directory, "registry");
+  const tracked = await readFile(first.path, "utf8");
+
+  const checked = await load(true);
+  expect(reserveRulingFingerprint(checked, "b")).toBe("ruling-2");
+  await persistRulingNames(checked);
+  expect(await readFile(first.path, "utf8")).toBe(tracked);
+
+  // The tracked registry wins a name the overlay gave to something else.
+  await writeFile(
+    first.path,
+    JSON.stringify({
+      version: 1,
+      next: 3,
+      entries: [
+        { name: "ruling-1", fingerprint: "a" },
+        { name: "ruling-2", fingerprint: "c" },
+      ],
+    }),
+  );
+  expect(reserveRulingFingerprint(await load(), "b")).toBe("ruling-3");
+  await writeFile(first.path, tracked);
+
+  const explicit = await load();
+  expect(reserveRulingFingerprint(explicit, "b")).toBe("ruling-2");
+  await persistRulingNames(explicit);
+  expect(await readFile(first.path, "utf8")).toContain("ruling-2");
+  await expect(
+    readFile(rulingNamesOverlayPath(directory), "utf8"),
+  ).rejects.toThrow("ENOENT");
+});
+
 const scaleCluster = {
   property: "spacing:padding" as const,
   value: "17px",
@@ -328,3 +380,25 @@ test("scale answers: add-step is a rule with a token, drift is a no-rule without
     { ...scale, answer: "drift" },
   ]);
 });
+
+test.each(["\n", "\r\n"])(
+  "removeRuling is the inverse of appendRuling (%j)",
+  (eol) => {
+    const ruling = (number: number) => ({
+      id: `ruling-${number}`,
+      fingerprint: rulingFingerprint(`choice ${number}`),
+      choiceKey: `choice ${number}`,
+      outcome: "rule" as const,
+      wording: `Rule ${number}.`,
+      recordedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const prose = ["# Design", "", "Keep it calm.", ""].join(eol);
+    const one = appendRuling(prose, ruling(1));
+    const two = appendRuling(one, ruling(2));
+    expect(removeRuling(two, "ruling-2")).toBe(one);
+    expect(removeRuling(one, "ruling-1")).toBe(prose);
+    // An older block goes without touching the one after it.
+    expect(removeRuling(two, "ruling-1")).toBe(appendRuling(prose, ruling(2)));
+    expect(removeRuling(two, "ruling-3")).toBeUndefined();
+  },
+);

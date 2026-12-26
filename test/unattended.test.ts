@@ -30,7 +30,7 @@ import {
   readConditions,
   recordConditions,
 } from "../src/unattended/store.js";
-import { memoryTracker } from "./unattended-support.js";
+import { fakeAb2Bin, memoryTracker } from "./unattended-support.js";
 
 const exec = promisify(execFile);
 const directories: string[] = [];
@@ -497,6 +497,7 @@ test("tracker off files nothing; ab runs without the build session's identity", 
   await writeFile(
     join(bin, "ab"),
     `#!${process.execPath}
+if (process.argv[2] === "--version") { process.stdout.write("ab 1.11.1\\n"); process.exit(0); }
 const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ verb: process.argv[3], build: process.env.AB_BUILD ?? null, phase: process.env.AB_PHASE ?? null, session: process.env.AB_SESSION ?? null }) + "\\n");
 if (process.argv[3] === "states") process.stdout.write(JSON.stringify([{ name: "triage", roles: ["triage"] }]));
@@ -528,6 +529,58 @@ else process.stdout.write(JSON.stringify({ ref: { id: "file-9" }, resolved: fals
   expect(calls.map((call) => call.verb)).toEqual(["states", "list", "create"]);
   for (const call of calls)
     expect(call).toMatchObject({ build: null, phase: null, session: null });
+});
+
+test("on Autobuild 2, a condition files one triage ticket, is found again without the store, and is cleared", async () => {
+  const project = await temporary();
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const ab = await fakeAb2Bin(await temporary());
+  const report = async (
+    options: Pick<
+      Parameters<typeof reportConditions>[0],
+      "observed" | "cleared"
+    >,
+  ) =>
+    (
+      await reportConditions({
+        mode: "nightly",
+        projectDirectory: project,
+        environment: {
+          ...ab.environment,
+          IDIOM_UNATTENDED_TRACKER: "autobuild",
+          AB_BUILD: "some-build",
+          AB_PHASE: "verify",
+          AB_SESSION: "s-1",
+        },
+        ...options,
+      })
+    ).outcomes;
+  const key = "expectation:studio/ready";
+  expect(await report({ observed: [expectation()], cleared: [] })).toEqual([
+    { key, ticket: "T-1", kind: "created" },
+  ]);
+  expect(await ab.tickets()).toEqual([
+    expect.objectContaining({
+      status: "triage",
+      labels: ["idiom", "idiom-condition"],
+    }),
+  ]);
+
+  await rm(await conditionStorePath({ projectDirectory: project }));
+  expect(await report({ observed: [expectation()], cleared: [] })).toEqual([
+    expect.objectContaining({ key, ticket: "T-1", kind: "updated" }),
+  ]);
+  expect(
+    await report({
+      observed: [],
+      cleared: [{ key, coordinates: ["phone/light"] }],
+    }),
+  ).toEqual([expect.objectContaining({ key, ticket: "T-1", kind: "cleared" })]);
+  const tickets = await ab.tickets();
+  expect(tickets).toHaveLength(1);
+  expect(tickets[0]?.body).toContain("Cleared: ");
+  // Every call, the version probe included, ran without the build's identity.
+  for (const call of await ab.calls()) expect(call.identity).toEqual([]);
 });
 
 test("doctor lists each open condition with its ticket and history", () => {

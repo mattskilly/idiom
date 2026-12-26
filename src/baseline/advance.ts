@@ -19,10 +19,12 @@ import {
 import {
   baseCacheDirectory,
   baseCachePath,
+  engineIdentity,
   readBaseCache,
   writeBaseCacheRecord,
 } from "./base-cache.js";
-import { type LockOptions, withFileLock } from "./lock.js";
+import { checksConfigHash } from "./config-hash.js";
+import { type LockHolder, type LockOptions, withFileLock } from "./lock.js";
 import { commitTree, rebaseHint } from "./rebase.js";
 import { type GitAncestry, gitAncestry } from "./resolve.js";
 import type { BaselineRecord } from "./schema.js";
@@ -36,6 +38,7 @@ import {
 export type AdvanceStatus =
   | "advanced"
   | "current"
+  | "covered"
   | "superseded"
   | "failed"
   | "absent";
@@ -52,6 +55,8 @@ export type FlowAdvance = {
   previous?: string | undefined;
   /** A stored record newer than the target. */
   supersededBy?: string | undefined;
+  /** The commit another running advance is on, which covers the target. */
+  coveredBy?: string | undefined;
   reason?: string | undefined;
   /** The committed baseline file, when written. */
   path?: string | undefined;
@@ -79,6 +84,8 @@ export type AdvanceDependencies = {
 
 export const DEFAULT_ADVANCE_WAIT_MS = 30 * 60 * 1000;
 const ADVANCE_STALE_MS = 2 * 60 * 60 * 1000;
+const FETCH_ATTEMPTS = 3;
+const FETCH_RETRY_MS = 250;
 
 const short = (commit: string) => commit.slice(0, 12);
 
@@ -92,6 +99,12 @@ export const advanceFailed = (result: BaselineAdvanceResult): boolean =>
  * declares are captured, and a record is written only when every one of them
  * succeeded. Runs hold one lock per project, and never overwrite a record
  * newer than the target.
+ *
+ * The target is resolved before the lock is taken, and the lock file records
+ * it. An advance that finds the lock held by one that will write everything
+ * it would write itself (see `coveringCommit`) stops waiting and reports every
+ * flow as covered. One that waited resolves its target again, since the
+ * branch may have moved meanwhile.
  */
 export async function advanceBaselines(options: {
   project?: string | undefined;
@@ -131,6 +144,55 @@ export async function advanceBaselines(options: {
     throw new IdiomError(
       "baseline advance found no target branch (no remote HEAD, main or master); pass --target <ref>",
     );
+  const resolveTarget = async () => {
+    const fetched =
+      options.fetch === true
+        ? await fetchWithRetry(repository, target, git)
+        : undefined;
+    try {
+      const commit = (
+        await git(repository, [
+          "rev-parse",
+          "--verify",
+          "--end-of-options",
+          `${target}^{commit}`,
+        ])
+      ).trim();
+      return { fetched, commit };
+    } catch {
+      throw new IdiomError(
+        `cannot resolve --target ${JSON.stringify(target)} to a local commit; fetch it and retry`,
+      );
+    }
+  };
+  let { fetched, commit } = await resolveTarget();
+  const claim: AdvanceClaim = {
+    commit,
+    engine: engineIdentity(),
+    configHash: checksConfigHash(validated.project.checks),
+    flows: validated.flows.map(({ flow }) => flow.id),
+  };
+  // One verdict per claim, so a long wait does not run git on every poll.
+  let judged: { key: string; covering: string | undefined } | undefined;
+  const whileWaiting = async (holder: LockHolder) => {
+    // A committed baseline file is this worktree's own; no other run writes it.
+    if (options.commitFile === true) return;
+    const theirs = readClaim(holder.data);
+    if (theirs === undefined) return;
+    const key = `${holder.token} ${theirs.commit}`;
+    if (judged?.key !== key)
+      judged = {
+        key,
+        covering: await coveringCommit(
+          claim,
+          theirs,
+          projectDirectory,
+          ancestry,
+        ),
+      };
+    if (judged.covering !== undefined)
+      throw new CoveredByHolder(judged.covering, holder.pid);
+  };
   return withFileLock(
     join(cacheDirectory, "advance.lock"),
     {
@@ -139,26 +201,14 @@ export async function advanceBaselines(options: {
       describe: `target ${target}`,
       holderLabel: "another baseline advance",
       ...dependencies.lock,
+      data: { advance: claim },
+      whileWaiting,
     },
-    async () => {
-      const fetched =
-        options.fetch === true
-          ? await fetchTarget(repository, target, git)
-          : undefined;
-      let commit: string;
-      try {
-        commit = (
-          await git(repository, [
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            `${target}^{commit}`,
-          ])
-        ).trim();
-      } catch {
-        throw new IdiomError(
-          `cannot resolve --target ${JSON.stringify(target)} to a local commit; fetch it and retry`,
-        );
+    async (held) => {
+      if (held.waited) {
+        ({ fetched, commit } = await resolveTarget());
+        if (commit !== claim.commit)
+          await held.update({ advance: { ...claim, commit } });
       }
       const at = async (path: string) =>
         git(repository, ["show", `${commit}:${inRepository(path)}`]);
@@ -459,10 +509,101 @@ export async function advanceBaselines(options: {
         flows,
       };
     },
-  );
+  ).catch((error: unknown): BaselineAdvanceResult => {
+    if (!(error instanceof CoveredByHolder)) throw error;
+    return {
+      target,
+      commit,
+      ...(fetched === undefined ? {} : { fetched }),
+      cachePath: cacheDirectory,
+      flows: claim.flows.map((flow) => ({
+        flow,
+        status: "covered",
+        coveredBy: error.commit,
+        reason: `another baseline advance is covering ${short(error.commit)} (pid ${error.pid})`,
+      })),
+    };
+  });
 }
 
 class TargetConfigError extends Error {}
+
+/** What a running advance records in the lock file as `data.advance`. */
+type AdvanceClaim = {
+  commit: string;
+  engine: string;
+  configHash: string;
+  flows: string[];
+};
+
+/** Stops the wait for the lock: its holder is doing this advance's work. */
+class CoveredByHolder extends Error {
+  constructor(
+    readonly commit: string,
+    readonly pid: number,
+  ) {
+    super("covered by another baseline advance");
+  }
+}
+
+/** The holder's claim; undefined when an older version wrote the lock file. */
+function readClaim(data: unknown): AdvanceClaim | undefined {
+  const claim = (data as { advance?: Partial<AdvanceClaim> | null } | null)
+    ?.advance;
+  if (
+    typeof claim?.commit !== "string" ||
+    !/^[0-9a-f]{40,64}$/.test(claim.commit) ||
+    typeof claim.engine !== "string" ||
+    typeof claim.configHash !== "string" ||
+    !Array.isArray(claim.flows)
+  )
+    return undefined;
+  return claim as AdvanceClaim;
+}
+
+/**
+ * The commit `theirs` is advancing, when its success leaves `ours` nothing to
+ * write: the same commit or a descendant, every flow, and the same engine and
+ * checks configuration, which key the records a gate can use.
+ */
+async function coveringCommit(
+  ours: AdvanceClaim,
+  theirs: AdvanceClaim,
+  projectDirectory: string,
+  ancestry: GitAncestry,
+): Promise<string | undefined> {
+  if (
+    ours.engine !== theirs.engine ||
+    ours.configHash !== theirs.configHash ||
+    !ours.flows.every((flow) => theirs.flows.includes(flow))
+  )
+    return undefined;
+  const covered =
+    ours.commit === theirs.commit ||
+    (await ancestry
+      .isAncestor(projectDirectory, ours.commit, theirs.commit)
+      .catch(() => undefined)) === true;
+  return covered ? theirs.commit : undefined;
+}
+
+/**
+ * Two advances may fetch one branch at once, and git refuses the second ref
+ * update; by the next attempt the ref has moved.
+ */
+async function fetchWithRetry(
+  repository: string,
+  target: string,
+  git: GitRead,
+): Promise<string> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await fetchTarget(repository, target, git);
+    } catch (error) {
+      if (attempt >= FETCH_ATTEMPTS) throw error;
+      await new Promise((done) => setTimeout(done, FETCH_RETRY_MS));
+    }
+  }
+}
 
 function previousOf(resolution: BaseResolution): { previous?: string } {
   const previous = resolution.fallback?.record.commit;

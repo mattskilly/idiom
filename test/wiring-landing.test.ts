@@ -7,6 +7,7 @@ import {
   landingWriter,
 } from "../src/wiring/landing.js";
 import { markers, sectionSpan } from "../src/wiring/sections.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 const rule = { label: "design-review", mode: "consent" };
 
@@ -150,4 +151,10 @@ test("an owned [[landing]] block becomes [[merge]]; other text is byte-identical
   const span = sectionSpan(moved, markers("autobuild-landing"));
   expect(span).toBeDefined();
   expect(parse(moved).merge).toEqual([{ ...rule, paths: uiGlobs }]);
+});
+
+test("an Autobuild 2 config is refused", () => {
+  expect(() => landingWriter(AUTOBUILD_2_CONFIG)).toThrow(
+    "The design-review merge rule has no Autobuild 2 form",
+  );
 });

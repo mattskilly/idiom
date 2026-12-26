@@ -435,6 +435,10 @@ export function createElectronLauncher(
               components: tuple.project.checks.components,
               spacingTargets: tuple.project.checks.spacingTargets,
               designComparison: tuple.state.design !== undefined,
+              appComponents:
+                tuple.state.design === undefined
+                  ? undefined
+                  : tuple.project.design.appComponents,
               touchReachability: tuple.project.checks.touchReachability,
               liveness: tuple.project.checks.liveness,
               mediaFill: tuple.project.checks.mediaFill,

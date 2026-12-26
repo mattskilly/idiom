@@ -55,7 +55,7 @@ bun run bench publish                         # write docs/benchmark/ and this p
 ```
 
 - `--tasks n` takes the first n tasks; `--only id,id` names them. The full suite is `bun run bench run --idiom local`.
-- `--agent` (only `claude` today) and `--model` (default `claude-opus-5-5`) choose who builds.
+- `--agent` (only `claude` today) and `--model` (default `claude-opus-5-6`) choose who builds.
 - `--idiom published` installs the released plugin with the two documented lines; `--idiom local` uses this checkout.
 - `--concurrency n` runs n pairs at a time (default 2); `--session-minutes n` caps each session (default 10).
 - A run is resumable: `bun run bench run --run <id>` reruns only arms that failed, timed out or were invalid, and a larger `--tasks` adds tasks to the same run. A run refuses to resume when the agent, model, install mode, prompt, tasks, starter or scorer changed.

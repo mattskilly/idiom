@@ -102,8 +102,10 @@ export function renderWiringPlan(plan: WiringPlan): string {
     `On PATH: claude ${plan.detection.agents.claude ? "available" : "absent"}; codex ${plan.detection.agents.codex ? "available" : "absent"} (not launched).`,
   );
   for (const row of plan.proposals) {
-    // Only surfaces that will be wired or were found but left are listed.
-    if (row.disposition === "unavailable") continue;
+    // Only surfaces that will be wired, were found but left, or are blocked
+    // for a named reason are listed.
+    if (row.disposition === "unavailable" && row.blocked === undefined)
+      continue;
     lines.push(
       `${row.selected ? "[x]" : "[ ]"} ${row.surface}: ${row.disposition} ${row.path} — ${row.reason}`,
     );
@@ -229,7 +231,9 @@ export function wiringSummaryLines(report: WiringReport): string[] {
   return [
     `Wiring ${report.mode}:`,
     ...report.proposals
-      .filter((row) => row.disposition !== "unavailable")
+      .filter(
+        (row) => row.disposition !== "unavailable" || row.blocked !== undefined,
+      )
       .map(
         (row) =>
           `${row.surface}: ${row.disposition === "create" || row.disposition === "update" ? (report.mode === "applied" ? "wired" : "available (unchanged)") : row.disposition} — ${row.reason}`,

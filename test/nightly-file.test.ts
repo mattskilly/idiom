@@ -25,6 +25,7 @@ import { nightlySchedule } from "../src/nightly/schedule.js";
 import { type Finding, findingSchema } from "../src/schemas/finding.js";
 import type { ClusterCause } from "../src/tickets/cluster.js";
 import { parseFindingBlocks } from "../src/verify/spec.js";
+import { fakeAb2Bin } from "./unattended-support.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -223,6 +224,7 @@ async function fakeAb(
     join(bin, "ab"),
     `#!${process.execPath}
 const fs = require("node:fs");
+if (process.argv[2] === "--version") { process.stdout.write("ab 1.11.1\\n"); process.exit(0); }
 const [, , group, verb, ...rest] = process.argv;
 fs.appendFileSync(process.env.AB_LOG, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }) + "\\n");
 const store = JSON.parse(fs.readFileSync(process.env.AB_STORE, "utf8"));
@@ -1225,6 +1227,91 @@ test.each([false, true])(
     expect((await fileNightly(later)).outcomes[0]?.kind).toBe("unchanged");
   },
 );
+
+test("on Autobuild 2, nightly files into triage, leaves promoted tickets alone and refiles closed or deleted ones", async () => {
+  const project = await nightlyProject();
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const ab = await fakeAb2Bin(await temporary("idiom-fake-ab2-"));
+  const check = await injectedCheck(project, { studio: [finding(1)] });
+  const nightly = async () => {
+    const result = await nightlyCommand({
+      project,
+      cwd: project,
+      tracker: "autobuild",
+      dependencies: { check, environment: ab.environment },
+    });
+    expect(result.filing).toEqual({ status: "filed" });
+    expect(result.outcomes).toHaveLength(1);
+    return result.outcomes[0];
+  };
+  const setStatus = (id: string, status: string) =>
+    ab.edit((tickets) =>
+      tickets.map((ticket) =>
+        ticket.id === id ? { ...ticket, status } : ticket,
+      ),
+    );
+
+  expect(await nightly()).toMatchObject({ kind: "created", ticket: "T-1" });
+  expect(await ab.tickets()).toEqual([
+    expect.objectContaining({
+      status: "triage",
+      labels: ["idiom", "target-size"],
+    }),
+  ]);
+  expect(await nightly()).toMatchObject({ kind: "unchanged", ticket: "T-1" });
+
+  // Without the ledger the ticket is found again from the list.
+  await rm(ledgerPath(project));
+  expect(await nightly()).toMatchObject({ kind: "updated", ticket: "T-1" });
+
+  for (const status of ["icebox", "in_progress"]) {
+    await setStatus("T-1", status);
+    expect(await nightly()).toMatchObject({
+      kind: "in-progress",
+      ticket: "T-1",
+      ticketState: status,
+    });
+  }
+
+  // Closed, and only the list can say so: a regression, not a new finding.
+  await setStatus("T-1", "closed");
+  await rm(ledgerPath(project));
+  expect(await nightly()).toMatchObject({
+    kind: "reopened-as-new",
+    ticket: "T-2",
+    replaced: "T-1",
+    state: "triage",
+  });
+
+  await ab.edit((tickets) => tickets.filter((ticket) => ticket.id !== "T-2"));
+  expect(await nightly()).toMatchObject({
+    kind: "refiled-missing",
+    ticket: "T-3",
+    replaced: "T-2",
+  });
+});
+
+test("on Autobuild 2, a configured triage state other than triage is refused", async () => {
+  const project = await nightlyProject();
+  await writeFile(join(project, "autobuild.toml"), "[commands]\n");
+  const ab = await fakeAb2Bin(await temporary("idiom-fake-ab2-"));
+  const result = await nightlyCommand({
+    project,
+    cwd: project,
+    tracker: "autobuild",
+    triageState: "Inbox",
+    dependencies: {
+      check: await injectedCheck(project, { studio: [finding(1)] }),
+      environment: ab.environment,
+    },
+  });
+  expect(result.filing).toEqual({
+    status: "skipped",
+    reason:
+      '--triage-state "Inbox" is not a triage-role state (triage states: triage)',
+  });
+  expect(await ab.tickets()).toEqual([]);
+});
 
 test("--print-schedule prints a quoted cron line and a launchd agent", async () => {
   const project = await nightlyProject();

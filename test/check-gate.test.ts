@@ -24,7 +24,13 @@ async function cli(directory: string, flags: string[]) {
     ["node", "idiom", "--project", directory, "check", ...flags],
     { stdout: (value) => out.push(value), stderr: (value) => err.push(value) },
   );
-  return { status, out: out.join("\n"), err: err.join("\n"), errLines: err };
+  return {
+    status,
+    out: out.join("\n"),
+    err: err.join("\n"),
+    // The tested commit comes first (check-tested.test.ts); the gate's own follow.
+    errLines: err.filter((line) => !line.startsWith("tested: ")),
+  };
 }
 
 const cardFiles = {

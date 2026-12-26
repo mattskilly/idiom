@@ -125,6 +125,49 @@ export function fakeAb(builds: AbBuild[]) {
   return { exec, calls, answers, state };
 }
 
+export type Ab2Build = {
+  slug: string;
+  status: string;
+  blocked_reason: string | null;
+};
+
+/**
+ * An in-process Autobuild 2 `ab`: `ab --json build list` in the 2.1.1 element
+ * shape, and `ab msg post`, which leaves the build blocked as the real one does.
+ */
+export function fakeAb2(builds: Ab2Build[]) {
+  const calls: string[][] = [];
+  const state = { builds, failPost: undefined as string | undefined };
+  const exec: Exec = async (file, args) => {
+    calls.push(args);
+    if (file === "ab" && args.join(" ") === "--json build list")
+      return {
+        stdout: JSON.stringify(
+          state.builds.map((build) => ({
+            id: `bld_${build.slug}`,
+            stage: "coding",
+            summary: null,
+            ...build,
+          })),
+        ),
+      };
+    if (file === "ab" && args[0] === "msg" && args[1] === "post") {
+      if (state.failPost !== undefined)
+        throw Object.assign(new Error("Command failed"), {
+          code: 1,
+          stderr: state.failPost,
+        });
+      return { stdout: `Posted [#1] to #${args[2]} as external:idiom\n` };
+    }
+    throw Object.assign(new Error("Command failed"), {
+      code: 2,
+      stderr: `unsupported: ${file} ${args.join(" ")}`,
+    });
+  };
+  const posts = () => calls.filter((args) => args[0] === "msg");
+  return { exec, calls, posts, state };
+}
+
 const NOW = "2026-11-10T12:00:00.000Z";
 
 /** A project with two recorded rulings, three decisions and a learned law. */

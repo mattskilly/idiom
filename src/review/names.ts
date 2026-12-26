@@ -5,11 +5,13 @@ import {
   readFile,
   realpath,
   rename,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { isCompleteRun } from "../capture/run-lifecycle.js";
+import { gitTracked } from "../changed/tracked.js";
 import { readDecisionLog } from "../decisions/log.js";
 import { IdiomError, RunFailure } from "../errors.js";
 import {
@@ -127,11 +129,24 @@ export const findingNameRegistrySchema = z
 export type FindingNameEntry = z.infer<typeof findingNameEntrySchema>;
 export type FindingNameRegistry = z.infer<typeof findingNameRegistrySchema>;
 
+/**
+ * Names a check minted while Git tracks `.idiom/finding-names.json`: a full
+ * registry snapshot in the gitignored reports directory, read alongside the
+ * tracked file, which wins any conflict. The next command that writes the
+ * tracked file carries these names into it and removes this one.
+ */
+export function findingNamesOverlayPath(projectDirectory: string): string {
+  return join(projectDirectory, ".idiom", "reports", "finding-names.json");
+}
+
 export type FindingNamesState = {
   projectDirectory: string;
   path: string;
   registry: FindingNameRegistry;
+  /** Whether the registry differs from the file at `path`. */
   changed: boolean;
+  /** Check's intent: `persistFindingNames` never writes a file Git tracks. */
+  leaveTracked?: boolean | undefined;
   /**
    * Inherited (primary checkout) names skipped because they conflict with
    * this checkout's; `path` is the primary registry, or its `.idiom`
@@ -166,9 +181,9 @@ export type FindingNamesState = {
   keptRenames?: KeptNameRename[] | undefined;
   /**
    * This checkout's tickets whose `idiom:finding` block names a finding by
-   * a name the rename ledger (`.idiom/finding-renames.jsonl`) maps: folded
-   * under the new name, and rewritten by `persistFindingNames`. Never set in
-   * a linked worktree.
+   * a name the rename ledger (`rename-ledger.ts`) maps: folded under the new
+   * name, and rewritten by `persistFindingNames` (with `leaveTracked`, only
+   * the tickets Git does not track). Never set in a linked worktree.
    */
   ticketRenames?: TicketNameRename[] | undefined;
   /**
@@ -350,6 +365,15 @@ async function readRegistry(
   return normalizedRegistry(parsed.data);
 }
 
+/** The overlay is a local cache: missing or unreadable, it holds no names. */
+async function readOverlay(
+  projectDirectory: string,
+): Promise<FindingNameRegistry | undefined> {
+  return readRegistry(findingNamesOverlayPath(projectDirectory)).catch(
+    () => undefined,
+  );
+}
+
 function compatible(left: Finding, right: Finding): boolean {
   return (
     left.flow === right.flow &&
@@ -365,7 +389,7 @@ function compatible(left: Finding, right: Finding): boolean {
 type RegistryInput = {
   path: string;
   registry: FindingNameRegistry;
-  /** Read from the primary checkout: merged only where it fits. */
+  /** From the primary checkout or an overlay: merged only where it fits. */
   inherited: boolean;
 };
 
@@ -659,10 +683,12 @@ async function resolveIsolation(
 }
 
 async function readRegistries(
+  projectDirectory: string,
   path: string,
   primary: string | undefined,
 ): Promise<{
-  present: RegistryInput[];
+  /** The local tracked file alone, without the overlay's names. */
+  local: FindingNameRegistry | undefined;
   merged: FindingNameRegistry;
   skipped: FindingNameEntry[];
   primaryPath: string | undefined;
@@ -671,21 +697,43 @@ async function readRegistries(
     primary === undefined
       ? undefined
       : join(primary, ".idiom", "finding-names.json");
+  const local = await readRegistry(path);
   const present: RegistryInput[] = [];
-  for (const candidate of unique([
-    path,
-    ...(primaryPath === undefined ? [] : [primaryPath]),
-  ])) {
-    const registry = await readRegistry(candidate);
-    if (registry !== undefined)
+  const add = async (
+    checkout: string,
+    file: string,
+    registry: FindingNameRegistry | undefined,
+    inherited: boolean,
+  ) => {
+    const overlay = await readOverlay(checkout);
+    // Merged per checkout, so an overlay entry its own registry outvotes is
+    // dropped here and never counts as divergence between checkouts.
+    const own = [
+      ...(registry === undefined
+        ? []
+        : [{ path: file, registry, inherited: false }]),
+      ...(overlay === undefined
+        ? []
+        : [
+            {
+              path: findingNamesOverlayPath(checkout),
+              registry: overlay,
+              inherited: true,
+            },
+          ]),
+    ];
+    if (own.length > 0)
       present.push({
-        path: candidate,
-        registry,
-        inherited: candidate !== path,
+        path: file,
+        registry: mergeRegistries(own).registry,
+        inherited,
       });
-  }
+  };
+  await add(projectDirectory, path, local, false);
+  if (primary !== undefined && primaryPath !== undefined)
+    await add(primary, primaryPath, await readRegistry(primaryPath), true);
   const { registry: merged, skipped } = mergeRegistries(present);
-  return { present, merged, skipped, primaryPath };
+  return { local, merged, skipped, primaryPath };
 }
 
 /**
@@ -822,6 +870,8 @@ export async function loadFindingNames(options: {
    * persist such a state.
    */
   renameKept?: boolean | undefined;
+  /** Check's intent: persisting this state never writes a file Git tracks. */
+  leaveTracked?: boolean | undefined;
 }): Promise<FindingNamesState> {
   const projectDirectory = resolve(options.projectDirectory);
   const path = join(projectDirectory, ".idiom", "finding-names.json");
@@ -837,7 +887,8 @@ export async function loadFindingNames(options: {
     : topologyPrimary;
   // A linked worktree's names differ from the primary's: it never rewrites.
   const linked = topologyPrimary !== undefined;
-  const { present, merged, skipped, primaryPath } = await readRegistries(
+  const { local, merged, skipped, primaryPath } = await readRegistries(
+    projectDirectory,
     path,
     primary,
   );
@@ -931,7 +982,7 @@ export async function loadFindingNames(options: {
     options.currentRunDirectory === undefined
       ? undefined
       : resolve(options.currentRunDirectory);
-  const hasLocalRegistry = present.some((item) => item.path === path);
+  const hasLocalRegistry = local !== undefined;
   const shown = (file: string) => relative(projectDirectory, file) || ".";
   const refusal = (error: unknown): IdiomError => {
     if (!(error instanceof IdiomError) || error instanceof RunFailure)
@@ -1277,7 +1328,6 @@ export async function loadFindingNames(options: {
       fingerprint,
     }))
     .filter((item) => item.from !== item.to);
-  const local = present.find((item) => item.path === path)?.registry;
   const divergent = skipped.length + skippedRecords;
   return {
     projectDirectory,
@@ -1287,6 +1337,7 @@ export async function loadFindingNames(options: {
       local === undefined ||
       registryText(local) !==
         registryText(persistableRegistry(registry, provisional)),
+    ...(options.leaveTracked === true ? { leaveTracked: true } : {}),
     malformedTickets: ownTicketEvidence.malformed.map(({ path, error }) => ({
       path,
       error,
@@ -1318,7 +1369,16 @@ export async function persistFindingNames(
 ): Promise<string> {
   if (state.ticketRenames !== undefined) {
     // The migration boundary: tickets follow their kept run's renames.
-    await rewriteTicketNames(state.ticketRenames);
+    const tracked =
+      state.leaveTracked === true
+        ? await gitTracked(
+            state.projectDirectory,
+            state.ticketRenames.map((item) => item.path),
+          )
+        : new Set<string>();
+    await rewriteTicketNames(
+      state.ticketRenames.filter((item) => !tracked.has(item.path)),
+    );
     delete state.ticketRenames;
   }
   if (!state.changed) return state.path;
@@ -1326,16 +1386,29 @@ export async function persistFindingNames(
     state.registry,
     new Set(state.provisional ?? []),
   );
-  await mkdir(join(state.path, ".."), { recursive: true });
-  const temporary = `${state.path}.tmp-${process.pid}-${Date.now()}`;
-  try {
-    await writeFile(temporary, registryText(registry), "utf8");
-    await rename(temporary, state.path);
-  } catch (error) {
-    throw new IdiomError(
-      `cannot persist finding-name registry ${state.path}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+  const overlay = findingNamesOverlayPath(state.projectDirectory);
+  const toOverlay =
+    state.leaveTracked === true &&
+    (await gitTracked(state.projectDirectory, [state.path])).has(state.path);
+  const target = toOverlay ? overlay : state.path;
+  const text = registryText(registry);
+  const held = toOverlay
+    ? await readOverlay(state.projectDirectory)
+    : undefined;
+  if (held === undefined || registryText(held) !== text) {
+    await mkdir(join(target, ".."), { recursive: true });
+    const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      await writeFile(temporary, text, "utf8");
+      await rename(temporary, target);
+    } catch (error) {
+      throw new IdiomError(
+        `cannot persist finding-name registry ${target}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
+  // The registry file now holds every name the overlay did.
+  if (!toOverlay) await rm(overlay, { force: true }).catch(() => undefined);
   // Provisional names stay in memory so this run's lookups still resolve.
   if (state.provisional === undefined || state.provisional.length === 0)
     state.registry = registry;

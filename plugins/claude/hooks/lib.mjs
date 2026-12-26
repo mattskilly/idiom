@@ -620,25 +620,47 @@ const STALE_LOCK_MS = 5000;
 const sameFile = (left, right) =>
   left.dev === right.dev && left.ino === right.ino;
 
+// The holder can release the lock (or another writer clear it as stale) between
+// our failed open and any later call on the lock path. Gone means "released;
+// retry": undefined sends a waiter back to its retry loop. Other errors throw.
+const unlessGone = (error) => {
+  if (error?.code !== "ENOENT") throw error;
+  return undefined;
+};
+
 async function acquireLock(path, budget, signal) {
   try {
     return await fs.open(path, "wx");
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
   }
-  const stale = await fs.lstat(path);
-  if (!stale.isFile() || Date.now() - stale.mtimeMs < STALE_LOCK_MS)
+  const stale = await fs.lstat(path).catch(unlessGone);
+  if (!stale?.isFile() || Date.now() - stale.mtimeMs < STALE_LOCK_MS)
     return undefined;
   budget.check();
   signal?.throwIfAborted();
-  const current = await fs.lstat(path);
-  if (!sameFile(stale, current) || stale.mtimeMs !== current.mtimeMs)
+  const current = await fs.lstat(path).catch(unlessGone);
+  if (
+    !current ||
+    !sameFile(stale, current) ||
+    stale.mtimeMs !== current.mtimeMs
+  )
     return undefined;
-  await fs.unlink(path);
+  try {
+    await fs.unlink(path);
+  } catch (error) {
+    return unlessGone(error);
+  }
   budget.check();
   signal?.throwIfAborted();
-  // Retry only once. Another writer winning the retry remains normal contention.
-  return fs.open(path, "wx");
+  // Retry only once. Another writer winning the retry is contention: report busy
+  // (undefined) so a waiter retries from the top. Other errors throw.
+  try {
+    return await fs.open(path, "wx");
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    return undefined;
+  }
 }
 
 const pause = (ms, signals) =>
@@ -651,6 +673,19 @@ const pause = (ms, signals) =>
     }
     for (const each of signals) each?.addEventListener("abort", done);
   });
+
+// A .idiom/ path Git tracks: a check must leave it as it is. Any Git failure
+// reads as untracked.
+async function trackedPath(context, path, budget) {
+  if (!context.git) return false;
+  return git(context, ["ls-files", "--error-unmatch", "--", path], budget).then(
+    () => true,
+    () => false,
+  );
+}
+
+const IGNORE_FILE = ".idiom/.gitignore";
+const STATE_FILE = ".idiom/agent-hooks/state.json";
 
 // Exclusive mutation. Snapshot work always happens before this lock. Hooks never
 // wait for it; a completed check opts in with `waitForLock`, retrying a busy lock
@@ -671,6 +706,15 @@ export async function mutateState(
     await fs.mkdir(context.directory, { recursive: true });
     if (!contained(context.root, await fs.realpath(context.directory)))
       return false;
+    if (
+      options.leaveTracked === true &&
+      (await trackedPath(context, STATE_FILE, budget))
+    ) {
+      options.onHint?.(
+        `${STATE_FILE} is tracked, so this check was not recorded in it; run git rm --cached ${STATE_FILE} and commit`,
+      );
+      return false;
+    }
     lock = await acquireLock(lockPath, budget, signal);
     while (!lock && options.waitForLock === true && budget.remaining() > 0) {
       await pause(Math.min(25, budget.remaining()), [budget.signal, signal]);
@@ -679,7 +723,7 @@ export async function mutateState(
       lock = await acquireLock(lockPath, budget, signal);
     }
     if (!lock) return false;
-    const ignorePath = join(context.root, ".idiom/.gitignore");
+    const ignorePath = join(context.root, IGNORE_FILE);
     if (
       (await exists(ignorePath)) &&
       !contained(context.root, await fs.realpath(ignorePath))
@@ -692,10 +736,24 @@ export async function mutateState(
       if (error.code !== "ENOENT") throw error;
     }
     if (!ignore.split(/\r?\n/).includes("/agent-hooks/")) {
-      await fs.appendFile(
-        ignorePath,
-        `${ignore && !ignore.endsWith("\n") ? "\n" : ""}/agent-hooks/\n`,
-      );
+      if (await trackedPath(context, IGNORE_FILE, budget)) {
+        const ignored = await git(
+          context,
+          ["check-ignore", "-q", "--", STATE_FILE],
+          budget,
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (!ignored)
+          options.onHint?.(
+            `${IGNORE_FILE} is tracked and does not ignore /agent-hooks/; add that line and commit it`,
+          );
+      } else
+        await fs.appendFile(
+          ignorePath,
+          `${ignore && !ignore.endsWith("\n") ? "\n" : ""}/agent-hooks/\n`,
+        );
     }
     const state = await readState(context, budget);
     if (!update(state)) return false;

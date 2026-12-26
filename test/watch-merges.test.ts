@@ -56,6 +56,7 @@ test("idiom watch gates three merges, files the reintroduced covered miss into t
       join(bin, "ab"),
       `#!${process.execPath}
 const fs = require("node:fs");
+if (process.argv[2] === "--version") { process.stdout.write("ab 1.11.1\\n"); process.exit(0); }
 const argv = process.argv.slice(2);
 fs.appendFileSync(process.env.AB_LOG, JSON.stringify(argv) + "\\n");
 const flag = (name) => argv[argv.indexOf(name) + 1];

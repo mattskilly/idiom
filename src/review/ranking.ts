@@ -116,6 +116,7 @@ export const categorySalience = {
   "row-align": 7,
   "oversized-control": 7,
   "approved-look": 7,
+  "sibling-affordance": 4,
   hierarchy: 4,
   density: 4,
   "brand-alignment": 4,

@@ -26,7 +26,7 @@ A finding is one problem Idiom found in one place, with the evidence to prove it
 
 Every finding says how Idiom knows:
 
-- **Measured**: a deterministic rule with its measurement, such as contrast of 3.1:1 against a 4.5:1 minimum. The same capture always gives the same measured findings.
+- **Measured**: a deterministic rule with its measurement, such as contrast of 3.1:1 against a 4.5:1 minimum, or `sibling-affordance` naming the two settings sections that lack the "Advanced settings" link the other four end in. The same capture always gives the same measured findings.
 - **Observed**: something seen during an action, with timing and result, such as a click that changed nothing.
 - **Judged**: a model critique, with stated confidence. Treat these as suggestions.
 

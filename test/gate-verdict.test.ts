@@ -27,7 +27,10 @@ async function idiom(directory: string, args: string[]) {
     status,
     out: out.join("\n"),
     err: errText,
-    errLines: errText.split("\n").filter((line) => line.trim() !== ""),
+    // The tested commit comes first (check-tested.test.ts); the gate's own follow.
+    errLines: errText
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("tested: ")),
   };
 }
 

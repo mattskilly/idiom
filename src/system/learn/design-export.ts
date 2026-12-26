@@ -279,6 +279,10 @@ export async function extractDesignExport(
   const source: DesignSource = await resolveDesignSource(
     location,
     options.cwd ?? projectDirectory,
+    undefined,
+    undefined,
+    // Tokens are learned from the export as written.
+    { attributes: [], tags: [] },
   );
   let collected: DesignPage;
   try {

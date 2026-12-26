@@ -14,6 +14,10 @@ import { DeferredCheck, IdiomError, RunFailure } from "../errors.js";
 import type { DesignVerdict } from "../interface/contracts.js";
 import { jsonPayload } from "../interface/version.js";
 import {
+  findOptionalProjectDirectory,
+  resolveProjectArgument,
+} from "../project.js";
+import {
   type KeepBuildRunsDependencies,
   keepBuildRuns,
 } from "../report/kept-runs.js";
@@ -35,6 +39,13 @@ import type { CheckSummary } from "./check.js";
 import type { ChangedCheckResult } from "./check-changed.js";
 import type { checkGate } from "./check-gate.js";
 import { aggregateProbeCoverage } from "./check-json.js";
+import {
+  expectBaseFailure,
+  resolveTested,
+  type TestedCommit,
+  type TestedDependencies,
+  testedText,
+} from "./check-tested.js";
 
 /** `idiom check`'s parsed options. */
 export type CheckCliOptions = {
@@ -43,6 +54,7 @@ export type CheckCliOptions = {
   changed?: true | string;
   stress?: true | string;
   ref?: string;
+  expectBase?: string;
   gate?: boolean;
   planOnly?: boolean;
   budget?: number;
@@ -92,6 +104,8 @@ export type CheckContext = {
   review: ReviewDependencies;
   integrity: Parameters<typeof checkGate>[0]["integrityDependencies"];
   keptRuns: CheckKeptRunsDependencies | undefined;
+  /** Test seam for resolving the tested commit. */
+  tested: TestedDependencies | undefined;
 };
 
 /** One `check` invocation as a branch sees it, after validation. */
@@ -103,6 +117,8 @@ export type CheckRun = {
   changed: true | string | undefined;
   stress: true | StressProfile | undefined;
   summaryCwd: string;
+  /** HEAD and its distance from the base, resolved before the branch ran. */
+  tested: TestedCommit;
   writeSummary(
     verdict: DesignVerdict,
     checkedFlows: readonly SummaryChecked[],
@@ -160,6 +176,10 @@ export async function runCheck(
     )
       throw new IdiomError(
         `--budget ${options.budget} is ${options.budget}ms; give a unit, e.g. --budget ${options.budget}m`,
+      );
+    if (options.expectBase !== undefined && testsOtherCommit(options))
+      throw new IdiomError(
+        "--expect-base cannot be combined with --from, --latest or --ref; it is about the working tree's HEAD",
       );
     if (options.planOnly === true && options.gate !== true)
       throw new IdiomError("--plan-only requires --gate");
@@ -229,6 +249,19 @@ export async function runCheck(
           "--handoff needs a severity gate; drop --fail-on never",
         );
     }
+    const { tested, refusal } = await resolveTested({
+      directory: await checkDirectory(project, context.cwd),
+      expectBase: options.expectBase,
+      ...context.tested,
+    });
+    if (refusal !== undefined)
+      await withFailureJson(options.json, flow, context.writeOut, async () => {
+        throw expectBaseFailure(refusal, options.expectBase ?? "");
+      });
+    // Before any capture, so a log names the commit even if the run dies. A
+    // stored or --ref run tests another commit; its branch prints that one.
+    if (!testsOtherCommit(options) && options.planOnly !== true)
+      writeErr(`tested: ${testedText(tested)}`);
     await branch({
       context,
       flow,
@@ -237,6 +270,7 @@ export async function runCheck(
       changed,
       stress,
       summaryCwd,
+      tested,
       writeSummary,
       keep: (runDirectories) => {
         keptRunDirectories = runDirectories;
@@ -245,6 +279,24 @@ export async function runCheck(
   } finally {
     await keepCheckRuns(context, keptRunDirectories);
   }
+}
+
+/** `--from`, `--latest` and `--ref` check a commit other than HEAD's tree. */
+export function testsOtherCommit(options: CheckCliOptions): boolean {
+  return (
+    options.from !== undefined ||
+    options.latest === true ||
+    options.ref !== undefined
+  );
+}
+
+/** The project directory, else where the search began: the engine reports a missing project. */
+async function checkDirectory(
+  project: string | undefined,
+  cwd: string | undefined,
+): Promise<string> {
+  const start = resolveProjectArgument(project, cwd);
+  return (await findOptionalProjectDirectory(start)) ?? start;
 }
 
 /** Keep finished check runs from a linked worktree; never throws. */

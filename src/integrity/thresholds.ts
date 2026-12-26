@@ -93,6 +93,7 @@ export const checkThresholds: Record<
   "checks.toolbarLayout.scopes[].tolerance": { looser: "higher" },
   "checks.rowAlign.tolerance": { looser: "higher" },
   "checks.oversizedControl.maxHeight": { looser: "higher" },
+  "checks.siblingAffordance.minShare": { looser: "higher" },
   "checks.approvedLook.tolerances.size": { looser: "higher" },
   "checks.approvedLook.tolerances.fontSize": { looser: "higher" },
   "checks.approvedLook.tolerances.padding": { looser: "higher" },

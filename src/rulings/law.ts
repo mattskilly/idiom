@@ -151,6 +151,28 @@ export function appendRuling(
   return completed;
 }
 
+/**
+ * Remove the block recorded under `id`, the inverse of `appendRuling`; every
+ * other block and the prose stay as written. Undefined when there is none.
+ */
+export function removeRuling(source: string, id: string): string | undefined {
+  const index = parseRulingBlocks(source).resolutions.findIndex(
+    (resolution) => resolution.id === id,
+  );
+  if (index < 0) return undefined;
+  let start = source.indexOf(RULING_START);
+  for (let block = 0; block < index; block += 1)
+    start = source.indexOf(RULING_START, start + RULING_START.length);
+  const end = source.indexOf(RULING_END, start) + RULING_END.length;
+  const rest = source.slice(end).replace(/^\s+/, "");
+  // The last block takes the blank line before it too.
+  const before = source.slice(0, start);
+  const removed =
+    rest === "" ? before.replace(/(\r?\n)\r?\n$/, "$1") : `${before}${rest}`;
+  parseRulingBlocks(removed);
+  return removed;
+}
+
 export function rulingDiff(
   file: string,
   before: string,

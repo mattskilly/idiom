@@ -23,6 +23,7 @@ import {
   briefCoverageLines,
   computeBriefCoverage,
 } from "../coverage/briefs.js";
+import type { DesignCoverage } from "../coverage/design.js";
 import {
   computeDisclosureCoverage,
   type DisclosureCoverage,
@@ -83,6 +84,8 @@ export type ReportCoverage = {
   interaction?: QuickInteraction | undefined;
   /** Flow review only: which dimensions each state was observed in. */
   stateCoverage?: FlowStateCoverage | undefined;
+  /** Flow review only: how many states were compared with a design. */
+  designCoverage?: DesignCoverage | undefined;
   /** Flow review only: how much of each probed state the probe exercised. */
   probeCoverage?: ProbeCoverage | undefined;
   /** This run retried a first capture whose probe reached nothing under host load. */

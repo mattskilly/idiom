@@ -1,4 +1,5 @@
 import { parse } from "smol-toml";
+import { autobuildKeySchema, noAutobuild2Form } from "../autobuild/schema.js";
 import type { AutobuildFeatures } from "../autobuild/version.js";
 import { isValidAutobuildPath, structuralMask } from "../autobuild/wiring.js";
 import { markedBlock, markers, newlineOf, sectionSpan } from "./sections.js";
@@ -50,6 +51,8 @@ export function landingWriter(
   source: string,
   options: LandingOptions = {},
 ): Writer {
+  if (autobuildKeySchema(source) === "2.x")
+    throw new Error(noAutobuild2Form("autobuild-landing"));
   const features = options.features;
   const original = parse(source);
   const owned = sectionSpan(source, markers("autobuild-landing"));

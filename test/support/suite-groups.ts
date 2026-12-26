@@ -14,10 +14,11 @@ export const suiteExclude = [
  * A heavy fork averages about half a core because its tests wait on real
  * captures (a 4-fork full run used 1.8 of 11 cores), so the suite's wall time
  * is its heavy file-minutes divided by the fork count. Six is the ceiling:
- * two suites that start together both see an idle host, and at eight forks
- * each (with a third suite running) tests timed out; load safety outranks the
- * idle speed-up. Each fork and its browser also hold about 1 GB. A busy host
- * gets fewer, never under two.
+ * at eight forks each, two suites with a third running timed out; load safety
+ * outranks the idle speed-up. Two suites that start together both see an idle
+ * host here; the host-wide slot budget (test-slots.ts) is what bounds their
+ * combined heavy files. Each fork and its browser also hold about 1 GB. A busy
+ * host gets fewer, never under two (or the slot budget, if lower).
  */
 export function heavyForks(cores: number, free = cores): number {
   return Math.max(2, Math.min(6, cores - 3, Math.floor((free - 1) * 1.5)));
@@ -59,7 +60,9 @@ export const unitFiles = [
   "test/learn-feedback-labels.test.ts",
   "test/acceptance.test.ts",
   "test/authored-rule-index.test.ts",
+  "test/autobuild-schema.test.ts",
   "test/autobuild-wiring.test.ts",
+  "test/autobuild-wiring-2.test.ts",
   "test/band-edge-wordbreak.test.ts",
   "test/brief-ask.test.ts",
   "test/dismissal-unit.test.ts",
@@ -93,7 +96,9 @@ export const unitFiles = [
   "test/critique-redaction.test.ts",
   "test/critique.test.ts",
   "test/design-components.test.ts",
+  "test/design-control-compare.test.ts",
   "test/design-image-diff.test.ts",
+  "test/design-render.test.ts",
   "test/deterministic-bound.test.ts",
   "test/digest.test.ts",
   "test/disabled-highlight-unit.test.ts",
@@ -184,6 +189,7 @@ export const unitFiles = [
   "test/structural-unit.test.ts",
   "test/subscription-environment.test.ts",
   "test/suite-groups.test.ts",
+  "test/test-slots.test.ts",
   "test/sweep-geometry.test.ts",
   "test/scorecard-match.test.ts",
   "test/scorecard-weeks.test.ts",
@@ -194,6 +200,7 @@ export const unitFiles = [
   "test/timeline.test.ts",
   "test/toolbar-layout-unit.test.ts",
   "test/row-align-unit.test.ts",
+  "test/sibling-affordance-unit.test.ts",
   "test/oversized-control-unit.test.ts",
   "test/approved-look-unit.test.ts",
   "test/gate-approved-changed.test.ts",

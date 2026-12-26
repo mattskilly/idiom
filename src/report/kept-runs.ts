@@ -29,6 +29,7 @@ import { appendRenameLedger } from "../review/rename-ledger.js";
 import { findingSchema } from "../schemas/finding.js";
 import { primaryProjectDirectory } from "../unattended/store.js";
 import type { GitTopology } from "../verify/baseline.js";
+import { directoryBytes, formatGB, GB } from "./directory-size.js";
 import {
   BUILD_FILE,
   findKeptRun,
@@ -60,7 +61,7 @@ const execFileAsync = promisify(execFile);
  * gives to other findings, which are renamed (and recorded in `build.json`).
  * The dot-name keeps them out of every reader of the primary's own runs.
  */
-export const BUILD_RUNS_DEFAULTS = { keep: 30, days: 14 } as const;
+export const BUILD_RUNS_DEFAULTS = { keep: 30, days: 14, maxGB: 4 } as const;
 const STAGE_PREFIX = ".tmp-";
 const STAGE_STALE_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -68,6 +69,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export type BuildRunsConfig = {
   keep?: number | undefined;
   days?: number | undefined;
+  maxGB?: number | undefined;
 };
 
 const exists = (path: string) =>
@@ -141,6 +143,8 @@ export type KeepBuildRunsDependencies = {
   /** Moves a directory; `rename` from node:fs/promises by default. */
   rename?: ((source: string, target: string) => Promise<void>) | undefined;
   lockWaitMs?: number | undefined;
+  /** Bytes a kept container takes on disk; `directoryBytes` by default. */
+  sizeOf?: ((container: string) => Promise<number>) | undefined;
 };
 
 async function cloneTree(source: string, target: string): Promise<void> {
@@ -334,6 +338,7 @@ export async function keepBuildRuns(options: {
         : options.config;
     const keep = config?.keep ?? BUILD_RUNS_DEFAULTS.keep;
     const days = config?.days ?? BUILD_RUNS_DEFAULTS.days;
+    const maxGB = config?.maxGB ?? BUILD_RUNS_DEFAULTS.maxGB;
     if (keep === 0) return;
     const reports = resolve(primary, ".idiom", "reports");
     const root = join(reports, KEPT_RUNS_DIRECTORY);
@@ -413,6 +418,8 @@ export async function keepBuildRuns(options: {
           primaryProject: primary,
           keep,
           days,
+          maxGB,
+          sizeOf: options.dependencies?.sizeOf,
           now: now(),
           warn: options.warn,
           held,
@@ -920,20 +927,87 @@ async function ownRunDirectories(
     }));
 }
 
+type PinTest = (run: KeptRun) => Promise<boolean>;
+
 /**
- * Drop kept runs past the newest `keep` or older than `days`, unless a
- * decision made at or after the run finished pins it: one on the same
+ * Whether a decision made at or after a run finished pins it: one on the same
  * fingerprint at the same commit, or one on a finding first seen in this run
- * (no run with an earlier id, kept or the primary's own, holds it). A
- * container that can't be read goes once it is older than `days`. Never a
- * run an open review session holds (`holdKeptRun`): it goes on a later pass
- * once the hold is gone. Called under the kept-runs lock.
+ * (no run with an earlier id, kept or the primary's own, holds it).
+ * Undefined when the decision log can't be read.
+ */
+async function decisionPins(
+  primaryProject: string,
+  runs: readonly KeptRun[],
+): Promise<PinTest | undefined> {
+  const marks = await decisionMarks(primaryProject);
+  if (marks === undefined) return undefined;
+  const others = [
+    ...runs.map((run) => ({
+      runId: run.runId,
+      runDirectory: run.runDirectory,
+    })),
+    ...(await ownRunDirectories(primaryProject)),
+  ];
+  const prints = new Map<string, Promise<Set<string>>>();
+  const printsOf = (runDirectory: string) => {
+    let cached = prints.get(runDirectory);
+    if (cached === undefined) {
+      cached = runFindings(runDirectory).then(
+        (findings) => new Set(findings.map((item) => item.fingerprint)),
+      );
+      prints.set(runDirectory, cached);
+    }
+    return cached;
+  };
+  const firstSeen = async (run: KeptRun, fingerprint: string) => {
+    for (const other of others)
+      if (
+        other.runId.localeCompare(run.runId) < 0 &&
+        (await printsOf(other.runDirectory)).has(fingerprint)
+      )
+        return false;
+    return true;
+  };
+  return async (run) => {
+    const since = Date.parse(run.build.completedAt ?? run.build.keptAt);
+    const recent = marks.filter((mark) => Date.parse(mark.at) >= since);
+    if (recent.length === 0) return false;
+    const occurrences = await runOccurrences(run);
+    if (
+      recent.some((mark) =>
+        occurrences.has(`${mark.fingerprint}\u0000${mark.commit}`),
+      )
+    )
+      return true;
+    for (const finding of await runFindings(run.runDirectory)) {
+      const decided = recent.some(
+        (mark) =>
+          mark.fingerprint === finding.fingerprint ||
+          (mark.findingId !== undefined && mark.findingId === finding.id),
+      );
+      if (decided && (await firstSeen(run, finding.fingerprint))) return true;
+    }
+    return false;
+  };
+}
+
+/**
+ * Drop kept runs past the newest `keep` or older than `days`, then, while the
+ * rest take more than `maxGB` in total, the oldest of those (unreadable
+ * containers first), with one line naming them. A container that can't be
+ * read also goes once it is older than `days`. Never a run a decision pins
+ * (`decisionPins`), nor one an open review session holds (`holdKeptRun`): it
+ * goes on a later pass once the hold is gone. Both count toward the total, so
+ * it can stay over the cap. Called under the kept-runs lock.
  */
 export async function pruneKeptRuns(options: {
   root: string;
   primaryProject: string;
   keep: number;
   days: number;
+  /** Total size cap in GB; no cap when absent. */
+  maxGB?: number | undefined;
+  sizeOf?: KeepBuildRunsDependencies["sizeOf"];
   now: Date;
   warn?: ((line: string) => void) | undefined;
   /** Run ids open review sessions hold; read from the holds when absent. */
@@ -977,60 +1051,66 @@ export async function pruneKeptRuns(options: {
       `idiom: removed unreadable kept run ${basename(container)} (no readable build.json or report.html) older than ${options.days} days`,
     );
   }
-  const expired = runs.filter(
-    (run, rank) =>
-      rank >= options.keep || Date.parse(run.build.keptAt) < cutoff,
-  );
-  if (expired.length === 0) return;
-  const marks = await decisionMarks(options.primaryProject);
-  if (marks === undefined) return;
-  const others = [
-    ...runs.map((run) => ({
-      runId: run.runId,
-      runDirectory: run.runDirectory,
-    })),
-    ...(await ownRunDirectories(options.primaryProject)),
-  ];
-  const prints = new Map<string, Promise<Set<string>>>();
-  const printsOf = (runDirectory: string) => {
-    let cached = prints.get(runDirectory);
-    if (cached === undefined) {
-      cached = runFindings(runDirectory).then(
-        (findings) => new Set(findings.map((item) => item.fingerprint)),
-      );
-      prints.set(runDirectory, cached);
-    }
-    return cached;
+  // Decisions pin runs; undefined when the log can't be read, so nothing
+  // readable is pruned.
+  let loaded: Promise<PinTest | undefined> | undefined;
+  const pinTest = () => {
+    loaded ??= decisionPins(options.primaryProject, runs);
+    return loaded;
   };
-  const firstSeen = async (run: KeptRun, fingerprint: string) => {
-    for (const other of others)
-      if (
-        other.runId.localeCompare(run.runId) < 0 &&
-        (await printsOf(other.runDirectory)).has(fingerprint)
-      )
-        return false;
-    return true;
+  const remove = (container: string) =>
+    rm(container, { recursive: true, force: true });
+  const removable = async (run: KeptRun) => {
+    if (held.has(run.runId)) return false;
+    const pinned = await pinTest();
+    return pinned !== undefined && !(await pinned(run));
   };
-  for (const run of expired) {
-    if (held.has(run.runId)) continue;
-    const since = Date.parse(run.build.completedAt ?? run.build.keptAt);
-    const recent = marks.filter((mark) => Date.parse(mark.at) >= since);
-    const occurrences = await runOccurrences(run);
-    let pinned = recent.some((mark) =>
-      occurrences.has(`${mark.fingerprint}\u0000${mark.commit}`),
-    );
-    if (!pinned && recent.length > 0)
-      for (const finding of await runFindings(run.runDirectory)) {
-        const decided = recent.some(
-          (mark) =>
-            mark.fingerprint === finding.fingerprint ||
-            (mark.findingId !== undefined && mark.findingId === finding.id),
-        );
-        if (decided && (await firstSeen(run, finding.fingerprint))) {
-          pinned = true;
-          break;
-        }
-      }
-    if (!pinned) await rm(run.container, { recursive: true, force: true });
+  for (const [rank, run] of runs.entries())
+    if (
+      (rank >= options.keep || Date.parse(run.build.keptAt) < cutoff) &&
+      (await removable(run))
+    )
+      await remove(run.container);
+
+  if (options.maxGB === undefined) return;
+  const sizeOf = options.sizeOf ?? directoryBytes;
+  const sizes = new Map<string, number>();
+  for (const container of await keptContainers(options.root))
+    sizes.set(container, await sizeOf(container));
+  const cap = options.maxGB * GB;
+  let total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
+  if (total <= cap) return;
+  const unreadable: { container: string; modified: number }[] = [];
+  for (const container of sizes.keys())
+    if (!readable.has(container) && !held.has(basename(container)))
+      unreadable.push({
+        container,
+        modified: await stat(container).then(
+          (info) => info.mtimeMs,
+          () => 0,
+        ),
+      });
+  unreadable.sort((left, right) => left.modified - right.modified);
+  const removed: string[] = [];
+  let freed = 0;
+  const free = async (container: string) => {
+    await remove(container);
+    const bytes = sizes.get(container) ?? 0;
+    total -= bytes;
+    freed += bytes;
+    removed.push(basename(container));
+  };
+  for (const { container } of unreadable) {
+    if (total <= cap) break;
+    await free(container);
   }
+  for (const run of [...runs].reverse()) {
+    if (total <= cap) break;
+    if (sizes.has(run.container) && (await removable(run)))
+      await free(run.container);
+  }
+  if (removed.length > 0)
+    options.warn?.(
+      `idiom: kept build runs exceeded buildRuns.maxGB (${options.maxGB} GB): removed ${removed.join(", ")}; freed ${formatGB(freed)}`,
+    );
 }

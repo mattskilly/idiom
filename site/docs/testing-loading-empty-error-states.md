@@ -7,7 +7,7 @@ description: A fast happy path hides waiting, missing content and failed request
 
 A fast happy path hides waiting, missing content and failed requests. Make those conditions repeatable, check their feedback and keep the evidence through repair.
 
-_For Idiom v0.28.0_
+_For Idiom v0.29.0_
 
 ## Start by looking
 
@@ -92,7 +92,7 @@ Complete `.idiom/project.json` for the assumed app:
   },
   "model": {
     "provider": "claude-code",
-    "model": "claude-sonnet-5-5",
+    "model": "claude-sonnet-5-6",
     "maxFindings": 5
   },
   "checks": {

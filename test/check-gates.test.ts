@@ -884,13 +884,88 @@ describe("maintainer reports (--inbox)", () => {
     expect(plain.evidence.source).toBe("dogfood: idiom learn --replay");
   });
 
+  test("gate 1 reads the newest report carrying a replay, its largest import", () => {
+    const entry = (
+      at: string,
+      total: number,
+      captured: number,
+      caught: number,
+    ) => ({
+      at,
+      idiomVersion: "0.27.1",
+      total,
+      captured,
+      caught,
+      missed: captured - caught,
+      needsCapability: total - captured,
+    });
+    const inbox = temp();
+    report(inbox, A, daysAgo(3), {
+      version: 3,
+      replay: [entry(daysAgo(3), 50, 40, 10)],
+    });
+    const file = report(inbox, A, daysAgo(2), {
+      version: 3,
+      replay: [entry(daysAgo(2.5), 4, 4, 0), entry(daysAgo(2), 20, 15, 12)],
+    });
+    // A newer report without a replay does not hide the older one.
+    report(inbox, A, daysAgo(1));
+    const [g1] = evaluate(inbox);
+    expect(g1).toMatchObject({
+      status: "holds",
+      value: "80% (12 of 15 measured; 5 need a capability)",
+      evidence: {
+        source: `maintainer reports: ${file} (replay, Idiom 0.27.1)`,
+        date: daysAgo(2),
+      },
+    });
+    expect(g1.notes).toContain("source: maintainer reports");
+
+    const failing = temp();
+    report(failing, A, daysAgo(1), {
+      version: 3,
+      replay: [entry(daysAgo(1), 10, 10, 5)],
+    });
+    expect(evaluate(failing)[0].status).toBe("fails");
+    const stale = temp();
+    report(stale, A, daysAgo(1), {
+      version: 3,
+      replay: [entry(daysAgo(9), 10, 10, 9)],
+    });
+    expect(evaluate(stale)[0]).toMatchObject({
+      status: "stale",
+      lastStatus: "holds",
+    });
+    const nothing = temp();
+    report(nothing, A, daysAgo(1), {
+      version: 3,
+      replay: [entry(daysAgo(1), 5, 0, 0)],
+    });
+    const [none] = evaluate(nothing);
+    expect(none.status).toBe("unmeasured");
+    expect(none.notes).toContain("maintainer reports: no replayable rows");
+  });
+
   test("output never names the inbox path", () => {
     const inbox = join(temp(), "zz-sentinel-inbox");
     report(inbox, A, daysAgo(1), {
+      version: 3,
       scorecard: { weeks: WEEKS },
       runs: [run(daysAgo(1))],
+      replay: [
+        {
+          at: daysAgo(1),
+          idiomVersion: "0.27.1",
+          total: 3,
+          captured: 2,
+          caught: 2,
+          missed: 0,
+          needsCapability: 1,
+        },
+      ],
     });
     const results = evaluate(inbox);
+    expect(results[0].evidence.source).toMatch(/^maintainer reports: /);
     const record = lib.buildRecord({ results, version: "0.27.1", now: NOW });
     const outputs = [
       JSON.stringify(results),

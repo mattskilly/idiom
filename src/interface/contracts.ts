@@ -40,6 +40,12 @@ export const surfacesContract = z.looseObject({
       fix: z.string().optional(),
     }),
   ),
+  /** The Autobuild config's schema, when a config exists. */
+  autobuildSchema: z.enum(["1.x", "2.x"]).optional(),
+  /** Autobuild 2: the surfaces that exist only on Autobuild 1.x. */
+  unavailable: z
+    .array(z.looseObject({ id: z.string(), reason: z.string() }))
+    .optional(),
 });
 
 export const doctorReportContract = z.looseObject({
@@ -51,7 +57,9 @@ export const doctorReportContract = z.looseObject({
         "node",
         "config",
         "registry",
+        "rulings",
         "tree",
+        "disk",
         "port",
         "setup",
         "build",
@@ -121,6 +129,23 @@ export const doctorJsonContract = doctorReportContract.extend({
   interfaceVersion: z.literal(INTERFACE_VERSION),
 });
 
+/** `idiom context --json`: the brief and whether every named ruling was read. */
+export const contextJsonContract = z.looseObject({
+  interfaceVersion: z.literal(INTERFACE_VERSION),
+  flow: z.string().optional(),
+  brief: z.string(),
+  rulings: z.looseObject({
+    named: z.number(),
+    read: z.number(),
+    missing: z.array(z.string()),
+    open: z.array(z.string()),
+    unconfirmed: z.array(z.string()),
+    designFile: z.string(),
+    fromDesignFile: z.number(),
+    fromDecisionLog: z.number(),
+  }),
+});
+
 /** `idiom doctor --gate --json`: will the build gate run here, and what would it do. */
 export const doctorGateJsonContract = z.looseObject({
   interfaceVersion: z.literal(INTERFACE_VERSION),
@@ -131,6 +156,7 @@ export const doctorGateJsonContract = z.looseObject({
     fix: z.string().optional(),
   }),
   wiring: z.looseObject({
+    autobuild2: z.looseObject({ path: z.string() }).optional(),
     sources: z.array(
       z.looseObject({
         source: z.enum(["autobuild", "github-action"]),
@@ -143,6 +169,7 @@ export const doctorGateJsonContract = z.looseObject({
         step: z.boolean().optional(),
         stepKind: z.string().optional(),
         skill: z.string().optional(),
+        schema: z.literal("2.x").optional(),
       }),
     ),
     problems: z.array(z.string()),

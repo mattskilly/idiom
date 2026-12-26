@@ -43,7 +43,7 @@ idiom check store
 
 For one page with no setup, add `--design <source>` to `idiom quick`. With no design file, lock the look a person has already approved: `idiom approve <flow> <state> <control>` (or `--all` for every control in a state) records a crop and a style fingerprint, and later checks report an `approved-look` finding when a build changes it, until someone re-approves it or links a design. Agents call the same thing with the MCP tool `idiom_approve`, passing the person's own words as the reason.
 
-`idiom design add` takes a Figma frame, HTML or an image. Declare a live site as `{ "site": "<url>" }` in the flow file. When element references disagree, `idiom decide --choose` records the intended reference for that element/property. See the [design comparison guide](docs/design-compare.md).
+`idiom design add` takes a Figma frame, HTML or an image. `idiom design show checkout` renders it and lists its controls for whoever builds the state. Declare a live site as `{ "site": "<url>" }` in the flow file. When element references disagree, `idiom decide --choose` records the intended reference for that element/property. See the [design comparison guide](docs/design-compare.md).
 
 When the same off-scale value keeps appearing in one place, for example 17px padding on every table-row control between 16px and 24px steps, Idiom asks one question instead of filing every occurrence: add a step to your design system, or keep reporting it as drift. Answer with `idiom ruling`; Idiom never changes DESIGN.md without a recorded answer.
 
@@ -61,7 +61,7 @@ For Codex, run in your shell:
 ```sh
 codex plugin marketplace add mattskilly/idiom
 codex plugin add idiom@idiom
-codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.28.0/mattskilly-idiom-0.28.0.tgz idiom mcp
+codex mcp add idiom -- npx -y --package=https://github.com/mattskilly/idiom/releases/download/v0.29.0/mattskilly-idiom-0.29.0.tgz idiom mcp
 ```
 
 The Claude Code plugin bundles thirty MCP tools over stdio, the Idiom skill and UI-edit and stop reminders. In Codex the plugin supplies the skill and `codex mcp add` registers the tools, because Codex starts a plugin's own MCP server in the plugin directory rather than your project. No global Idiom install is needed for the plugin. You need Node 22.12 or newer and npm/npx; the browser installs itself on the first capture. The first MCP launch downloads the exact GitHub release named by the plugin, independently of the npm registry's current version.
@@ -90,7 +90,7 @@ idiom --version
 idiom             # in your project: what to type next
 ```
 
-A bare `idiom` reads where the project stands (set up or not, a dev server answering, UI changed since the last report, open findings, missing baselines) and recommends the two or three commands to type next, each with a reason; it runs none of them. `bun add -g @mattskilly/idiom` works too. The version command prints `<version> (<short source commit>) · interface <n>`, for example `0.28.0 (00663e4) · interface 1`. To pin a project to an exact release instead, add it as a dev dependency and run it with `bunx idiom` or `npx idiom`: `npm install -D --save-exact @mattskilly/idiom@0.28.0` or `bun add -d --exact @mattskilly/idiom@0.28.0`. Every release's tarball is also attached to its [GitHub release](https://github.com/mattskilly/idiom/releases).
+A bare `idiom` reads where the project stands (set up or not, a dev server answering, UI changed since the last report, open findings, missing baselines) and recommends the two or three commands to type next, each with a reason; it runs none of them. `bun add -g @mattskilly/idiom` works too. The version command prints `<version> (<short source commit>) · interface <n>`, for example `0.29.0 (00663e4) · interface 1`. To pin a project to an exact release instead, add it as a dev dependency and run it with `bunx idiom` or `npx idiom`: `npm install -D --save-exact @mattskilly/idiom@0.29.0` or `bun add -d --exact @mattskilly/idiom@0.29.0`. Every release's tarball is also attached to its [GitHub release](https://github.com/mattskilly/idiom/releases).
 
 ### CI and offline browser install
 

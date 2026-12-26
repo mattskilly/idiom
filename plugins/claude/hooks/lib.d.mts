@@ -78,13 +78,21 @@ export function readState(
   context: HookContext,
   budget: Budget,
 ): Promise<HookState>;
+/** Checks only; the hooks pass none of these. */
+export type MutateOptions = {
+  /** Retry a busy lock until the budget or signal ends. */
+  waitForLock?: boolean;
+  /** Write nothing when Git tracks the state file. */
+  leaveTracked?: boolean;
+  /** Told, in one line, what to commit when a tracked file was left alone. */
+  onHint?: (line: string) => void;
+};
 export function mutateState(
   context: HookContext,
   budget: Budget,
   update: (state: HookState) => boolean,
   signal?: AbortSignal,
-  /** Retry a busy lock until the budget or signal ends. Checks only; hooks never wait. */
-  options?: { waitForLock?: boolean },
+  options?: MutateOptions,
 ): Promise<boolean>;
 export function recordEdit(
   context: HookContext,
@@ -116,7 +124,7 @@ export function publishCheck(
   metadata: CheckMetadata,
   budget: Budget,
   signal?: AbortSignal,
-  options?: { waitForLock?: boolean },
+  options?: MutateOptions,
 ): Promise<boolean>;
 export function flowReminder(
   context: HookContext,

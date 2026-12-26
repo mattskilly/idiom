@@ -20,7 +20,8 @@
 // capture code is identical. Advance writes the untracked cache and, like the
 // gate, can rewrite the finding-name registry, so it shares the gate's
 // clean-tree check and restores the registry afterwards: finalize refuses to
-// publish a build whose worktree is dirty.
+// publish a build whose worktree is dirty. An advance that another running
+// advance already covers exits 0, so it is a pass and is never logged.
 //
 // Every non-zero exit ends with one closing line on stderr,
 // `<step>: failed (exit <n>): <reason>`, quoting the CLI's own reason when it

@@ -63,6 +63,8 @@ export type LearnResult =
       entry: LearnedEntry;
       /** Why the covering rule stayed silent on the capture, when known. */
       silence?: LearnedSilence | undefined;
+      /** Why words that state a law configured no check. */
+      notCompiled?: string | undefined;
     };
 
 export async function defaultConfirmation(): Promise<boolean> {
@@ -154,8 +156,9 @@ function promotedInvariants(
 
 /**
  * Coaching from a miss: turn what a human saw into a check configuration
- * entry or a design-law ruling, plus a provenance line naming the capture it
- * was seen on. Shows the exact diff and writes nothing until confirmed.
+ * entry, an observation or (only with `ruling`) design law, plus a provenance
+ * line naming the capture it was seen on. Shows the exact diff and writes
+ * nothing until confirmed.
  */
 export async function learnCommand(options: {
   project?: string | undefined;
@@ -235,7 +238,8 @@ export async function learnCommand(options: {
         : { via: options.state === undefined ? "brief" : "state" };
 
   // --ruling, then a measurable reading of the words, then the brief's own
-  // size criteria, then a ruling that names the brief.
+  // size criteria. Words none of those read are an observation: only
+  // --ruling makes a ruling.
   let interpretation: DraftInterpretation =
     options.ruling === true
       ? ({ kind: "ruling" } as const)
@@ -271,6 +275,7 @@ export async function learnCommand(options: {
       placement,
       proposal: proposed.proposal,
       asObservation: !projectWide,
+      ruling: options.ruling === true,
       observation,
       interpretation,
       selectors: options.selectors,
@@ -337,7 +342,7 @@ export async function learnCommand(options: {
         `run ${options.from} has no capture of ${flow.flow.id}/${state}`,
       );
     // A law scoped to a surface outside the vocabulary needs a selector:
-    // given, or resolved from the capture. Without either it stays a ruling.
+    // given, or resolved from the capture. Without either it is an observation.
     if (
       interpretation.kind === "law" &&
       interpretation.law.scope !== undefined &&
@@ -358,6 +363,7 @@ export async function learnCommand(options: {
       placement,
       observation,
       interpretation,
+      ruling: options.ruling === true,
       capture,
       selectors: options.selectors,
       screenshot: options.screenshot,
@@ -395,6 +401,16 @@ export async function learnCommand(options: {
   for (const write of draft.writes) await atomicWrite(write.path, write.after);
   if (draft.rulingNames !== undefined)
     await persistRulingNames(draft.rulingNames);
+  const unmeasured =
+    draft.kind === "observation" && interpretation.kind === "ruling"
+      ? interpretation
+      : undefined;
+  const addState =
+    proposed === undefined
+      ? undefined
+      : proposed.flow === undefined
+        ? `Next: add the draft state in ${proposed.proposal.displayPath} to a flow, then idiom capture it.`
+        : `Next: add the draft state in ${proposed.proposal.displayPath} to ${relative(validated.projectDirectory, proposed.flow.file)}, then idiom capture ${flowLabel}.`;
   return {
     recorded: true,
     kind: draft.kind,
@@ -411,19 +427,28 @@ export async function learnCommand(options: {
     ...(proposed === undefined
       ? {}
       : { proposal: proposed.proposal.displayPath }),
+    ...(unmeasured?.notCompiled === undefined
+      ? {}
+      : { notCompiled: unmeasured.notCompiled }),
     next:
-      proposed !== undefined
-        ? proposed.flow === undefined
-          ? `Next: add the draft state in ${proposed.proposal.displayPath} to a flow, then idiom capture it.`
-          : `Next: add the draft state in ${proposed.proposal.displayPath} to ${relative(validated.projectDirectory, proposed.flow.file)}, then idiom capture ${flowLabel}.`
-        : interpretation.kind === "brief-invariants"
-          ? `Next: idiom check ${flowLabel} — the brief's size criteria are now flow invariants.`
-          : interpretation.kind === "law"
-            ? `Next: idiom check ${flowLabel} — ${interpretation.law.check} enforces it from the next capture.`
-            : draft.kind === "ruling"
-              ? `Next: idiom review ${flowLabel} — the ruling is now design law.`
-              : draft.kind === "glossary"
-                ? `Next: idiom check ${flowLabel} — the glossary applies to the next check.`
-                : `Next: idiom check ${flowLabel} — ${draft.kind} entries are measured at capture time, so runs captured before this change will not show it.`,
+      unmeasured !== undefined
+        ? [
+            `Recorded as an observation on ${draft.entry.flow}/${draft.entry.state}. Not design law: pass --ruling to make it one.`,
+            ...(unmeasured.notCompiled === undefined
+              ? []
+              : [`Not compiled to a check: ${unmeasured.notCompiled}.`]),
+            ...(addState === undefined ? [] : [addState]),
+          ].join("\n")
+        : addState !== undefined
+          ? addState
+          : interpretation.kind === "brief-invariants"
+            ? `Next: idiom check ${flowLabel} — the brief's size criteria are now flow invariants.`
+            : interpretation.kind === "law"
+              ? `Next: idiom check ${flowLabel} — ${interpretation.law.check} enforces it from the next capture.`
+              : draft.kind === "ruling"
+                ? `Next: idiom review ${flowLabel} — the ruling is now design law.`
+                : draft.kind === "glossary"
+                  ? `Next: idiom check ${flowLabel} — the glossary applies to the next check.`
+                  : `Next: idiom check ${flowLabel} — ${draft.kind} entries are measured at capture time, so runs captured before this change will not show it.`,
   };
 }

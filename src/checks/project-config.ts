@@ -53,7 +53,9 @@ export async function projectChecksConfig(validated: {
   projectDirectory: string;
   stateProjectDirectory?: string | undefined;
   project: Pick<Project, "checks"> & {
-    design?: Pick<Project["design"], "designFile"> | undefined;
+    design?:
+      | Pick<Project["design"], "designFile" | "appComponents">
+      | undefined;
   };
 }): Promise<ChecksConfig> {
   const designChoices = designChoicesFrom(
@@ -67,8 +69,10 @@ export async function projectChecksConfig(validated: {
   const approvedLooks = await readApprovedLooks(
     validated.stateProjectDirectory ?? validated.projectDirectory,
   );
+  const appComponents = validated.project.design?.appComponents;
   return {
     ...checksConfigFrom(validated.project.checks),
+    ...(Object.keys(appComponents ?? {}).length ? { appComponents } : {}),
     ...(designChoices.length ? { designChoices } : {}),
     ...(briefs.length ? { briefs } : {}),
     ...(approvedLooks.length ? { approvedLooks } : {}),

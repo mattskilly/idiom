@@ -14,6 +14,8 @@ import {
   firstBaselineLines,
   recordFirstBaselines,
 } from "../autobuild/first-baseline.js";
+import { isAutobuild2 } from "../autobuild/schema.js";
+import { autobuild2GateAddition } from "../autobuild/wiring-2.js";
 import { parseProductComparables } from "../brief/comparables.js";
 import type { BriefInstructionOutcome } from "../brief/instruction.js";
 import { sanitizeCritiqueDiagnostic } from "../critique/claude-code.js";
@@ -799,14 +801,19 @@ async function autobuildProjection(
   const row = report.proposals.find(
     (entry) => entry.surface === "autobuild-gate",
   );
-  if (row === undefined || row.disposition === "unavailable")
-    return { kind: "not-detected" };
+  if (row === undefined) return { kind: "not-detected" };
+  if (row.disposition === "unavailable")
+    return row.blocked === undefined
+      ? { kind: "not-detected" }
+      : { kind: "unavailable", reason: row.reason };
   const diff = row.preview === undefined ? {} : { diff: row.preview };
   if (row.disposition === "protected")
     return {
       kind: "manual",
       reason: row.reason,
-      addition: await readAutobuildTemplate(),
+      addition: isAutobuild2(report.detection.autobuildSchema)
+        ? autobuild2GateAddition
+        : await readAutobuildTemplate(),
     };
   if (row.disposition === "unchanged") return { kind: "already-wired" };
   // Deselected at a prompt is a decline; under --yes it stays an offer.

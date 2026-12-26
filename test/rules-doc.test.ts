@@ -154,3 +154,9 @@ test("focus-visible says an open modal's background is not unreached", async () 
   expect(section?.body).toContain('aria-modal="true"');
   expect(section?.body).toContain("showModal()");
 });
+
+test("design-drift names every kind of control difference it reports", async () => {
+  const section = (await sections()).find(({ id }) => id === "design-drift");
+  for (const kind of ["label-text", "component", "control-facts"])
+    expect(section?.body).toContain(`\`${kind}\``);
+});

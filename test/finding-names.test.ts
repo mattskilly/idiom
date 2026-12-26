@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { initProject } from "../src/commands/init.js";
 import { readDecisionLog } from "../src/decisions/log.js";
+import { readNamedDecisionLog } from "../src/decisions/named.js";
 import { RunFailure } from "../src/errors.js";
 import {
   loadReviewCatalog,
@@ -16,12 +17,14 @@ import {
   findingNameDivergenceWarning,
   findingNameRegistrySchema,
   findingNameStaleReportWarning,
+  findingNamesOverlayPath,
   findingNameWarnings,
   loadFindingNames,
   persistFindingNames,
   preflightFindingNameRegistry,
 } from "../src/review/names.js";
 import { findingSchema } from "../src/schemas/finding.js";
+import { commit, git } from "./baseline-support.js";
 
 const directories: string[] = [];
 
@@ -952,6 +955,121 @@ test("a build ticket follows its kept run's rename: folded under the new name, t
   expect(await readFile(minted.ticket, "utf8")).toBe(
     `Fix finding-12.\n\n${block("finding-12")}`,
   );
+});
+
+describe("names a check mints while Git tracks the registry", () => {
+  const registryPath = (directory: string) =>
+    join(directory, ".idiom", "finding-names.json");
+  const text = (path: string) => readFile(path, "utf8").catch(() => undefined);
+  const track = async (directory: string) => {
+    await git(directory, "init", "-q", "-b", "main");
+    await commit(directory, "tracked");
+  };
+  // Not Git's answer: macOS temp paths resolve through a symlink, so the
+  // checkout would read as a linked worktree of itself.
+  const load = (projectDirectory: string, leaveTracked?: boolean) =>
+    loadFindingNames({
+      projectDirectory,
+      leaveTracked,
+      gitTopology: async () => undefined,
+    });
+  /** Names `fingerprint` and persists, as a check (or a command) does. */
+  const mint = async (
+    directory: string,
+    fingerprint: string,
+    leaveTracked?: boolean,
+  ) => {
+    const state = await load(directory, leaveTracked);
+    const { id } = new FindingNamingSession(state).name(
+      finding("draft", fingerprint),
+    );
+    await persistFindingNames(state);
+    return id;
+  };
+  const one = { name: "finding-1", fingerprints: ["a"], legacyIds: [] };
+
+  test("go to the overlay, keep their numbers, and reach the registry with the next command", async () => {
+    const directory = await project();
+    await writeRegistry(directory, [one]);
+    await track(directory);
+    const tracked = await text(registryPath(directory));
+    const overlay = findingNamesOverlayPath(directory);
+
+    expect(await mint(directory, "a", true)).toBe("finding-1");
+    expect(await mint(directory, "b", true)).toBe("finding-2");
+    expect(await mint(directory, "b", true)).toBe("finding-2");
+    expect(await text(registryPath(directory))).toBe(tracked);
+    expect(await text(overlay)).toContain("finding-2");
+
+    // A decision reader without a loaded registry sees the overlay's names.
+    await writeFile(
+      join(directory, ".idiom", "decisions.jsonl"),
+      `${JSON.stringify({
+        at: "2026-12-01T10:00:00.000Z",
+        commit: "c",
+        findingId: "finding-7",
+        fingerprint: "b",
+        decision: "accept",
+        scope: "instance",
+        actor: "human",
+      })}\n`,
+    );
+    expect(await readNamedDecisionLog(directory)).toMatchObject([
+      { findingId: "finding-2" },
+    ]);
+    await rm(join(directory, ".idiom", "decisions.jsonl"));
+
+    expect(await mint(directory, "b")).toBe("finding-2");
+    expect(await text(registryPath(directory))).toContain("finding-2");
+    expect(await text(overlay)).toBeUndefined();
+  });
+
+  test("an untracked registry is written as before", async () => {
+    const directory = await project();
+    await git(directory, "init", "-q", "-b", "main");
+    await mint(directory, "a", true);
+    expect(await text(registryPath(directory))).toContain("finding-1");
+    expect(await text(findingNamesOverlayPath(directory))).toBeUndefined();
+  });
+
+  test("yield to a tracked name, and an unreadable overlay holds none", async () => {
+    const directory = await project();
+    await writeRegistry(directory, [one]);
+    await track(directory);
+    await mint(directory, "b", true);
+    await writeRegistry(directory, [
+      one,
+      { name: "finding-2", fingerprints: ["c"], legacyIds: [] },
+    ]);
+    const state = await load(directory);
+    expect(state.registry.entries.map((entry) => entry.name)).toEqual([
+      "finding-1",
+      "finding-2",
+    ]);
+    expect(findingNameWarnings(state)).toBeUndefined();
+    await writeFile(findingNamesOverlayPath(directory), "{broken");
+    expect(await mint(directory, "b", true)).toBe("finding-3");
+  });
+
+  test("rename only the tickets Git does not track", async () => {
+    const directory = await project();
+    await writeRegistry(directory, [
+      { name: "finding-12", fingerprints: ["y"], legacyIds: [] },
+      { name: "finding-15", fingerprints: ["x"], legacyIds: [] },
+    ]);
+    await writeLedger(directory, [
+      { from: "finding-12", to: "finding-15", fingerprint: "x" },
+    ]);
+    const triage = join(directory, ".autobuild", "tickets", "triage");
+    await mkdir(triage, { recursive: true });
+    const ticket = `\`\`\`idiom:finding\n${JSON.stringify(finding("finding-12", "x"))}\n\`\`\`\n`;
+    await writeFile(join(triage, "tracked.md"), ticket);
+    await track(directory);
+    await writeFile(join(triage, "untracked.md"), ticket);
+    await persistFindingNames(await load(directory, true));
+    expect(await text(join(triage, "tracked.md"))).toBe(ticket);
+    expect(await text(join(triage, "untracked.md"))).toContain("finding-15");
+  });
 });
 
 async function writeLedger(

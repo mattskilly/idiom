@@ -109,23 +109,50 @@ const registryEntries = z.object({
   ),
 });
 
-/** This checkout's registry, read raw: none when missing or malformed. */
-async function ownEntries(
-  projectDirectory: string,
-): Promise<DecisionNames["entries"]> {
+/** One registry file, read raw: none when missing or malformed. */
+async function rawEntries(path: string): Promise<DecisionNames["entries"]> {
   try {
     const parsed = registryEntries.safeParse(
-      JSON.parse(
-        await readFile(
-          join(projectDirectory, ".idiom", "finding-names.json"),
-          "utf8",
-        ),
-      ),
+      JSON.parse(await readFile(path, "utf8")),
     );
     return parsed.success ? parsed.data.entries : [];
   } catch {
     return [];
   }
+}
+
+/**
+ * This checkout's registry, then the names its checks keep under
+ * `.idiom/reports/` (`findingNamesOverlayPath`) that do not conflict with it.
+ */
+async function ownEntries(
+  projectDirectory: string,
+): Promise<DecisionNames["entries"]> {
+  const directory = join(projectDirectory, ".idiom");
+  const entries = (await rawEntries(join(directory, "finding-names.json"))).map(
+    (entry) => ({ ...entry, fingerprints: [...entry.fingerprints] }),
+  );
+  for (const entry of await rawEntries(
+    join(directory, "reports", "finding-names.json"),
+  )) {
+    const matches = entries.filter(
+      (known) =>
+        known.name === entry.name ||
+        known.fingerprints.some((item) => entry.fingerprints.includes(item)),
+    );
+    const [match] = matches;
+    if (match === undefined)
+      entries.push({ ...entry, fingerprints: [...entry.fingerprints] });
+    else if (
+      matches.length === 1 &&
+      match.name === entry.name &&
+      match.fingerprints.some((item) => entry.fingerprints.includes(item))
+    )
+      match.fingerprints = [
+        ...new Set([...match.fingerprints, ...entry.fingerprints]),
+      ];
+  }
+  return entries;
 }
 
 /** The names to map through: the caller's loaded names, else a cheap read. */

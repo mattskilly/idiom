@@ -34,6 +34,7 @@ const features = {
   stages: true,
   mergePaths: true,
   contextDir: true,
+  schema2: false,
 };
 
 describe.each([

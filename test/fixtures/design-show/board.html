@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Styles panel board</title>
+<style>
+body { margin: 0; font: 16px/24px Arial; background: white; color: rgb(20, 20, 20) }
+main { padding: 20px }
+button { min-width: 32px; min-height: 32px }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+</style>
+</head>
+<body>
+<main component-from-global-scope="Kit.Panel">
+<h2 id="style">Icon style</h2>
+<div role="radiogroup" aria-labelledby="style">
+<button role="radio" aria-checked="false" title="Outline icons" aria-label="Outline"><svg data-icon="outline" width="16" height="16"></svg></button>
+<button role="radio" aria-checked="true" title="Filled icons" aria-label="Filled"><svg data-icon="filled" width="16" height="16"></svg></button>
+<button role="radio" aria-checked="false" title="Duotone icons"><svg width="16" height="16"><title>Duotone</title></svg></button>
+<button role="radio" aria-checked="false" title="No icons"><svg data-icon="none" width="16" height="16"></svg><span class="sr">None</span></button>
+</div>
+<div aria-label="Layout"><button aria-pressed="false">Grid</button><button aria-pressed="true">List</button><button>Reset</button></div>
+<label>Size <select><option>Small</option><option selected>Large</option></select></label>
+<x-import component-from-global-scope="Kit.Button" variant="primary" size="md"><button aria-describedby="tip">Apply</button></x-import>
+<span id="tip" role="tooltip">Applies to every page</span>
+<button hidden>Secret</button>
+<div><button>Cancel</button><button>Save</button></div>
+</main>
+</body>
+</html>

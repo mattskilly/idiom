@@ -5,8 +5,12 @@ import { executableOnPath } from "../wiring/detect.js";
 import type { DetectionDependencies } from "../wiring/types.js";
 
 /** The newest Autobuild release Idiom's wiring is tested against. */
-export const TESTED_AUTOBUILD = "1.11.1";
+export const TESTED_AUTOBUILD = "2.1.1";
+/** The newest 1.x release it is tested against; 1.x stays supported. */
+export const TESTED_AUTOBUILD_1 = "1.11.1";
 export const AUTOBUILD_PACKAGE = "@defrex/autobuild";
+/** Autobuild 2 has no `ab upgrade`; this is upstream's documented form. */
+export const AUTOBUILD_2_UPGRADE = `update the ${AUTOBUILD_PACKAGE} package to ${TESTED_AUTOBUILD} with your package manager, then ab skills upgrade`;
 
 export type AutobuildVersionSource = "node_modules" | "package.json" | "ab";
 export type AutobuildVersion = {
@@ -24,6 +28,8 @@ export type AutobuildFeatures = {
   mergePaths: boolean;
   /** Per-session hydrated inputs under `$AB_CONTEXT_DIR` (1.1.0). */
   contextDir: boolean;
+  /** The 2.x config schema: snake_case keys, flat `[verify].commands` (2.0.0). */
+  schema2: boolean;
 };
 export type AutobuildVersionDependencies = {
   read?: (path: string) => Promise<string>;
@@ -65,6 +71,7 @@ export function autobuildFeatures(version?: string): AutobuildFeatures {
       stages: false,
       mergePaths: false,
       contextDir: false,
+      schema2: false,
     };
   return {
     known: true,
@@ -72,13 +79,24 @@ export function autobuildFeatures(version?: string): AutobuildFeatures {
     stages: atLeast(version, "1.1.0"),
     mergePaths: atLeast(version, "1.8.0"),
     contextDir: atLeast(version, "1.1.0"),
+    schema2: atLeast(version, "2.0.0"),
   };
 }
 
-/** Upstream's documented upgrade form for where the version was found. */
+/**
+ * The newest tested release of an install's own major: moving a 1.x project
+ * to 2.x is a migration, not an upgrade to advise.
+ */
+export function testedAutobuild(version?: string): string {
+  return autobuildFeatures(version).schema2
+    ? TESTED_AUTOBUILD
+    : TESTED_AUTOBUILD_1;
+}
+
+/** Upstream's documented 1.x upgrade form for where the version was found. */
 export function autobuildUpgradeCommand(
   source: AutobuildVersionSource,
-  version = TESTED_AUTOBUILD,
+  version = TESTED_AUTOBUILD_1,
 ): string {
   return source === "ab"
     ? `ab upgrade --version ${version}`

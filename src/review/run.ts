@@ -28,6 +28,8 @@ import { projectChecksConfig } from "../checks/project-config.js";
 import { runDeterministicChecksBounded } from "../checks/registry.js";
 import { scaleQuestions } from "../checks/scale-conformance.js";
 import type { CheckTuple } from "../checks/types.js";
+import { retested, type TestedCommit } from "../commands/check-tested.js";
+import { computeDesignCoverage } from "../coverage/design.js";
 import { computeFlowStateCoverage } from "../coverage/states.js";
 import type { ClaudeCodeRunner } from "../critique/claude-code.js";
 import {
@@ -205,6 +207,8 @@ export type ReviewDependencies = {
 };
 
 export type ReviewRunResult = PaintedCoverageReport & {
+  /** The run's commit against the base branch, when the caller resolved one. */
+  tested?: TestedCommit | undefined;
   /** Set when capture was interrupted and only the finished tuples were judged. */
   incomplete?:
     | (import("./artifacts.js").LoadedIncomplete & { cause: string })
@@ -390,6 +394,8 @@ export async function runReview(options: {
   refreshDesign?: boolean | undefined;
   /** Nightly's checkout record, written to each tuple's metadata.json. */
   checkout?: import("../nightly/checkout.js").CheckoutRecord | undefined;
+  /** `idiom check`'s tested commit; recounted when the run's commit differs. */
+  tested?: TestedCommit | undefined;
   /** Probe run target for this capture only (`--probe-budget`); 0 = no target. */
   probeBudgetMs?: number | undefined;
   /** `check --changed`'s run budget; see `runCapture`. */
@@ -430,6 +436,8 @@ export async function runReview(options: {
   gateReport?: import("../gate/types.js").GateReportSection | undefined;
   from?: string | undefined;
   latest?: boolean | undefined;
+  /** Set by check: finding and ruling names never go to a file Git tracks. */
+  leaveTracked?: boolean | undefined;
   deterministicOnly?: boolean | undefined;
   includeDeterministicOccurrences?: boolean | undefined;
   /** In-memory presentation inputs requested only by check. */
@@ -709,6 +717,7 @@ export async function runReview(options: {
     project: validated.stateProjectDirectory ?? validated.projectDirectory,
     isolatedRegistry: options.isolatedRegistry,
     currentRunDirectory: runDirectory,
+    leaveTracked: options.leaveTracked,
     ...(keptContainer === undefined
       ? {}
       : { additionalReportRoots: [keptContainer] }),
@@ -985,6 +994,7 @@ export async function runReview(options: {
     const rulingNames = await loadRulingNames({
       projectDirectory:
         validated.stateProjectDirectory ?? validated.projectDirectory,
+      leaveTracked: options.leaveTracked,
     });
     unruledDecisions = nameUnruledDecisions(rulingNames, [
       ...(outcome.kind === "full" ? aggregatedDecisions : []),
@@ -1168,7 +1178,38 @@ export async function runReview(options: {
               ? `interrupted by ${loaded.incomplete.signal ?? "a signal"}`
               : "capture failed"),
         };
+  const tested =
+    options.tested === undefined
+      ? undefined
+      : await retested(
+          options.tested,
+          loaded.commit,
+          validated.projectDirectory,
+        );
+  const reviewCoverage = buildReviewCoverage({
+    record: loaded.record,
+    collapsedTupleKeys: loaded.collapsedTupleKeys,
+    flow: record.flow,
+    project: validated.project,
+    tuples: loaded.tuples,
+    commit: loaded.commit,
+    briefs: checksConfig.briefs,
+    allFlows:
+      surfaceFlows.length === 0
+        ? [record.flow]
+        : surfaceFlows.map(({ flow }) => flow),
+    stateCoverage: computeFlowStateCoverage({
+      project: validated.project,
+      flow: record.flow,
+      runId: loaded.runId,
+      commit: loaded.commit,
+      record: loaded.record,
+      tuples: loaded.tuples,
+      collapsedTupleKeys: loaded.collapsedTupleKeys,
+    }),
+  });
   const reportOptions = {
+    ...(tested === undefined ? {} : { tested }),
     ...(incomplete === undefined ? {} : { incomplete }),
     interactionContract,
     humanFound,
@@ -1177,31 +1218,14 @@ export async function runReview(options: {
     commit: loaded.commit,
     build: loaded.build,
     reportCoverage: {
-      ...withProbeRetry(
-        buildReviewCoverage({
-          record: loaded.record,
-          collapsedTupleKeys: loaded.collapsedTupleKeys,
-          flow: record.flow,
-          project: validated.project,
-          tuples: loaded.tuples,
-          commit: loaded.commit,
-          briefs: checksConfig.briefs,
-          allFlows:
-            surfaceFlows.length === 0
-              ? [record.flow]
-              : surfaceFlows.map(({ flow }) => flow),
-          stateCoverage: computeFlowStateCoverage({
-            project: validated.project,
-            flow: record.flow,
-            runId: loaded.runId,
-            commit: loaded.commit,
-            record: loaded.record,
-            tuples: loaded.tuples,
-            collapsedTupleKeys: loaded.collapsedTupleKeys,
-          }),
-        }),
-        options.probeRetry,
-      ),
+      ...withProbeRetry(reviewCoverage, options.probeRetry),
+      designCoverage: computeDesignCoverage({
+        states: reviewCoverage.states,
+        flow: record.flow,
+        tuples: loaded.tuples,
+        designDrift: checksConfig.designDrift,
+        appComponents: checksConfig.appComponents,
+      }),
       ...(options.gateReport === undefined ? {} : { gate: options.gateReport }),
     },
     findings,
@@ -1325,6 +1349,7 @@ export async function runReview(options: {
   }
   checkCancelled();
   return {
+    ...(tested === undefined ? {} : { tested }),
     ...(incomplete === undefined ? {} : { incomplete }),
     interactionContract,
     surfaceKinds,

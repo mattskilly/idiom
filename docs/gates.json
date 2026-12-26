@@ -244,6 +244,169 @@
           ]
         }
       ]
+    },
+    {
+      "recordedAt": "2026-12-19T21:51:03.561Z",
+      "idiomVersion": "0.28.0",
+      "gates": [
+        {
+          "gate": 1,
+          "status": "unmeasured",
+          "value": "no dogfood project configured (--project or IDIOM_GATES_PROJECT)",
+          "target": "replay catches ≥ 60% of measured rows (rows needing a capability counted separately)",
+          "evidence": {
+            "source": "dogfood: idiom learn --replay (not in maintainer reports)",
+            "date": null
+          }
+        },
+        {
+          "gate": 2,
+          "status": "unmeasured",
+          "value": "no dogfood project configured (--project or IDIOM_GATES_PROJECT)",
+          "target": "≥ 80% of director-decided findings accepted, n ≥ 30, last complete week",
+          "evidence": {
+            "source": "dogfood: idiom scorecard",
+            "date": null
+          }
+        },
+        {
+          "gate": 3,
+          "status": "stale",
+          "lastStatus": "fails",
+          "value": "0 of 7 days with a check or verify run; 0 open unattended condition(s); gate budget unmeasured",
+          "target": "proxy: a kept build run on each of the last 7 days, no quiet unattended gate/watch failure, gate within its 3-minute budget",
+          "evidence": {
+            "source": "maintainer reports: reports/2026-12-11/0b0f8c1e-6a4e-4c2b-9a7d-3f1e2d4c5b6a-20261211T180058510Z.json (check/verify runs); docs/gates.json gate-budget",
+            "date": "2026-12-10T11:00:00.000Z"
+          }
+        },
+        {
+          "gate": 4,
+          "status": "unmeasured",
+          "value": "no dogfood project configured (--project or IDIOM_GATES_PROJECT)",
+          "target": "director share falls week over week, and Idiom finds more first than the director in the last complete week",
+          "evidence": {
+            "source": "dogfood: idiom scorecard",
+            "date": null
+          }
+        },
+        {
+          "gate": 5,
+          "status": "holds",
+          "value": "present: stability.md, docs/migrating-to-1.md, contract test; file-309 done, file-310 done",
+          "target": "stability doc, migration guide, contract test and snapshot present; file-309 and file-310 done",
+          "evidence": {
+            "source": "repo: docs/stability.md, migration guide, contract test, tracker",
+            "date": "2026-12-19T09:25:40-05:00"
+          }
+        },
+        {
+          "gate": 6,
+          "status": "fails",
+          "value": "2 of 5 passed (claude-code not-run, codex not-run, cursor manual-pending) on 0.28.0",
+          "target": "all 5 build setups passed on the latest release",
+          "evidence": {
+            "source": "docs/pipelines.json",
+            "date": "2026-12-19T21:48:22.173Z"
+          }
+        },
+        {
+          "gate": 7,
+          "status": "stale",
+          "lastStatus": "holds",
+          "value": "first finding in 43.9s on 0.28.0 (review alone 28.6s); surfaces serve 0.27.1; no open high-severity bug",
+          "target": "first finding ≤ 5 min, npm and both plugins on the latest release, no open ticket labelled bug + high-severity (or severity:high)",
+          "evidence": {
+            "source": "docs/first-run.json; docs/gates.json surfaces; tracker",
+            "date": "2026-12-19T21:43:49.928Z"
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-12-19T21:52:09.269Z",
+      "idiomVersion": "0.28.0",
+      "gates": [
+        {
+          "gate": 1,
+          "status": "unmeasured",
+          "value": "no dogfood project configured (--project or IDIOM_GATES_PROJECT)",
+          "target": "replay catches ≥ 60% of measured rows (rows needing a capability counted separately)",
+          "evidence": {
+            "source": "dogfood: idiom learn --replay (not in maintainer reports)",
+            "date": null
+          }
+        },
+        {
+          "gate": 2,
+          "status": "unmeasured",
+          "value": "no dogfood project configured (--project or IDIOM_GATES_PROJECT)",
+          "target": "≥ 80% of director-decided findings accepted, n ≥ 30, last complete week",
+          "evidence": {
+            "source": "dogfood: idiom scorecard",
+            "date": null
+          }
+        },
+        {
+          "gate": 3,
+          "status": "stale",
+          "lastStatus": "fails",
+          "value": "0 of 7 days with a check or verify run; 0 open unattended condition(s); gate budget unmeasured",
+          "target": "proxy: a kept build run on each of the last 7 days, no quiet unattended gate/watch failure, gate within its 3-minute budget",
+          "evidence": {
+            "source": "maintainer reports: reports/2026-12-11/0b0f8c1e-6a4e-4c2b-9a7d-3f1e2d4c5b6a-20261211T180058510Z.json (check/verify runs); docs/gates.json gate-budget",
+            "date": "2026-12-10T11:00:00.000Z"
+          }
+        },
+        {
+          "gate": 4,
+          "status": "unmeasured",
+          "value": "no dogfood project configured (--project or IDIOM_GATES_PROJECT)",
+          "target": "director share falls week over week, and Idiom finds more first than the director in the last complete week",
+          "evidence": {
+            "source": "dogfood: idiom scorecard",
+            "date": null
+          }
+        },
+        {
+          "gate": 5,
+          "status": "holds",
+          "value": "present: stability.md, docs/migrating-to-1.md, contract test; file-309 done, file-310 done",
+          "target": "stability doc, migration guide, contract test and snapshot present; file-309 and file-310 done",
+          "evidence": {
+            "source": "repo: docs/stability.md, migration guide, contract test, tracker",
+            "date": "2026-12-19T09:25:40-05:00"
+          }
+        },
+        {
+          "gate": 6,
+          "status": "fails",
+          "value": "2 of 5 passed (claude-code not-run, codex not-run, cursor manual-pending) on 0.28.0",
+          "target": "all 5 build setups passed on the latest release",
+          "evidence": {
+            "source": "docs/pipelines.json",
+            "date": "2026-12-19T21:48:22.173Z"
+          }
+        },
+        {
+          "gate": 7,
+          "status": "holds",
+          "value": "first finding in 47.1s on 0.28.0 (review alone 30.3s); surfaces serve 0.28.0; no open high-severity bug",
+          "target": "first finding ≤ 5 min, npm and both plugins on the latest release, no open ticket labelled bug + high-severity (or severity:high)",
+          "evidence": {
+            "source": "docs/first-run.json; docs/gates.json surfaces; tracker",
+            "date": "2026-12-19T21:51:59.222Z"
+          },
+          "measurements": [
+            {
+              "kind": "surfaces",
+              "measuredAt": "2026-12-19T21:52:09.151Z",
+              "version": "0.28.0",
+              "passed": true
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -16,9 +16,11 @@ import {
   deferralReason,
   failOnUnrecordedBaseline,
   handleDeferral,
+  testsOtherCommit,
   withFailureJson,
 } from "./check-cli.js";
 import { checkJson } from "./check-json.js";
+import { testedText } from "./check-tested.js";
 import { checkDesignVerdict } from "./design-verdict.js";
 import { handleErrored } from "./gate-exit.js";
 
@@ -33,6 +35,7 @@ export async function checkFlowCli(run: CheckRun): Promise<void> {
     checkCommand({
       flow,
       ref: options.ref,
+      tested: run.tested,
       salvageInterrupted: true,
       ...(stress === undefined ? {} : { stress }),
       project: run.project,
@@ -60,6 +63,8 @@ export async function checkFlowCli(run: CheckRun): Promise<void> {
     }),
   );
   run.keep([summary.runDirectory]);
+  if (testsOtherCommit(options) && summary.run !== undefined)
+    writeErr(`tested: ${testedText(summary.run.tested)}`);
   writeOut(
     options.json === true
       ? jsonPayload(

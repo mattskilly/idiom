@@ -449,6 +449,14 @@ describe("site-gate failure reasons", () => {
     },
   );
 
+  // What the CLI returns for `covered`, as for every other success.
+  test("an advance whose runs exit 0 logs nothing", async () => {
+    const h = harness([0, 0]);
+    expect(await runSiteAdvance(h.options)).toBe(0);
+    expect(h.lines.join("\n")).not.toMatch(/failed \(exit/);
+    expect(h.record).not.toHaveBeenCalled();
+  });
+
   test("advance names both failed runs, main tip first", async () => {
     const h = harness([
       { status: 1, reason: "idiom: fetch failed" },

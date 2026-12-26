@@ -42,9 +42,10 @@ vi.mock("../plugins/claude/hooks/lib.mjs", async (importOriginal) => {
   };
 });
 
-// The lock test releases a held lock at a point the test controls: just before
-// the waiter's second open attempt. Releasing on a timer could unlink the lock
-// between the waiter's failed open and its lstat, which drops the completion.
+// The lock tests release a held lock at points the tests control, never on a
+// timer. The gate releases just before the waiter's second open attempt; the
+// lock seam runs a callback inside acquireLock's open, lstat or unlink of the
+// lock, so a test can release or take it between any two of those calls.
 const gate = vi.hoisted(
   () =>
     ({ path: undefined, attempts: 0 }) as {
@@ -52,9 +53,32 @@ const gate = vi.hoisted(
       attempts: number;
     },
 );
+type Fs = typeof import("node:fs/promises");
+const lockSeam = vi.hoisted(
+  () =>
+    ({ path: undefined, opens: 0, lstats: 0 }) as {
+      path: string | undefined;
+      opens: number;
+      lstats: number;
+      // Runs before the real `wx` open of the lock, with its 1-based call number.
+      open?: ((real: Fs, call: number) => Promise<void>) | undefined;
+      // Runs before the real lstat, with its 1-based call number on the lock.
+      lstat?: ((real: Fs, call: number) => Promise<void>) | undefined;
+      // One-shot: runs before the next real unlink of the lock.
+      unlink?: ((real: Fs) => Promise<void>) | undefined;
+    },
+);
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const open = (async (path: unknown, flags: unknown, ...rest: unknown[]) => {
+    if (
+      lockSeam.path !== undefined &&
+      path === lockSeam.path &&
+      flags === "wx"
+    ) {
+      lockSeam.opens += 1;
+      await lockSeam.open?.(real, lockSeam.opens);
+    }
     if (gate.path !== undefined && path === gate.path && flags === "wx") {
       gate.attempts += 1;
       if (gate.attempts >= 2) {
@@ -64,7 +88,28 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
     return (real.open as (...args: unknown[]) => unknown)(path, flags, ...rest);
   }) as typeof real.open;
-  return { ...real, default: { ...real, open }, open };
+  const lstat = (async (path: unknown, ...rest: unknown[]) => {
+    if (lockSeam.path !== undefined && path === lockSeam.path) {
+      lockSeam.lstats += 1;
+      await lockSeam.lstat?.(real, lockSeam.lstats);
+    }
+    return (real.lstat as (...args: unknown[]) => unknown)(path, ...rest);
+  }) as typeof real.lstat;
+  const unlink = (async (path: unknown) => {
+    if (lockSeam.path !== undefined && path === lockSeam.path) {
+      const hook = lockSeam.unlink;
+      lockSeam.unlink = undefined;
+      await hook?.(real);
+    }
+    return real.unlink(path as string);
+  }) as typeof real.unlink;
+  return {
+    ...real,
+    default: { ...real, open, lstat, unlink },
+    open,
+    lstat,
+    unlink,
+  };
 });
 
 const roots: string[] = [];
@@ -72,6 +117,12 @@ afterEach(async () => {
   slow.ms = 0;
   gate.path = undefined;
   gate.attempts = 0;
+  lockSeam.path = undefined;
+  lockSeam.opens = 0;
+  lockSeam.lstats = 0;
+  lockSeam.open = undefined;
+  lockSeam.lstat = undefined;
+  lockSeam.unlink = undefined;
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -176,4 +227,148 @@ test("hooks still never wait for the lock, and a waiting check stays bounded and
   ).resolves.toBe(false);
   expect(performance.now() - waited).toBeGreaterThanOrEqual(90);
   expect(await readFile(lockPath(project), "utf8")).toBe("held");
+});
+
+// Holds the lock with the given age, resolves the hook context, and arms the
+// seam on the lock's realpath only after the fixture's own first check.
+async function heldLock(ageMs = 0) {
+  const project = await fixture();
+  const first = await check(project);
+  await writeFile(lockPath(project), "held");
+  const at = new Date(Date.now() - ageMs);
+  await utimes(lockPath(project), at, at);
+  const context = await resolveContext(project, createBudget(10_000));
+  if (!context) throw new Error("no hook context");
+  lockSeam.path = join(await realpath(project), ".idiom/agent-hooks/lock");
+  return { project, first, context, lock: lockSeam.path };
+}
+const waiting = { waitForLock: true };
+
+test("a lock released between the failed open and its lstat is retried", async () => {
+  const { context, lock } = await heldLock();
+  lockSeam.lstat = async (real, call) => {
+    if (call === 1) await real.unlink(lock);
+  };
+  expect(
+    await mutateState(
+      context,
+      createBudget(10_000),
+      () => true,
+      undefined,
+      waiting,
+    ),
+  ).toBe(true);
+  expect(lockSeam.opens).toBe(2);
+  await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("a waiting check completion records its check across that release", async () => {
+  const { project, first, lock } = await heldLock();
+  const recording = await beginCheckRecording({ project, flow: "studio" });
+  lockSeam.lstat = async (real, call) => {
+    if (call === 1) await real.unlink(lock);
+  };
+  await completeCheckRecording(recording, coverage);
+  expect(lockSeam.opens).toBeGreaterThanOrEqual(2);
+  expect((await state(project)).check.id).not.toBe(first.id);
+});
+
+test("other lstat errors on the lock still fail closed", async () => {
+  const { context, lock } = await heldLock();
+  lockSeam.lstat = async () => {
+    throw Object.assign(new Error("denied"), { code: "EACCES" });
+  };
+  const update = vi.fn(() => true);
+  expect(
+    await mutateState(
+      context,
+      createBudget(10_000),
+      update,
+      undefined,
+      waiting,
+    ),
+  ).toBe(false);
+  expect(lockSeam.opens).toBe(1);
+  expect(update).not.toHaveBeenCalled();
+  expect(await readFile(lock, "utf8")).toBe("held");
+});
+
+test.each([
+  ["its second lstat", "lstat"],
+  ["its unlink", "unlink"],
+] as const)(
+  "a stale lock that vanishes before %s is retried",
+  async (_, at) => {
+    const { context, lock } = await heldLock(60_000);
+    if (at === "lstat")
+      lockSeam.lstat = async (real, call) => {
+        if (call === 2) await real.unlink(lock);
+      };
+    else lockSeam.unlink = (real) => real.unlink(lock);
+    expect(
+      await mutateState(
+        context,
+        createBudget(10_000),
+        () => true,
+        undefined,
+        waiting,
+      ),
+    ).toBe(true);
+    expect(lockSeam.opens).toBe(2);
+  },
+);
+
+// Another writer takes the lock between the stale-lock unlink and the retry open.
+const takenOnRetry =
+  (lock: string, release: boolean) => async (real: Fs, call: number) => {
+    if (call === 2) await real.writeFile(lock, "other");
+    if (call === 3 && release) await real.unlink(lock);
+  };
+
+test("a waiter that loses the retry after clearing a stale lock waits and then records", async () => {
+  const { context, lock } = await heldLock(60_000);
+  lockSeam.open = takenOnRetry(lock, true);
+  const update = vi.fn(() => true);
+  expect(
+    await mutateState(
+      context,
+      createBudget(10_000),
+      update,
+      undefined,
+      waiting,
+    ),
+  ).toBe(true);
+  expect(lockSeam.opens).toBe(3);
+  expect(update).toHaveBeenCalledOnce();
+  await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("a hook that never waits skips a lock lost on the retry", async () => {
+  const { context, lock } = await heldLock(60_000);
+  lockSeam.open = takenOnRetry(lock, false);
+  const update = vi.fn(() => true);
+  expect(await mutateState(context, createBudget(10_000), update)).toBe(false);
+  expect(lockSeam.opens).toBe(2);
+  expect(update).not.toHaveBeenCalled();
+  expect(await readFile(lock, "utf8")).toBe("other");
+});
+
+test("other errors from the retry open after a stale-lock unlink still fail closed", async () => {
+  const { context } = await heldLock(60_000);
+  lockSeam.open = async (_, call) => {
+    if (call === 2)
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+  };
+  const update = vi.fn(() => true);
+  expect(
+    await mutateState(
+      context,
+      createBudget(10_000),
+      update,
+      undefined,
+      waiting,
+    ),
+  ).toBe(false);
+  expect(lockSeam.opens).toBe(2);
+  expect(update).not.toHaveBeenCalled();
 });

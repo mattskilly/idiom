@@ -6,6 +6,8 @@ import type { LegibilityToggles } from "../checks/legibility-dom.js";
 import { parseCssColor } from "../checks/shared.js";
 import { designTokensSchema } from "../system/learn/schema.js";
 import {
+  appComponentsSchema,
+  componentMarkersSchema,
   componentToleranceDefault,
   designDriftConfigSchema,
 } from "./design.js";
@@ -818,6 +820,15 @@ export const checksConfigSchema = z
       })
       .strict()
       .prefault({}),
+    /** sibling-affordance: a few siblings missing the action most of their siblings carry. */
+    siblingAffordance: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** Share of a group's siblings that must carry an action before the rest are reported. */
+        minShare: z.number().finite().min(0.5).max(1).default(0.6),
+      })
+      .strict()
+      .prefault({}),
     /** approved-look: an approved control's look departing from its approval. */
     approvedLook: z
       .object({
@@ -1126,6 +1137,7 @@ export function legibilityOptions(checks: ChecksSettings) {
     raggedRow: checks.raggedRow.enabled,
     rowAlign: checks.rowAlign.enabled,
     oversizedControl: checks.oversizedControl.enabled,
+    siblingAffordance: checks.siblingAffordance.enabled,
     controlGap: checks.controlGap.enabled,
     negativeSpacing: checks.negativeSpacing.enabled,
     negativeSpacingScope: checks.negativeSpacing.scope,
@@ -1137,8 +1149,9 @@ export function legibilityOptions(checks: ChecksSettings) {
 }
 
 /**
- * The legibility scans a revealed-state observation records: only row-align
- * and oversized-control (the revealed-state checks that read in-page scans).
+ * The legibility scans a revealed-state observation records: only row-align,
+ * oversized-control and sibling-affordance (the revealed-state checks that
+ * read in-page scans).
  */
 export function revealedLegibilityOptions(
   checks: ChecksSettings,
@@ -1157,6 +1170,34 @@ export function revealedLegibilityOptions(
     componentContent: false,
     rowAlign: checks.rowAlign.enabled,
     oversizedControl: checks.oversizedControl.enabled,
+    siblingAffordance: checks.siblingAffordance.enabled,
+  };
+}
+
+/**
+ * The legibility scans an HTML design reference records: only
+ * sibling-affordance, so a section the design also leaves without an action
+ * reads as an intended exception. Undefined when the check is off.
+ */
+export function designLegibilityOptions(
+  checks: ChecksSettings,
+): LegibilityToggles | undefined {
+  if (!checks.siblingAffordance.enabled) return undefined;
+  return {
+    hiddenAtRest: false,
+    edgeText: false,
+    crampedPadding: false,
+    headingRhythm: false,
+    typeLegibility: false,
+    numericAlign: false,
+    raggedRow: false,
+    controlGap: false,
+    negativeSpacing: false,
+    toolbarLayout: false,
+    componentContent: false,
+    rowAlign: false,
+    oversizedControl: false,
+    siblingAffordance: true,
   };
 }
 
@@ -1676,6 +1717,10 @@ const projectInputSchema = z
         designFile: z.string().default("DESIGN.md"),
         /** A written spec `idiom sweep` compares each surface against. */
         specFile: z.string().optional(),
+        /** How an HTML board's source names its components. */
+        componentMarkers: componentMarkersSchema.optional(),
+        /** How the app marks the components that boards name. */
+        appComponents: appComponentsSchema.optional(),
         /**
          * Where learned tokens came from; shown by `idiom doctor`. A Figma
          * entry pins the learned version and a digest of its tokens, so
@@ -1763,6 +1808,8 @@ const projectInputSchema = z
         keep: z.number().int().min(0).optional(),
         /** Runs older than this many days are pruned. Default 14. */
         days: z.number().int().min(1).optional(),
+        /** Total size of kept runs, in GB; the oldest are pruned past it. Default 4. */
+        maxGB: z.number().positive().optional(),
       })
       .strict()
       .optional(),

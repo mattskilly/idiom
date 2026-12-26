@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Layout panel</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; font: 14px/20px Arial; background: white; color: rgb(20, 20, 20) }
+main { padding: 20px }
+main > * { display: block; margin-bottom: 8px }
+button { width: 160px; height: 32px; padding: 0 }
+#a button { width: 32px }
+</style>
+</head>
+<body>
+<main>
+<div id="a"><button aria-label="Align left"><svg width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button></div>
+<button aria-label="Direction"><svg data-icon="arrow-right" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button>
+<button title="Even space between items">Justify</button>
+<button aria-describedby="tip">Wrap</button>
+<span id="tip" hidden>Move items to a new line</span>
+<button aria-label="Reverse" title="Swap start and end"><svg data-icon="reverse" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button>
+<button ><svg data-icon="plus" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg> Add row</button>
+<div role="toolbar" aria-label="History"><button aria-label="Undo"><svg data-icon="undo" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button></div>
+<button >Reset</button>
+<button data-idiom-name="sides" aria-label="Custom per side"><svg data-icon="sides" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button>
+<button aria-label="Save layout">Save</button>
+<h2 id="gap" data-idiom-name="gap">Row gap</h2>
+<div data-idiom-name="gaps" role="radiogroup" aria-labelledby="gap"><button role="radio" aria-checked="true">Small</button></div>
+<div role="checkbox" aria-checked="true" aria-label="Clip content" style="width:16px;height:16px"><svg data-icon="check" width="12" height="12" aria-hidden="true"><rect width="12" height="12"></rect></svg></div>
+</main>
+</body>
+</html>

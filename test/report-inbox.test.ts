@@ -176,6 +176,34 @@ test("a version-2 report keeps its rating totals and strips extra rating keys", 
   expect(stored).toEqual({ ...report(), version: 2, ratings });
 });
 
+test("a version-3 report keeps its replay counts and strips any import name", async () => {
+  const { calls, fetch } = github();
+  const replay = [
+    {
+      at: "2026-11-27T09:00:00.000Z",
+      idiomVersion: "1.0.0",
+      total: 12,
+      captured: 9,
+      caught: 6,
+      missed: 3,
+      needsCapability: 3,
+    },
+  ];
+  const response = await receiveReport(
+    post(
+      JSON.stringify({
+        ...report(),
+        version: 3,
+        replay: [{ ...replay[0], name: "secret-import" }],
+      }),
+    ),
+    deps(fetch),
+  );
+  expect(response.status).toBe(202);
+  const stored = written(calls.find((call) => call.init?.method === "PUT"));
+  expect(stored).toEqual({ ...report(), version: 3, replay });
+});
+
 test("an invalid report is 400 with no echo and no write", async () => {
   for (const body of [
     JSON.stringify({ ...report(), project: { id: "not-a-uuid" } }),

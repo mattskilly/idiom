@@ -45,6 +45,7 @@ const outcomeSchema = z
         status: z.enum([
           "advanced",
           "current",
+          "covered",
           "superseded",
           "not-advanced",
           "failed",

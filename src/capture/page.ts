@@ -188,6 +188,10 @@ export async function collectPageEvidence(options: {
   devServer?:
     | (() => Promise<import("./dev-server.js").DevServerSign | undefined>)
     | undefined;
+  /** A design board's control facts; HTML only, and a failure fails the capture. */
+  designControls?:
+    | (() => Promise<import("../design/controls.js").DesignControls>)
+    | undefined;
 }): Promise<TupleResult> {
   const clock = options.monotonicNow ?? (() => performance.now());
   let probeMs: number | undefined;
@@ -202,6 +206,9 @@ export async function collectPageEvidence(options: {
   let axe: unknown;
   let nonHtml = false;
   let devServer: import("./dev-server.js").DevServerSign | undefined;
+  let designControls:
+    | import("../design/controls.js").DesignControls
+    | undefined;
   let loading: LoadingStuckEvidence | undefined;
   let loadingStarted = false;
   const loadingWindow = options.state.loadingSettleMs ?? 5000;
@@ -437,6 +444,7 @@ export async function collectPageEvidence(options: {
       nonHtml || options.devServer === undefined
         ? undefined
         : await options.devServer().catch(() => undefined);
+    if (!nonHtml) designControls = await options.designControls?.();
     await options.healthGuard?.checkpoint();
     stage = "observations";
     activity(stage);
@@ -953,5 +961,6 @@ export async function collectPageEvidence(options: {
     startedAt,
     endedAt,
     ...(devServer === undefined ? {} : { devServer }),
+    ...(designControls === undefined ? {} : { designControls }),
   };
 }

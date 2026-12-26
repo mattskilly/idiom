@@ -2,9 +2,10 @@ import { type CompiledLaw, compileLaw } from "./law.js";
 
 /**
  * What a human observation maps onto. Sizes, wording and mirrored pairs map
- * onto existing deterministic checks; anything else becomes a design-law
- * ruling. Deterministic on purpose: the human confirms the exact diff, so the
- * same words must always produce the same draft.
+ * onto existing deterministic checks; anything else is a ruling candidate,
+ * which becomes design law only when a person asks for it (`--ruling`).
+ * Deterministic on purpose: the human confirms the exact diff, so the same
+ * words must always produce the same draft.
  */
 export type Interpretation =
   | { kind: "component"; subject: string; width: number; height: number }

@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -420,5 +427,74 @@ test("assertHeld resolves while held and throws LockLost once taken, without a h
     },
   );
   expect(lost).toHaveLength(1);
+  expect(await readFile(path, "utf8")).toBe(foreignHolder);
+});
+
+test("a waiter reads the live holder's data, and a throw abandons the wait", async () => {
+  const path = join(directory, "a.lock");
+  let ran = false;
+  await withFileLock(path, { ...fast, data: { commit: "abc" } }, async () => {
+    const before = await readFile(path, "utf8");
+    const { token } = JSON.parse(before);
+    await expect(
+      withFileLock(
+        path,
+        {
+          ...fast,
+          waitMs: 0,
+          whileWaiting: (holder) => {
+            expect(holder).toMatchObject({
+              token,
+              pid: process.pid,
+              data: { commit: "abc" },
+            });
+            throw new Error("nothing left to do");
+          },
+        },
+        async () => {
+          ran = true;
+        },
+      ),
+    ).rejects.toThrow("nothing left to do");
+    expect(await readFile(path, "utf8")).toBe(before);
+  });
+  expect(ran).toBe(false);
+});
+
+test("whileWaiting is not called for a malformed lock file", async () => {
+  const path = join(directory, "a.lock");
+  await writeFile(path, "{not json");
+  let calls = 0;
+  await expect(
+    withFileLock(
+      path,
+      {
+        ...fast,
+        waitMs: 20,
+        whileWaiting: () => {
+          calls += 1;
+        },
+      },
+      async () => "ran",
+    ),
+  ).rejects.toThrow(/an unreadable holder\); waited 20 ms/);
+  expect(calls).toBe(0);
+});
+
+test("update replaces the data under the same token, and never a new holder's file", async () => {
+  const path = join(directory, "a.lock");
+  await withFileLock(path, { ...fast, data: 1 }, async (held) => {
+    const before = JSON.parse(await readFile(path, "utf8"));
+    await held.update(2);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+      ...before,
+      data: 2,
+    });
+  });
+  expect(await readdir(directory)).toEqual([]);
+  await withFileLock(path, fast, async (held) => {
+    await writeFile(path, foreignHolder);
+    await expect(held.update(3)).rejects.toBeInstanceOf(LockLost);
+  });
   expect(await readFile(path, "utf8")).toBe(foreignHolder);
 });

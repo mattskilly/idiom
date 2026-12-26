@@ -228,7 +228,9 @@ test("the CLI prints the refusal first, exits 2, and adds JSON with --json", asy
     capture: spies.dependencies.capture,
   });
   expect(code).toBe(RUN_FAILURE_EXIT_CODE);
-  const lines = stderr.join("").split("\n");
+  // Only the tested commit comes before the refusal.
+  const [tested, ...lines] = stderr.join("").split("\n");
+  expect(tested).toMatch(/^tested: /);
   expect(lines[0]).toMatch(/^baseline refused: tree dirty: page\.html /);
   expect(lines).toContain(
     'Fix: commit or stash the listed paths, or, for files the app does not consume, add ["page.html"] to baselines.ignoreDirty in .idiom/project.json, or pass --all to inspect without recording a baseline',

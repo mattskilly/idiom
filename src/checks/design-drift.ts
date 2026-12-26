@@ -1,12 +1,26 @@
 import {
+  appSignature,
+  boardComponents,
+  unmappedBoardComponents,
+} from "../design/components.js";
+import {
   type ReferenceMeasurement,
   reconcileReferences,
 } from "../design/decide.js";
 import { designEvidenceProblem, tupleDesigns } from "../design/evidence.js";
 import { measureComparisons } from "../design/measure.js";
+import {
+  type DesignRenderProblem,
+  unexemptedRenderProblem,
+} from "../design/render.js";
 import type { DesignRegions } from "../design/types.js";
 import { unavailable } from "./shared.js";
-import type { DeterministicCheck, FindingCandidate } from "./types.js";
+import type {
+  ChecksConfig,
+  DeterministicCheck,
+  FindingCandidate,
+  ObservationArtifactV2,
+} from "./types.js";
 
 /** One minor finding per changed region between a design image and the app. */
 export function regionCandidates(regions: DesignRegions): FindingCandidate[] {
@@ -75,6 +89,78 @@ function regionNote(regions: DesignRegions): string | undefined {
   return notes.length ? notes.join("; ") : undefined;
 }
 
+const LISTED = 5;
+const listed = (items: string[], separator: string) =>
+  [
+    ...items.slice(0, LISTED),
+    ...(items.length > LISTED ? [`+${items.length - LISTED} more`] : []),
+  ].join(separator);
+
+/** What kept a board's named components from being compared. */
+function componentNotes(
+  design: ObservationArtifactV2,
+  app: ObservationArtifactV2,
+  untied: string[],
+  config: ChecksConfig,
+): string[] {
+  const unmapped = unmappedBoardComponents(design, config.appComponents);
+  const uncaptured = boardComponents(design).some((component) => {
+    const mapped = appSignature(config.appComponents, component);
+    return mapped && !app.componentSignatures?.includes(mapped.key);
+  });
+  return [
+    ...(untied.length ? [listed(untied, "; ")] : []),
+    ...(unmapped.length
+      ? [
+          `board components not compared (no design.appComponents entry): ${listed(unmapped, ", ")}`,
+        ]
+      : []),
+    ...(uncaptured
+      ? [
+          "board components not compared: captured before their design.appComponents entry was set; recapture",
+        ]
+      : []),
+  ];
+}
+
+/** One major finding for a reference that failed to render, in place of its comparison. */
+function notRenderedCandidate(
+  name: string,
+  position: { index: number; several: boolean },
+  problem: DesignRenderProblem,
+): FindingCandidate {
+  const repair =
+    problem.kind === "pageerror"
+      ? "Fix the error in the design reference's script"
+      : problem.kind === "step"
+        ? "Fix the design reference's step (its selector, or the board it runs on)"
+        : `Make the ${problem.kind} load: for an exported board, export or copy the file next to it`;
+  // A failed step never reached the intended view, so nothing can exempt it.
+  const exemption =
+    problem.kind === "step"
+      ? ""
+      : " If the design renders correctly despite this error, add part of its text to `checks.designDrift.allowConsole` in `.idiom/project.json`.";
+  return {
+    documentScope: true,
+    category: "design-drift",
+    severity: "major",
+    rule: "idiom:design-drift",
+    selectorHint: "html",
+    // Without the cause: the finding is the same while the board stays broken.
+    fingerprintHint:
+      position.index === 0 ? "not-rendered" : `${name}:not-rendered`,
+    explanation: `The design reference ${position.several ? `"${name}" ` : ""}did not render: ${problem.cause}. The app was not compared with it.`,
+    fix: `${repair}, then run the check again.${exemption}`,
+    acceptance: [
+      "The design reference renders without failed scripts, stylesheets, steps or uncaught errors, and the state is compared with it.",
+    ],
+    verification: {
+      check: "design-drift",
+      params: { selector: "html", notRendered: name },
+    },
+  };
+}
+
 export const designDriftCheck: DeterministicCheck = {
   id: "design-drift",
   run({ tuple, config }) {
@@ -94,11 +180,26 @@ export const designDriftCheck: DeterministicCheck = {
     if (problem) return unavailable(this.id, problem);
     const app = tuple.observations;
     const measured: ReferenceMeasurement[] = [];
+    const notRendered: FindingCandidate[] = [];
     const regionFindings: FindingCandidate[] = [];
     const notes: string[] = [];
     for (const [index, design] of designs.entries()) {
       const name =
         design.descriptor.name ?? (index ? `design-${index + 1}` : "design");
+      const failed = unexemptedRenderProblem(
+        design,
+        config.designDrift?.allowConsole,
+      );
+      if (failed) {
+        const several = designs.length > 1;
+        notRendered.push(
+          notRenderedCandidate(name, { index, several }, failed),
+        );
+        notes.push(
+          `${several ? `${name}: ` : ""}not rendered (${failed.cause}); not compared`,
+        );
+        continue;
+      }
       if (design.descriptor.resolved?.kind === "image") {
         // Image regions are evidence for judgment, not element values to reconcile.
         const regions = design.regions;
@@ -125,6 +226,13 @@ export const designDriftCheck: DeterministicCheck = {
           this.id,
           "design comparison requires V2 observations on both sides; recapture",
         );
+      for (const note of componentNotes(
+        observations,
+        app,
+        design.descriptor.notes ?? [],
+        config,
+      ))
+        notes.push(designs.length > 1 ? `${name}: ${note}` : note);
       measured.push({
         name,
         source: design.descriptor.source,
@@ -138,6 +246,7 @@ export const designDriftCheck: DeterministicCheck = {
         ...(notes.length ? { reason: notes.join("; ") } : {}),
       },
       candidates: [
+        ...notRendered,
         ...(measured.length
           ? reconcileReferences(measured, tuple, config)
           : []),

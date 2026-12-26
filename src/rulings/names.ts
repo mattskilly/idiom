@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { gitTracked } from "../changed/tracked.js";
 import { IdiomError } from "../errors.js";
 import type { UnruledDecision } from "../schemas/ruling.js";
 import { type GitTopology, primaryCheckout } from "../verify/baseline.js";
@@ -51,10 +52,31 @@ export const rulingNameRegistrySchema = z
 export type RulingNameRegistry = z.infer<typeof rulingNameRegistrySchema>;
 export type RulingNameEntry = z.infer<typeof rulingNameEntrySchema>;
 export type RulingNamesState = {
+  projectDirectory: string;
   path: string;
   registry: RulingNameRegistry;
+  /** Whether the registry differs from the file at `path`. */
   changed: boolean;
+  /** Check's intent: `persistRulingNames` never writes a file Git tracks. */
+  leaveTracked?: boolean | undefined;
 };
+
+/**
+ * Names a check minted while Git tracks `.idiom/ruling-names.json`; the
+ * ruling half of `findingNamesOverlayPath` (`src/review/names.ts`).
+ */
+export function rulingNamesOverlayPath(projectDirectory: string): string {
+  return join(projectDirectory, ".idiom", "reports", "ruling-names.json");
+}
+
+/** The overlay is a local cache: missing or unreadable, it holds no names. */
+async function readOverlay(
+  projectDirectory: string,
+): Promise<RulingNameRegistry | undefined> {
+  return readRegistry(rulingNamesOverlayPath(projectDirectory)).catch(
+    () => undefined,
+  );
+}
 
 async function readRegistry(
   path: string,
@@ -84,6 +106,30 @@ async function readRegistry(
 
 function registryText(registry: RulingNameRegistry): string {
   return `${JSON.stringify(registry, null, 2)}\n`;
+}
+
+/**
+ * The project's own registry file without `name`, not yet written; undefined
+ * when the file does not hold it. `next` steps back only over the newest name,
+ * so a name still in use is never issued again. An emptied registry stays, as
+ * `idiom init` writes it.
+ */
+export async function releaseRulingName(
+  projectDirectory: string,
+  name: string,
+): Promise<string | undefined> {
+  const registry = await readRegistry(
+    join(projectDirectory, ".idiom", "ruling-names.json"),
+  );
+  if (!registry?.entries.some((entry) => entry.name === name)) return undefined;
+  return registryText({
+    version: 1,
+    next:
+      name === `ruling-${registry.next - 1}`
+        ? registry.next - 1
+        : registry.next,
+    entries: registry.entries.filter((entry) => entry.name !== name),
+  });
 }
 
 function merge(
@@ -118,9 +164,34 @@ function merge(
   });
 }
 
+/** Adds the overlay's names; one the registries hold differently is dropped. */
+function withOverlay(
+  registry: RulingNameRegistry,
+  overlay: RulingNameRegistry | undefined,
+): RulingNameRegistry {
+  if (overlay === undefined) return registry;
+  const names = new Set(registry.entries.map((entry) => entry.name));
+  const fingerprints = new Set(
+    registry.entries.map((entry) => entry.fingerprint),
+  );
+  return merge(
+    registry,
+    {
+      ...overlay,
+      entries: overlay.entries.filter(
+        (entry) =>
+          !names.has(entry.name) && !fingerprints.has(entry.fingerprint),
+      ),
+    },
+    undefined,
+  );
+}
+
 export async function loadRulingNames(options: {
   projectDirectory: string;
   gitTopology?: GitTopology | undefined;
+  /** Check's intent: persisting this state never writes a file Git tracks. */
+  leaveTracked?: boolean | undefined;
 }): Promise<RulingNamesState> {
   const projectDirectory = resolve(options.projectDirectory);
   const path = join(projectDirectory, ".idiom", "ruling-names.json");
@@ -139,12 +210,17 @@ export async function loadRulingNames(options: {
     primaryDirectory === undefined
       ? undefined
       : join(primaryDirectory, ".idiom", "ruling-names.json");
-  const registry = merge(
-    local,
-    primaryPath === undefined ? undefined : await readRegistry(primaryPath),
-    primaryPath,
+  const registry = withOverlay(
+    merge(
+      local,
+      primaryPath === undefined ? undefined : await readRegistry(primaryPath),
+      primaryPath,
+    ),
+    await readOverlay(projectDirectory),
   );
   return {
+    projectDirectory,
+    ...(options.leaveTracked === true ? { leaveTracked: true } : {}),
     path,
     registry,
     changed:
@@ -197,10 +273,23 @@ export async function persistRulingNames(
 ): Promise<string> {
   if (!state.changed) return state.path;
   const registry = rulingNameRegistrySchema.parse(state.registry);
-  await mkdir(join(state.path, ".."), { recursive: true });
-  const temporary = `${state.path}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(temporary, registryText(registry), "utf8");
-  await rename(temporary, state.path);
+  const overlay = rulingNamesOverlayPath(state.projectDirectory);
+  const toOverlay =
+    state.leaveTracked === true &&
+    (await gitTracked(state.projectDirectory, [state.path])).has(state.path);
+  const target = toOverlay ? overlay : state.path;
+  const text = registryText(registry);
+  const held = toOverlay
+    ? await readOverlay(state.projectDirectory)
+    : undefined;
+  if (held === undefined || registryText(held) !== text) {
+    await mkdir(join(target, ".."), { recursive: true });
+    const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
+    await writeFile(temporary, text, "utf8");
+    await rename(temporary, target);
+  }
+  // The registry file now holds every name the overlay did.
+  if (!toOverlay) await rm(overlay, { force: true }).catch(() => undefined);
   state.changed = false;
   return state.path;
 }

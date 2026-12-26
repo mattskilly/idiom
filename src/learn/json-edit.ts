@@ -4,7 +4,10 @@ type JsonNode =
   | { kind: "object"; start: number; end: number; entries: Entry[] }
   | { kind: "array"; start: number; end: number; items: JsonNode[] }
   | { kind: "value"; start: number; end: number };
-type Entry = { key: string; node: JsonNode };
+type Entry = { key: string; keyStart: number; node: JsonNode };
+
+/** A path into a JSON document: object keys and array indexes. */
+export type JsonPath = Array<string | number>;
 
 function parse(source: string): JsonNode {
   let index = 0;
@@ -36,11 +39,12 @@ function parse(source: string): JsonNode {
       }
       for (;;) {
         space();
+        const keyStart = index;
         const key = string();
         space();
         if (source[index] !== ":") throw new Error("expected :");
         index += 1;
-        entries.push({ key, node: value() });
+        entries.push({ key, keyStart, node: value() });
         space();
         if (source[index] === ",") {
           index += 1;
@@ -240,4 +244,145 @@ export function setJsonValue(
     cursor = cursor[key] as Record<string, unknown>;
   }
   return undefined;
+}
+
+function parsed(source: string): JsonNode | undefined {
+  try {
+    JSON.parse(source);
+    return parse(source);
+  } catch {
+    return undefined;
+  }
+}
+
+function child(
+  node: JsonNode | undefined,
+  segment: string | number,
+): JsonNode | undefined {
+  if (typeof segment === "number")
+    return node?.kind === "array" ? node.items[segment] : undefined;
+  return node?.kind === "object"
+    ? node.entries.find((entry) => entry.key === segment)?.node
+    : undefined;
+}
+
+function nodeAt(
+  root: JsonNode | undefined,
+  path: JsonPath,
+): JsonNode | undefined {
+  return path.reduce(child, root);
+}
+
+/**
+ * The shortest prefix of `path` the document does not have: the member an
+ * append or set at `path` would create. Undefined when all of it exists.
+ */
+export function firstMissingPath(
+  source: string,
+  path: JsonPath,
+): JsonPath | undefined {
+  let node = parsed(source);
+  for (const [depth, segment] of path.entries()) {
+    node = child(node, segment);
+    if (node === undefined) return path.slice(0, depth + 1);
+  }
+  return undefined;
+}
+
+/** The exact text of the value at `path`. */
+export function jsonTextAt(source: string, path: JsonPath): string | undefined {
+  const node = nodeAt(parsed(source), path);
+  return node === undefined ? undefined : source.slice(node.start, node.end);
+}
+
+/** Put raw JSON `text` where the value at `path` is, keeping all other bytes. */
+export function replaceJsonText(
+  source: string,
+  path: JsonPath,
+  text: string,
+): string | undefined {
+  const node = nodeAt(parsed(source), path);
+  if (node === undefined) return undefined;
+  const edited = source.slice(0, node.start) + text + source.slice(node.end);
+  return parsed(edited) === undefined ? undefined : edited;
+}
+
+/** Remove one member and the separator `insertMember` writes with it. */
+function removeOne(source: string, path: JsonPath): string | undefined {
+  const container = nodeAt(parsed(source), path.slice(0, -1));
+  const segment = path.at(-1);
+  if (container === undefined || container.kind === "value") return undefined;
+  const spans =
+    container.kind === "array"
+      ? container.items.map(({ start, end }) => ({ start, end }))
+      : container.entries.map(({ keyStart, node }) => ({
+          start: keyStart,
+          end: node.end,
+        }));
+  const index =
+    container.kind === "array"
+      ? segment
+      : container.entries.findIndex((entry) => entry.key === segment);
+  if (typeof index !== "number") return undefined;
+  const span = spans[index];
+  if (span === undefined) return undefined;
+  const previous = spans[index - 1];
+  const next = spans[index + 1];
+  const [from, to] =
+    previous !== undefined
+      ? [previous.end, span.end]
+      : next !== undefined
+        ? [span.start, next.start]
+        : [container.start + 1, container.end - 1];
+  const expected: unknown = JSON.parse(source);
+  const parent = path
+    .slice(0, -1)
+    .reduce<unknown>(
+      (value, key) => (value as Record<string | number, unknown>)[key],
+      expected,
+    );
+  if (Array.isArray(parent)) parent.splice(index, 1);
+  else delete (parent as Record<string, unknown>)[segment as string];
+  return verified(source.slice(0, from) + source.slice(to), expected);
+}
+
+/**
+ * Remove the object member or array item at `path`, the inverse of
+ * `appendJsonArrayItem` and `setJsonValue`: every other byte stays as written.
+ * An emptied container stays as `[]` or `{}`, unless `pruneFrom` names the
+ * member the earlier edit created; then the emptied containers from there down
+ * go too. Returns undefined when the text cannot be edited in place.
+ */
+export function removeJsonMember(
+  source: string,
+  path: JsonPath,
+  pruneFrom?: JsonPath | undefined,
+): string | undefined {
+  let edited = removeOne(source, path);
+  if (pruneFrom === undefined) return edited;
+  for (
+    let parent = path.slice(0, -1);
+    edited !== undefined &&
+    parent.length >= pruneFrom.length &&
+    isDeepStrictEqual(parent.slice(0, pruneFrom.length), pruneFrom);
+    parent = parent.slice(0, -1)
+  ) {
+    const node = nodeAt(parse(edited), parent);
+    const empty =
+      (node?.kind === "array" && node.items.length === 0) ||
+      (node?.kind === "object" && node.entries.length === 0);
+    if (!empty) break;
+    edited = removeOne(edited, parent);
+  }
+  return edited;
+}
+
+/** Remove item `index` of the array at `path`; see `removeJsonMember`. */
+export function removeJsonArrayItem(
+  source: string,
+  path: JsonPath,
+  index: number,
+  pruneFrom?: JsonPath | undefined,
+): string | undefined {
+  return removeJsonMember(source, [...path, index], pruneFrom);
 }

@@ -231,6 +231,13 @@ export const defaultWatchSteps: WatchSteps = {
           .map((flow) => `${flow.flow}: ${flow.reason ?? "failed"}`)
           .join("; "),
       };
+    const covered = result.flows.find((flow) => flow.status === "covered");
+    if (covered !== undefined)
+      return {
+        status: "covered",
+        flows: flows("covered"),
+        reason: covered.reason,
+      };
     for (const status of ["advanced", "current", "superseded"] as const)
       if (flows(status).length > 0) return { status, flows: flows(status) };
     return { status: "absent", flows: flows("absent") };

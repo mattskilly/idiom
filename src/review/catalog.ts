@@ -275,6 +275,8 @@ export async function loadReviewCatalog(options: {
    * that conflict with the local registry are left out of the catalog.
    */
   currentRunDirectory?: string | undefined;
+  /** Check's intent: persisting names never writes a file Git tracks. */
+  leaveTracked?: boolean | undefined;
 }): Promise<ReviewCatalog> {
   const projectDirectory = await findProjectDirectory(
     resolveProjectArgument(options.project, options.cwd),
@@ -311,6 +313,7 @@ export async function loadReviewCatalog(options: {
     additionalTrackerRoots: options.additionalTrackerRoots,
     isolatedRegistry: options.isolatedRegistry,
     currentRunDirectory: options.currentRunDirectory,
+    leaveTracked: options.leaveTracked,
   });
   const stale = new Set(
     (names.staleReports ?? []).map((item) => resolve(item.runDirectory)),

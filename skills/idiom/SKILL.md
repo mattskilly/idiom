@@ -23,7 +23,7 @@ Do not declare UI work complete while blocking measured or observed findings rem
 
 | Task | Read |
 | --- | --- |
-| Every invocation: tools, findings, Figma, a person's UI complaint | [references/common.md](references/common.md) |
+| Every invocation: tools, findings, Figma, a person's UI complaint or approval of a look | [references/common.md](references/common.md) |
 | `brief <request>`; before a UI ticket or spec | [references/brief.md](references/brief.md) |
 | New project: no PRODUCT.md or DESIGN.md; before building UI | [references/start.md](references/start.md) |
 | Before writing UI code | [references/build.md](references/build.md) |

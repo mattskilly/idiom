@@ -12,6 +12,11 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
+import {
+  baseCacheDirectory,
+  engineIdentity,
+} from "../src/baseline/base-cache.js";
+import { checksConfigHash } from "../src/baseline/config-hash.js";
 import { run as runCli } from "../src/cli.js";
 import type { ClusterInputs } from "../src/commands/check.js";
 import { initProject } from "../src/commands/init.js";
@@ -21,13 +26,18 @@ import { hostIdentity } from "../src/process-identity.js";
 import { resolveHtmlReport } from "../src/report/open.js";
 import { reviewHint } from "../src/report/review-hint.js";
 import { type Finding, findingSchema } from "../src/schemas/finding.js";
+import { validateProject } from "../src/validation.js";
 import {
   renderWatchEvent,
   runWatch,
   type WatchEvent,
   type WatchOptions,
 } from "../src/watch/loop.js";
-import type { GateStepResult, WatchSteps } from "../src/watch/merge.js";
+import {
+  defaultWatchSteps,
+  type GateStepResult,
+  type WatchSteps,
+} from "../src/watch/merge.js";
 import type { Merge } from "../src/watch/merges.js";
 import {
   readWatchState,
@@ -455,6 +465,44 @@ test("a watcher in another pid namespace holds watch.lock while it beats, and lo
   ]);
 });
 
+test("a merge another advance covers is recorded and shown as covered", async () => {
+  const repo = await repository();
+  await watch(repo.directory, { steps: fakeSteps([]) });
+  const merge = await repo.commit("Merge feature");
+  const { project } = await validateProject({ project: repo.directory });
+  const cache = await baseCacheDirectory(repo.directory);
+  await mkdir(cache, { recursive: true });
+  await writeFile(
+    join(cache, "advance.lock"),
+    JSON.stringify({
+      token: "holder",
+      pid: process.pid,
+      hostname: hostname(),
+      startedAt: new Date().toISOString(),
+      data: {
+        advance: {
+          commit: merge,
+          engine: engineIdentity(),
+          configHash: checksConfigHash(project.checks),
+          flows: ["site"],
+        },
+      },
+    }),
+  );
+  const events: WatchEvent[] = [];
+  const steps = fakeSteps([], {
+    prepare: async () => ({ treeProject: repo.directory }),
+    advance: defaultWatchSteps.advance,
+  });
+  await watch(repo.directory, { events, steps });
+  const line = events.map((event) => renderWatchEvent(event)).join("\n");
+  expect(line).toContain(
+    `baseline: covered (another baseline advance is covering ${merge.slice(0, 12)} (pid ${process.pid}))`,
+  );
+  // The stored state holds the outcome, and the next run reads it back.
+  await expect(watch(repo.directory, { steps })).resolves.toBeDefined();
+});
+
 test("one log line per finished merge, and the JSON form parses", async () => {
   const repo = await repository();
   await watch(repo.directory, { steps: fakeSteps([]) });
@@ -611,8 +659,10 @@ async function enableEscalations(directory: string) {
 
 const quietPass = async () => ({
   status: "read" as const,
+  autobuild: 1 as const,
   items: [],
   answered: [],
+  posted: [],
   warnings: [],
 });
 
@@ -699,6 +749,18 @@ test("escalations: one pass per loop pass, also when nothing is pending; answers
   ]);
   expect(renderWatchEvent(logged[0] as WatchEvent)).toMatch(
     /escalations: answered 1 \(booking-filter esc_1\); 0 left open/,
+  );
+  expect(
+    renderWatchEvent({
+      event: "escalations",
+      at: "2026-11-15T12:00:00.000Z",
+      answered: [],
+      posted: [{ build: "booking-filter", escalation: "bld_1-3fa9c1d2" }],
+      open: 0,
+      ignored: 0,
+    }),
+  ).toMatch(
+    /escalations: posted 1 to the build's lead \(booking-filter bld_1-3fa9c1d2\); 0 left open/,
   );
 });
 

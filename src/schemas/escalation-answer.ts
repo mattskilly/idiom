@@ -6,7 +6,7 @@ export type PrecedentKind = (typeof precedentKinds)[number];
 
 /**
  * One line of `.idiom/escalation-answers.jsonl`: an autobuild escalation
- * Idiom answered from precedent, so the director can audit and overrule it.
+ * Idiom answered (or posted guidance on) from precedent, so the director can audit and overrule it.
  */
 export const escalationAnswerSchema = z
   .object({
@@ -29,6 +29,8 @@ export const escalationAnswerSchema = z
       })
       .strict(),
     actor: z.literal("idiom"),
+    /** Posted to an Autobuild 2 build's channel; absent: sent through `ab answer`. */
+    delivery: z.literal("posted").optional(),
   })
   .strict();
 

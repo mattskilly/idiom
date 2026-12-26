@@ -16,6 +16,7 @@ import {
   suiteInclude,
   unitFiles,
 } from "./support/suite-groups.js";
+import { runForks } from "./support/test-slots.js";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -59,9 +60,12 @@ test("every discovered test selects exactly one project; new files start bounded
   expect(suiteConfig.test).not.toHaveProperty("maxWorkers");
   expect(suiteConfig.test.poolOptions.forks).toEqual({
     minForks: 1,
-    maxForks: heavyForks(suiteHost.cores, suiteHost.free),
+    maxForks: runForks(
+      heavyForks(suiteHost.cores, suiteHost.free),
+      suiteHost.slots,
+    ),
   });
-  expect(suiteConfig.test.poolOptions.forks.maxForks).toBeGreaterThanOrEqual(2);
+  expect(suiteConfig.test.poolOptions.forks.maxForks).toBeGreaterThanOrEqual(1);
   expect(suiteConfig.test.poolOptions.forks.maxForks).toBeLessThanOrEqual(6);
   expect([2, 4, 8, 11, 64].map((cores) => heavyForks(cores))).toEqual([
     2, 2, 5, 6, 6,
@@ -81,11 +85,17 @@ test("every discovered test selects exactly one project; new files start bounded
     expect(project.test.hookTimeout).toBe(60_000);
     expect(project.test).not.toHaveProperty("isolate", false);
     expect(project.test.exclude).toContain("**/.autobuild/**");
-    expect(project.test.setupFiles).toEqual([
-      "./test/support/signal-guard-setup.ts",
-      "./test/support/autobuild-env-setup.ts",
-    ]);
   }
+  // Only heavy files take a host-wide slot; the thread pool never queues.
+  const signalGuard = [
+    "./test/support/signal-guard-setup.ts",
+    "./test/support/autobuild-env-setup.ts",
+  ];
+  expect(projects[0]?.test.setupFiles).toEqual(signalGuard);
+  expect(projects[1]?.test.setupFiles).toEqual([
+    ...signalGuard,
+    "./test/support/test-slots-setup.ts",
+  ]);
   // In-file overlap (benchmark's concurrent tests, the sweep's pool) stays
   // bounded and lighter than another fork.
   expect(fileConcurrency).toBeGreaterThanOrEqual(2);
@@ -94,6 +104,8 @@ test("every discovered test selects exactly one project; new files start bounded
   expect(projects[0]?.test).not.toHaveProperty("maxConcurrency");
   expect(suiteConfig.test.globalSetup).toEqual([
     "./test/support/signal-guard-global.ts",
+    "./test/support/test-slots-global.ts",
+    "./test/support/autobuild-version-global.ts",
   ]);
 });
 

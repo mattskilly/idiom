@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rm, stat, utimes } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { formatCritiqueTimeout } from "../duration.js";
@@ -17,6 +26,14 @@ export type LockOptions = {
   pollMs?: number | undefined;
   /** What the holder is doing, recorded for whoever waits on it. */
   describe?: string | undefined;
+  /** JSON-serialisable facts about the work, recorded for a waiter to read. */
+  data?: unknown;
+  /**
+   * Called on every poll that finds a live, readable holder, before the wait
+   * can time out. A throw abandons the wait: it propagates, `work` never runs
+   * and the holder's file is left alone.
+   */
+  whileWaiting?: ((holder: LockHolder) => void | Promise<void>) | undefined;
   now?: (() => number) | undefined;
   /** Whether a PID in this host's pid namespace is still running. */
   isAlive?: ((pid: number) => boolean) | undefined;
@@ -69,11 +86,15 @@ export class LockLost extends IdiomError {
  * What `work` gets while it holds the lock: a signal that aborts (with a
  * `LockLost`) once the lock is found taken, and `assertHeld`, which re-reads
  * the file and throws `LockLost` when it no longer carries this token. Call
- * `assertHeld` right before a write the lock guards.
+ * `assertHeld` right before a write the lock guards. `waited` says whether
+ * another holder kept the lock first, and `update` replaces the recorded
+ * `data` (throwing `LockLost` when the lock was taken).
  */
 export type HeldLock = {
   signal: AbortSignal;
   assertHeld(): Promise<void>;
+  waited: boolean;
+  update(data: unknown): Promise<void>;
 };
 
 type Holder = {
@@ -84,7 +105,14 @@ type Holder = {
   startedAt: string;
   description?: string | undefined;
   heartbeatMs?: number | undefined;
+  data?: unknown;
 };
+
+/** What a waiter is told about the lock's live holder. `data` is unchecked. */
+export type LockHolder = Pick<
+  Holder,
+  "token" | "pid" | "hostname" | "startedAt" | "description" | "data"
+>;
 
 function processAlive(pid: number): boolean {
   try {
@@ -168,7 +196,9 @@ function defaultSchedule(beat: () => Promise<void>, ms: number): () => void {
  * `staleMs` (or `unverifiedStaleMs`, when it records a heartbeat); after
  * `waitMs` the wait fails loudly naming it. With `heartbeatMs`, the holder
  * refreshes the file's mtime while it works, and a waiter counts a beating
- * holder's age from its last refresh, so long work keeps its lock. Release
+ * holder's age from its last refresh, so long work keeps its lock. A holder
+ * can record `data` about its work; a waiter reads it in `whileWaiting` and
+ * may throw there to stop waiting without the lock. Release
  * removes the file only while it still carries this holder's token.
  *
  * A holder that was only paused past the stale bound may find its lock taken
@@ -192,9 +222,11 @@ export async function withFileLock<T>(
   const host = options.host ?? hostIdentity();
   const token = randomUUID();
   const started = now();
+  let waited = false;
+  let holder: Holder;
   await mkdir(dirname(path), { recursive: true });
   for (;;) {
-    const holder: Holder = {
+    holder = {
       token,
       pid: process.pid,
       hostname: hostname(),
@@ -206,6 +238,7 @@ export async function withFileLock<T>(
       ...(options.heartbeatMs === undefined
         ? {}
         : { heartbeatMs: options.heartbeatMs }),
+      ...(options.data === undefined ? {} : { data: options.data }),
     };
     try {
       const handle = await open(path, "wx");
@@ -255,10 +288,12 @@ export async function withFileLock<T>(
       }
       continue;
     }
+    if (current !== undefined) await options.whileWaiting?.(current);
     if (now() - started >= options.waitMs)
       throw new IdiomError(
         `${options.holderLabel ?? "another Idiom process"} holds ${path} (${describeHolder(current)}); waited ${formatCritiqueTimeout(options.waitMs)}`,
       );
+    waited = true;
     await sleep(Math.max(1, Math.min(pollMs, options.waitMs)));
   }
   let cancel: (() => void) | undefined;
@@ -281,6 +316,18 @@ export async function withFileLock<T>(
     // Unknown counts as held, as a missed beat does.
     if (typeof state === "object") throw markLost(state.lost);
   };
+  const update = async (data: unknown) => {
+    await assertHeld();
+    // Renamed into place, so a waiter never reads a half-written file.
+    const next = `${path}.${token}.tmp`;
+    try {
+      await writeFile(next, `${JSON.stringify({ ...holder, data })}\n`);
+      await rename(next, path);
+    } catch (error) {
+      await rm(next, { force: true });
+      throw error;
+    }
+  };
   if (options.heartbeatMs !== undefined) {
     const beat = async () => {
       if (lost !== undefined || released) return;
@@ -301,7 +348,12 @@ export async function withFileLock<T>(
     cancel = (options.schedule ?? defaultSchedule)(beat, options.heartbeatMs);
   }
   try {
-    return await work({ signal: controller.signal, assertHeld });
+    return await work({
+      signal: controller.signal,
+      assertHeld,
+      waited,
+      update,
+    });
   } finally {
     released = true;
     cancel?.();

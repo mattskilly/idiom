@@ -424,6 +424,14 @@ async function recordedStatus(directory: string): Promise<unknown> {
   }
 }
 /**
+ * `isCompleteRun` for read-only callers: it judges the recorded status and
+ * never seals a run whose process is gone.
+ */
+export async function isRecordedComplete(directory: string): Promise<boolean> {
+  const status = await recordedStatus(directory);
+  return status === undefined || status === "complete";
+}
+/**
  * Legacy runs without a status are complete. A malformed record without a
  * status reaches its reader, which reports it as invalid; any recorded status
  * other than `complete` is never consumed as evidence.

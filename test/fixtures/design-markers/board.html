@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Create page board</title>
+    <link rel="stylesheet" href="kit.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Create page</h1>
+      <x-import id="replaced" component-from-global-scope="Kit.Button" variant="neutral" size="icon-sm" aria-label="Add a reference file"></x-import>
+      <x-import id="wrapped" component-from-global-scope="Kit.Button" variant="primary" size="md">Continue</x-import>
+      <x-import component-from-global-scope="Kit.Badge" variant="info">Beta</x-import>
+      <x-import id="moved" component-from-global-scope="Kit.Link">Read the guide</x-import>
+      <footer></footer>
+    </main>
+    <script>
+      const control = (tag, text, label) => {
+        const element = document.createElement(tag);
+        element.textContent = text;
+        if (label) element.setAttribute("aria-label", label);
+        return element;
+      };
+      const find = (id) => document.getElementById(id);
+      const replaced = find("replaced");
+      // The attribute is there before any board script runs.
+      document.body.dataset.tagged = String(
+        replaced.hasAttribute("data-idiom-component"),
+      );
+      replaced.replaceWith(
+        control("button", "+", replaced.getAttribute("aria-label")),
+      );
+      const wrapper = document.createElement("div");
+      find("wrapped").replaceWith(wrapper);
+      setTimeout(() => wrapper.append(control("button", "Continue")), 0);
+      // Removed, then drawn elsewhere: nothing says the two belong together.
+      find("moved").remove();
+      document.querySelector("footer").append(control("p", "Read the guide"));
+    </script>
+  </body>
+</html>

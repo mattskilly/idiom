@@ -23,6 +23,7 @@ import {
   acknowledgementLines,
   renderBaselineComparison,
 } from "../baseline/render.js";
+import { pixelBaselineDirectory } from "../baseline/store.js";
 import {
   type BaselineComparisonSummary,
   displayPath,
@@ -44,10 +45,12 @@ import type { RunRecord } from "../capture/run-record.js";
 import type { CaptureScope } from "../capture/scope.js";
 import { type CheckTiming, checkTiming } from "../capture/timings.js";
 import type { ProductionBuild } from "../capture/types.js";
+import { gitTracked } from "../changed/tracked.js";
 import type { PaintedCoverageReport } from "../checks/painted.js";
 import { projectChecksConfig } from "../checks/project-config.js";
 import { isUnjudgedFailure } from "../checks/types.js";
 import { briefCoverageLines } from "../coverage/briefs.js";
+import { designCoverageLine } from "../coverage/design.js";
 import {
   PROBE_DEPENDENT_RULES,
   type ProbeRetry,
@@ -107,6 +110,7 @@ import {
   stressSelectionFor,
 } from "../stress/select.js";
 import { surfaceKindCountsLine } from "../surface-kind.js";
+import type { TestedCommit } from "./check-tested.js";
 
 export type { CheckGroup } from "../review/summary.js";
 
@@ -130,6 +134,14 @@ import { type ValidationResult, validateProject } from "../validation.js";
 import { deterministicFingerprintSet } from "../verify/evaluate.js";
 
 export type CheckSummary = PaintedCoverageReport & {
+  /** The CLI's checks only: the commit tested and its distance from the base. */
+  run?:
+    | {
+        tested: TestedCommit;
+        /** How many states were compared with a design. */
+        design?: import("../coverage/design.js").DesignCoverage | undefined;
+      }
+    | undefined;
   decisionNeeded?: PendingDecision[] | undefined;
   decisionQuestion?: string | undefined;
   humanFound?: HumanFoundSummary | undefined;
@@ -384,6 +396,8 @@ export type CheckOptions = {
   salvageInterrupted?: boolean | undefined;
   /** Nightly's checkout record, written to each tuple's metadata.json. */
   checkout?: import("../nightly/checkout.js").CheckoutRecord | undefined;
+  /** The commit `idiom check` resolved once, before any capture. */
+  tested?: TestedCommit | undefined;
   /**
    * `--stress`: the configured profiles (every one by default); a profile
    * name runs that one. Unset, `checks.stress.gate` decides.
@@ -440,6 +454,19 @@ export type CheckOptions = {
   isolatedRegistry?: boolean | undefined;
   dependencies?: ReviewDependencies | undefined;
 };
+
+/** Whether recording this flow's baseline would write a file Git tracks. */
+async function baselineTracked(
+  validated: ValidationResult,
+  flow: string,
+  path: string,
+): Promise<boolean> {
+  const tracked = await gitTracked(
+    validated.stateProjectDirectory ?? validated.projectDirectory,
+    [path, pixelBaselineDirectory(dirname(path), flow)],
+  );
+  return tracked.size > 0;
+}
 
 export async function checkCommand(
   options: CheckOptions,
@@ -569,6 +596,9 @@ export async function checkWithReview(
       if (bootstrapBaseline === false) {
         recordedMode = false;
         baselineNotApplied = `baseline not applied: no reachable recorded baseline; changed checks never initialize one${rebase === undefined ? "" : `; Fix: ${rebase}`}`;
+      } else if (await baselineTracked(validated, flow.id, path)) {
+        recordedMode = false;
+        baselineNotApplied = `baseline not applied: ${displayPath(options.cwd ?? process.cwd(), path)} is tracked by Git and has no record reachable from HEAD, and check never changes a tracked baseline; Fix: ${rebase ?? `run idiom baseline record ${flow.id} on a clean committed tree and commit it`}`;
       } else
         bootstrap = {
           validated,
@@ -689,6 +719,7 @@ export async function checkWithReview(
         }
       : {}),
     deterministicOnly: true,
+    leaveTracked: true,
     includeIssueRankingContext: true,
     ...(advisory === true ? { advisory: true } : {}),
     ...(materializeAllDeterministic === true
@@ -871,6 +902,7 @@ export async function checkWithReview(
       acknowledgementLapses: result.acknowledgementLapses,
     };
   }
+  if (result.tested !== undefined) summary.run = { tested: result.tested };
   summary.interactionContract = result.interactionContract;
   // A fallback record sits behind the base: intervening merged changes would
   // read as this build's, so only a true before record is compared.
@@ -1013,6 +1045,9 @@ export async function checkWithReview(
   if (stressed !== undefined) summary.stress = stressed;
   summary.timings = result.timings;
   summary.coverage = result.reportCoverage;
+  const design = result.reportCoverage?.designCoverage;
+  if (summary.run !== undefined && design !== undefined)
+    summary.run.design = design;
   const reach = result.reportCoverage?.probeCoverage?.reach;
   if (reach !== undefined) summary.probeCoverage = reach;
   if (probeRetry !== undefined) summary.probeRetry = probeRetry;
@@ -1048,6 +1083,7 @@ export async function checkWithReview(
       rootCauses,
       issueScores,
       isolatedRegistry: options.isolatedRegistry,
+      leaveTracked: true,
       selection: { policy: "current-run", records },
     });
   }
@@ -1366,7 +1402,10 @@ function renderCheckSummaryBody(
       : `Automatically recorded baseline at ${summary.baselineRecorded.commit.slice(0, 12)} → ${summary.baselineRecorded.path}. Commit this file${summary.baselineRecorded.pixelCount > 0 ? ` and ${summary.baselineRecorded.pixelDirectory}` : ""}. Use idiom baseline accept ${summary.flow} after intentional changes.\n`;
   let covered = withBriefCoverage(
     withProbeCoverage(
-      withStateCoverage(output, summary.coverage?.stateCoverage),
+      withStateCoverage(
+        withDesignCoverage(output, summary.coverage),
+        summary.coverage?.stateCoverage,
+      ),
       summary.coverage,
       options.probeCoverageLine !== false,
     ),
@@ -1467,6 +1506,20 @@ function withProbeCoverage(
   if (last.startsWith("Full report: "))
     return `${[...lines.slice(0, -1), ...block, last].join("\n")}\n`;
   return `${[...lines, ...block].join("\n")}\n`;
+}
+
+/** Printed with or without findings: a clean exit is no match without it. */
+function withDesignCoverage(
+  output: string,
+  coverage: CheckSummary["coverage"],
+): string {
+  if (coverage?.designCoverage === undefined) return output;
+  const line = `design: ${designCoverageLine(coverage.designCoverage)}`;
+  const lines = output.replace(/\n$/, "").split("\n");
+  const last = lines.at(-1) ?? "";
+  if (last.startsWith("Full report: "))
+    return `${[...lines.slice(0, -1), line, last].join("\n")}\n`;
+  return `${[...lines, line].join("\n")}\n`;
 }
 
 /** Which decided briefs were checked; placed like the state coverage line. */

@@ -248,9 +248,10 @@ export async function commitApproval(
  * any failure every placed crop put back so the store is byte-for-byte as it
  * was. `hooks.afterCrop` counts crops across the whole batch.
  *
- * With `replaceAllIn`, the batch is a new `idiom approve --all` set for that
- * state: earlier `--all` approvals there that the batch does not hold are
- * removed with their crops and returned in `removed`. Single approvals are
+ * With `removeAll`, earlier `idiom approve --all` approvals in that state
+ * whose target is listed and that the batch does not hold are removed with
+ * their crops and returned in `removed`. The caller decides which are gone;
+ * the store never infers it from what the batch holds. Single approvals are
  * never removed, and one the batch re-approves stays single.
  */
 export async function commitApprovals(
@@ -259,7 +260,9 @@ export async function commitApprovals(
   incoming: readonly ApprovedControl[],
   stagedDirectory: string,
   hooks: { afterCrop?: (index: number) => void | Promise<void> } = {},
-  options: { replaceAllIn?: string | undefined } = {},
+  options: {
+    removeAll?: { state: string; targets: readonly string[] } | undefined;
+  } = {},
 ): Promise<{ file: string; replaced: number; removed: ApprovedControl[] }> {
   const { path, file } = await loadFlow(stateDirectory, flow);
   const key = (control: ApprovedControl) =>
@@ -269,13 +272,16 @@ export async function commitApprovals(
   const single = new Set(
     previous.filter((entry) => entry.source === undefined).map(key),
   );
+  const { removeAll } = options;
+  const removing = new Set(removeAll?.targets);
   const removed =
-    options.replaceAllIn === undefined
+    removeAll === undefined
       ? []
       : file.controls.filter(
           (entry) =>
-            entry.state === options.replaceAllIn &&
+            entry.state === removeAll.state &&
             entry.source === "all" &&
+            removing.has(entry.target) &&
             !keys.has(key(entry)),
         );
   const dropped = new Set(removed);

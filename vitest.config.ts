@@ -9,6 +9,7 @@ import {
   suiteNames,
   unitFiles,
 } from "./test/support/suite-groups.js";
+import { runForks, slotBudget } from "./test/support/test-slots.js";
 
 // Vitest's 5s default per-test timeout fails sub-second unit tests when a
 // shared verify host is saturated. Browser suites close Chromium in afterAll;
@@ -23,14 +24,22 @@ const signalGuard = [
   "./test/support/autobuild-env-setup.ts",
 ];
 
-// Sampled once when the config loads, so the fork cap reflects the cores a
-// sibling suite or build has left free rather than the machine's core count.
-export const suiteHost = { cores: availableParallelism(), free: freeCores() };
+// Free cores are sampled once when the config loads and only size this run's
+// forks. What bounds heavy files across every suite on the host is the shared
+// slot budget (`slots`, test/support/test-slots.ts; IDIOM_TEST_SLOTS, 0 = off).
+export const suiteHost = {
+  cores: availableParallelism(),
+  free: freeCores(),
+  slots: slotBudget(process.env, availableParallelism()),
+};
 
 // One run, two pools. Reviewed pure unit files (test/support/suite-groups.ts)
 // use Vitest's normal thread parallelism. Every other file, including any new
 // one, starts Chromium, a built CLI, a fixture server or a child Idiom process
-// and shares a bounded set of forks sized to the free cores (heavyForks).
+// and shares a bounded set of forks sized to the free cores (heavyForks), never
+// more than the host slot budget. Each heavy file also takes one host-wide
+// slot before it starts (test-slots-setup.ts), so suites started together
+// queue for slots instead of each taking the machine.
 // Vitest 3 reads pool capacities from the root only, which is why the cap is
 // here rather than on the heavy project. The duration reporter fails a run
 // when a heavy file exceeds its time budget (fileBudgetSeconds, slowFiles);
@@ -39,12 +48,19 @@ export const suiteHost = { cores: availableParallelism(), free: freeCores() };
 // phase scratch under .ab/, which can contain standalone Playwright specs.
 export const suiteConfig = {
   test: {
-    globalSetup: ["./test/support/signal-guard-global.ts"],
+    globalSetup: [
+      "./test/support/signal-guard-global.ts",
+      "./test/support/test-slots-global.ts",
+      "./test/support/autobuild-version-global.ts",
+    ],
     reporters: ["default", "./test/support/duration-reporter.ts"],
     poolOptions: {
       forks: {
         minForks: 1,
-        maxForks: heavyForks(suiteHost.cores, suiteHost.free),
+        maxForks: runForks(
+          heavyForks(suiteHost.cores, suiteHost.free),
+          suiteHost.slots,
+        ),
       },
     },
     projects: [
@@ -69,7 +85,7 @@ export const suiteConfig = {
           environment: "node",
           include: suiteInclude,
           exclude: [...suiteExclude, ...unitFiles],
-          setupFiles: signalGuard,
+          setupFiles: [...signalGuard, "./test/support/test-slots-setup.ts"],
           // Bounds tests a heavy file marks concurrent (fileConcurrency).
           maxConcurrency: fileConcurrency,
           // Unattended runs never file into this repo's real tracker, and

@@ -137,6 +137,7 @@ export const deterministicCheckIds = [
   "row-align",
   "oversized-control",
   "approved-look",
+  "sibling-affordance",
 ] as const;
 
 export type DeterministicCheckId = (typeof deterministicCheckIds)[number];
@@ -546,6 +547,21 @@ export type ElementSignals = {
    * `::file-selector-button`). Absent in older captures.
    */
   nativeControl?: NativeControlSignal | undefined;
+  /**
+   * Native checkbox, radio and option only: the live checked or selected
+   * state, as the ARIA state it stands for. Absent in older captures.
+   */
+  nativeState?: NativeStateSignal | undefined;
+  /**
+   * A disabled primary action, which `paint.primaryAction` leaves out. Absent
+   * otherwise, and in older captures.
+   */
+  disabledPrimary?: true | undefined;
+};
+
+export type NativeStateSignal = {
+  name: "aria-checked" | "aria-selected";
+  value: "true" | "false" | "mixed";
 };
 
 export type NativeControlSignal = {
@@ -1658,6 +1674,26 @@ export type OversizedControlObservation = {
   siblingMedian?: number | undefined;
 };
 
+/** The kind of interactive control a sibling-affordance action is. */
+export type SiblingActionKind = "link" | "button" | "field" | "toggle";
+
+/** One eligible sibling of a sibling-affordance group. */
+export type SiblingAffordanceSibling = {
+  selector: string;
+  /** 0-based index among the group's eligible siblings, in document order. */
+  index: number;
+  /** The sibling's own heading text (or short own text); empty when none. */
+  label: string;
+  /** Its controls' names with the label stripped, in document order. */
+  actions: Array<{ name: string; kind: SiblingActionKind }>;
+};
+
+/** Repeated sibling sections or rows and the named controls each holds. */
+export type SiblingAffordanceObservation = {
+  parent: string;
+  siblings: SiblingAffordanceSibling[];
+};
+
 /** Text partly covered by an opaque element painted above it. */
 export type TextOcclusionObservation = {
   text: string;
@@ -1903,6 +1939,28 @@ export type ObservedElementV2 = ObservedElement & {
   stableIslandPath: string;
   relativeRect: Rect;
   styles: ExpandedObservedStyles;
+  /** The `design.appComponents` entries this element is marked as. */
+  components?: AppComponentMark[] | undefined;
+  /** What a visible control or group shows; absent for anything else. */
+  control?: ObservedControlFacts | undefined;
+};
+
+/** The facts `design-drift` compares between a board's control and the app's. */
+export type ObservedControlFacts = {
+  /** Accessible name; empty when it has none. */
+  name: string;
+  tooltip?: string | undefined;
+  /** The one graphic's name, whether or not the control also shows text. */
+  icon?: string | undefined;
+  iconSize?: { width: number; height: number } | undefined;
+  /** Graphics drawn; absent for groups and native fields. */
+  graphics?: number | undefined;
+};
+
+export type AppComponentMark = {
+  name: string;
+  variant?: string | undefined;
+  size?: string | undefined;
 };
 
 /** An `<img>` as the page holds it after a short decode wait. */
@@ -2297,6 +2355,10 @@ export type ObservationArtifactV2 = Omit<
     | import("../capture/rendered-surface.js").RenderedSurface
     | undefined;
   components?: ComponentObservation[] | undefined;
+  /** The `design.appComponents` names looked for; absent when none were. */
+  componentSignatures?: string[] | undefined;
+  /** Controls' facts were read; absent in older captures. */
+  controlFacts?: true | undefined;
   spacingTargets?: SpacingTargetObservation[] | undefined;
   invariants?: InvariantObservation[] | undefined;
   shellVisibility?: ShellVisibilityObservation | undefined;
@@ -2378,6 +2440,8 @@ export type ObservationArtifactV2 = Omit<
   rowAligns?: GeometryScan<RowAlignObservation> | undefined;
   /** Absent in captures that predate the oversized-control scan (or when disabled). */
   oversizedControls?: GeometryScan<OversizedControlObservation> | undefined;
+  /** Absent in captures that predate the sibling-affordance scan (or when disabled). */
+  siblingAffordances?: GeometryScan<SiblingAffordanceObservation> | undefined;
   /** Absent in captures that predate the text-occlusion pass (or when disabled). */
   textOcclusions?: TextOcclusionObservation[] | undefined;
   /** Absent when the scrollbar measurement did not run (older, Electron, disabled). */
@@ -2681,6 +2745,7 @@ export type ChecksConfig = {
   raggedRow?: { enabled: boolean } | undefined;
   rowAlign?: { enabled: boolean; tolerance: number } | undefined;
   oversizedControl?: { enabled: boolean; maxHeight: number } | undefined;
+  siblingAffordance?: { enabled: boolean; minShare: number } | undefined;
   textOcclusion?: { enabled: boolean } | undefined;
   controlGap?:
     | {
@@ -2718,6 +2783,8 @@ export type ChecksConfig = {
   layoutShift?: { enabled: boolean; max: number } | undefined;
   interactionShift?: { enabled: boolean; minDistance: number } | undefined;
   designDrift?: DesignDriftConfig | undefined;
+  /** How the app marks the components a design board names. */
+  appComponents?: import("../schemas/design.js").AppComponents | undefined;
   approvedLook?: ApprovedLookConfig | undefined;
   /** The committed approved looks (`.idiom/approved/`); undefined judges none. */
   approvedLooks?: ApprovedFile[] | undefined;

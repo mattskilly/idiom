@@ -1,7 +1,7 @@
 /**
  * Where the build gate is wired and what command it really runs: the
- * Autobuild `idiom-check` step and any GitHub workflow using the Idiom
- * Action. A wired command that is not the Idiom CLI is a wrapper, probed by
+ * Autobuild `idiom-check` step (on Autobuild 2, the `[verify].commands`
+ * entry) and any GitHub workflow using the Idiom Action. A wired command that is not the Idiom CLI is a wrapper, probed by
  * running it with `check --gate --plan-only`.
  */
 import { spawn } from "node:child_process";
@@ -9,6 +9,11 @@ import { access, lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { parse, type TomlTable, type TomlValue } from "smol-toml";
+import {
+  autobuildKeySchema,
+  PERSONAL_CONFIG,
+  SHARED_CONFIG,
+} from "../autobuild/schema.js";
 import { verifyStepNames } from "../autobuild/wiring.js";
 
 export type GateCommandClass = {
@@ -21,7 +26,7 @@ export type GateCommandClass = {
 
 export type GateWiringSource = GateCommandClass & {
   source: "autobuild" | "github-action";
-  /** autobuild.toml, or the workflow file. */
+  /** The Autobuild config, or the workflow file. */
   path: string;
   /** Verbatim: the wired command, or the workflow's `uses:` line. */
   command: string;
@@ -32,11 +37,15 @@ export type GateWiringSource = GateCommandClass & {
   /** Autobuild: `[verify.idiom-check].kind` and `.skill`. */
   stepKind?: string | undefined;
   skill?: string | undefined;
+  /** Set when the command is a `[verify].commands` entry (Autobuild 2). */
+  schema?: "2.x" | undefined;
 };
 
 export type GateWiring = {
-  /** The directory holding autobuild.toml (or .git): where commands run. */
+  /** The directory holding the Autobuild config (or .git): where commands run. */
   root: string;
+  /** An Autobuild 2 config: its path, wired or not. */
+  autobuild2?: { path: string } | undefined;
   sources: GateWiringSource[];
   problems: string[];
 };
@@ -123,6 +132,42 @@ export function classifyGateCommand(command: string): GateCommandClass {
   return { resolves: "wrapper", runsGate: passesGate(words), label };
 }
 
+/**
+ * The commands `ab verify` runs, and the one that runs the gate, if any.
+ * `commands` wins over the single `command` form, as in Autobuild. Throws on a
+ * shape Autobuild 2 does not read.
+ */
+export function readAutobuild2Gate(document: TomlTable): {
+  entries: string[];
+  /** The commands come from `[verify].command`. */
+  single: boolean;
+  gate?: string;
+} {
+  const { verify } = document;
+  if (verify !== undefined && !isTable(verify))
+    throw new Error("[verify] is not a table");
+  const { commands, command } = verify ?? {};
+  let entries: string[] = [];
+  if (commands !== undefined) {
+    if (
+      !Array.isArray(commands) ||
+      !commands.every((entry): entry is string => typeof entry === "string")
+    )
+      throw new Error("[verify].commands is not a list of shell commands");
+    entries = commands;
+  } else if (command !== undefined) {
+    if (typeof command !== "string")
+      throw new Error("[verify].command is not a shell command");
+    entries = [command];
+  }
+  const gate = entries.find((entry) => classifyGateCommand(entry).runsGate);
+  return {
+    entries,
+    single: commands === undefined && command !== undefined,
+    ...(gate === undefined ? {} : { gate }),
+  };
+}
+
 /** The wired command, asked for the gate's plan only. */
 export function wrapperProbeCommand(command: string): string {
   const trimmed = command.trim();
@@ -140,12 +185,13 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** The nearest ancestor holding autobuild.toml or .git; else the start. */
+/** The nearest ancestor holding an Autobuild config or .git; else the start. */
 export async function gateRoot(start: string): Promise<string> {
   let current = start;
   while (true) {
     if (
-      (await exists(join(current, "autobuild.toml"))) ||
+      (await exists(join(current, SHARED_CONFIG))) ||
+      (await exists(join(current, PERSONAL_CONFIG))) ||
       (await exists(join(current, ".git")))
     )
       return current;
@@ -158,15 +204,51 @@ export async function gateRoot(start: string): Promise<string> {
 const firstLine = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).split("\n")[0];
 
-async function autobuildSource(
-  root: string,
-): Promise<{ source?: GateWiringSource; problem?: string }> {
-  let text: string;
+function autobuild2Source(text: string, path: string) {
+  const autobuild2 = { path };
+  let document: TomlTable;
   try {
-    text = await readFile(join(root, "autobuild.toml"), "utf8");
-  } catch {
-    return {};
+    document = parse(text);
+  } catch (error) {
+    return {
+      autobuild2,
+      problem: `${path} does not parse: ${firstLine(error)}`,
+    };
   }
+  try {
+    const { gate } = readAutobuild2Gate(document);
+    if (gate === undefined) return { autobuild2 };
+    return {
+      autobuild2,
+      source: {
+        source: "autobuild" as const,
+        path,
+        command: gate,
+        ...classifyGateCommand(gate),
+        schema: "2.x" as const,
+      },
+    };
+  } catch (error) {
+    return { autobuild2, problem: `${path}: ${firstLine(error)}` };
+  }
+}
+
+async function autobuildSource(root: string): Promise<{
+  source?: GateWiringSource;
+  problem?: string;
+  autobuild2?: { path: string };
+}> {
+  const read = (path: string) =>
+    readFile(join(root, path), "utf8").catch(() => undefined);
+  const shared = await read(SHARED_CONFIG);
+  const text = shared ?? (await read(PERSONAL_CONFIG));
+  if (text === undefined) return {};
+  // Decided by location and keys: this path starts no version probe.
+  if (shared === undefined || autobuildKeySchema(text) === "2.x")
+    return autobuild2Source(
+      text,
+      shared === undefined ? PERSONAL_CONFIG : SHARED_CONFIG,
+    );
   let document: TomlTable;
   try {
     document = parse(text);
@@ -251,6 +333,9 @@ export async function readGateWiring(start: string): Promise<GateWiring> {
   const autobuild = await autobuildSource(root);
   return {
     root,
+    ...(autobuild.autobuild2 === undefined
+      ? {}
+      : { autobuild2: autobuild.autobuild2 }),
     sources: [
       ...(autobuild.source === undefined ? [] : [autobuild.source]),
       ...(await actionSources(root)),

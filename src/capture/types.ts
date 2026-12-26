@@ -143,6 +143,8 @@ export type TupleCapture = {
   endedAt: string;
   /** A development-server sign seen on the page; absent when none or not checked. */
   devServer?: import("./dev-server.js").DevServerSign | undefined;
+  /** A design board's control facts, when the tuple asked for them. */
+  designControls?: import("../design/controls.js").DesignControls | undefined;
 };
 
 export type TupleFailureStage =
@@ -274,6 +276,10 @@ export type BrowserTuple = CaptureHooks & {
   filmstripBudget?: import("./filmstrips.js").FilmstripBudget | undefined;
   filmstripRequests?: FilmstripRequest[] | undefined;
   designReference?: import("../design/source.js").DesignSource | undefined;
+  /** Run on the design page after navigation; separate from the state's steps. */
+  designSteps?: import("../schemas/web-step.js").WebStep[] | undefined;
+  /** Read the board's control facts (`idiom design show`). */
+  designControls?: true | undefined;
   shell?: string | undefined;
   /** Reuse an equal-layout screenshot while collecting this tuple's own evidence. */
   reuseScreenshot?: Buffer | undefined;

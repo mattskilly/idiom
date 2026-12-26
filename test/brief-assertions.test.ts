@@ -487,13 +487,28 @@ describe("project config, context and learn", () => {
       target: { selector: ".drawer-item" },
     });
 
-    // Already declared: nothing measurable is left, so it becomes a ruling.
+    // Already declared: nothing measurable is left, so it is an observation
+    // that carries the brief, or with --ruling a ruling that names it.
     await writeFile(join(project, "DESIGN.md"), "# Design\n");
+    const observation =
+      "flag per-item controls that materially increase a repeated item's size";
+    expect(
+      await learnCommand({
+        project,
+        fromBrief: "pinned-group",
+        observation,
+        yes: true,
+      }),
+    ).toMatchObject({
+      recorded: true,
+      kind: "observation",
+      entry: { brief: "pinned-group" },
+    });
     const ruling = await learnCommand({
       project,
       fromBrief: "pinned-group",
-      observation:
-        "flag per-item controls that materially increase a repeated item's size",
+      observation,
+      ruling: true,
       yes: true,
       dependencies: { gitTopology: noTopology },
     });

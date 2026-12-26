@@ -25,6 +25,7 @@ import type {
   WiringDependencies,
   WiringDetection,
 } from "../src/wiring/types.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -315,4 +316,10 @@ test("--advance-baseline conflicts with --skip-wiring github and with --validate
     ),
   ).not.toBe(0);
   expect(validate.join("")).toContain("cannot be combined with --validate");
+});
+
+test("an Autobuild 2 config is refused", () => {
+  expect(() => planBaselineFinalize(AUTOBUILD_2_CONFIG)).toThrow(
+    "The baseline finalize step has no Autobuild 2 form",
+  );
 });

@@ -982,6 +982,14 @@ const signalsSchema = z
       })
       .strict()
       .optional(),
+    nativeState: z
+      .object({
+        name: z.enum(["aria-checked", "aria-selected"]),
+        value: z.enum(["true", "false", "mixed"]),
+      })
+      .strict()
+      .optional(),
+    disabledPrimary: z.literal(true).optional(),
   })
   .strict();
 
@@ -1924,6 +1932,34 @@ const rowAlignSchema = z
   })
   .strict();
 
+const siblingAffordanceSchema = z
+  .object({
+    parent: z.string().min(1),
+    siblings: z
+      .array(
+        z
+          .object({
+            selector: z.string().min(1),
+            index: z.number().int().min(0),
+            label: z.string().max(80),
+            actions: z
+              .array(
+                z
+                  .object({
+                    name: z.string().min(1).max(40),
+                    kind: z.enum(["link", "button", "field", "toggle"]),
+                  })
+                  .strict(),
+              )
+              .max(12),
+          })
+          .strict(),
+      )
+      .min(4)
+      .max(40),
+  })
+  .strict();
+
 const oversizedControlSchema = z
   .object({
     selector: z.string().min(1),
@@ -2188,6 +2224,30 @@ const elementV2Schema = elementSchema.extend({
   stableIslandPath: z.string().min(1),
   relativeRect: rectSchema,
   styles: expandedStylesSchema,
+  components: z
+    .array(
+      z
+        .object({
+          name: z.string().min(1),
+          variant: z.string().optional(),
+          size: z.string().optional(),
+        })
+        .strict(),
+    )
+    .optional(),
+  control: z
+    .object({
+      name: z.string(),
+      tooltip: z.string().optional(),
+      icon: z.string().optional(),
+      iconSize: z
+        .object({ width: z.number(), height: z.number() })
+        .strict()
+        .optional(),
+      graphics: z.number().int().min(0).optional(),
+    })
+    .strict()
+    .optional(),
 });
 
 const headingSchema = z
@@ -2613,6 +2673,8 @@ const observationArtifactV2Schema = z
       .strict()
       .optional(),
     elements: z.array(elementV2Schema),
+    componentSignatures: z.array(z.string().min(1)).optional(),
+    controlFacts: z.literal(true).optional(),
     maskMembership: z.array(
       z
         .object({
@@ -2746,6 +2808,7 @@ const observationArtifactV2Schema = z
     raggedRows: boundedScan(raggedRowSchema, 50).optional(),
     rowAligns: boundedScan(rowAlignSchema, 50).optional(),
     oversizedControls: boundedScan(oversizedControlSchema, 100).optional(),
+    siblingAffordances: boundedScan(siblingAffordanceSchema, 50).optional(),
     textOcclusions: z.array(textOcclusionSchema).max(50).optional(),
     rowOrnaments: z.array(rowOrnamentSchema).max(100).optional(),
     glyphOverlaps: z.array(glyphOverlapSchema).max(50).optional(),

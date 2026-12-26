@@ -371,6 +371,7 @@ test("CLI: a stub ab on PATH answers the two settled escalations; --json and --h
   expect(
     payload.answered.map((record: { build: string }) => record.build),
   ).toEqual(["booking-filter", "confirm-footer"]);
+  expect(payload.posted).toEqual([]);
   expect(payload.escalations).toHaveLength(5);
   const sent = (await readFile(stub.answers, "utf8"))
     .trim()

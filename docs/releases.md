@@ -9,9 +9,27 @@ Start from a clean `main` checkout with the intended release commit integrated, 
 ```sh
 bun run release:prepare <version> --dry-run   # print the diff, write nothing
 bun run release:prepare <version>
+bun run release:prepare --check [version]     # only the release docs check
 ```
 
-It makes every source-commit edit below, deterministically: it bumps the version in every file listed here (and only those, failing with the file named when one has no old version to replace), advances the smoke pair and the Done-when `X`, moves the Unreleased notes in `CHANGELOG.md` and `docs/upgrading.md` (keeping `### Interface` and blank lines), advances the release count and newest version in `test/skill-pristine.test.ts`, then runs `contract:update` (failing when the interface snapshot changed since the previous tag and `## [Unreleased]` has no `### Interface` section), `shrinkwrap`, the skill-history catalog, `generate:skill`, `check:plugins` and the release-ancestor check below. It prints a summary and the files changed, and commits nothing: review the diff, do the judgment items by hand (the upgrading subsection lists everything, and the site and README pass), then commit the source commit. `--date YYYY-MM-DD` overrides today's date; `--no-fetch` skips `git fetch origin release` when offline.
+It makes every source-commit edit below, deterministically: it bumps the version in every file listed here (and only those, failing with the file named when one has no old version to replace), advances the smoke pair and the Done-when `X`, moves the Unreleased notes in `CHANGELOG.md` and `docs/upgrading.md` (keeping `### Interface` and blank lines), advances the release count and newest version in `test/skill-pristine.test.ts`, then runs `contract:update` (failing when the interface snapshot changed since the previous tag and `## [Unreleased]` has no `### Interface` section), `shrinkwrap`, the skill-history catalog, `generate:skill`, `check:plugins` and the release-ancestor check below. It prints a summary and the files changed, and commits nothing: review the diff, do the judgment items by hand (the upgrading subsection lists everything, and the site and README pass for wording, changed defaults, and that nothing unreleased is claimed), then commit the source commit. `--date YYYY-MM-DD` overrides today's date; `--no-fetch` skips `git fetch origin release` when offline.
+
+Before any edit is written (and in `--dry-run` too) it checks the docs against the release's changelog section, and fails, having written nothing, with each missing item and its file. An item is new when the section names it in backticks, the committed interface snapshot (`test/contract/interface.json`) has it, and the previous release's snapshot does not, so a bug-fix note naming an old rule asks for nothing. Three parts:
+
+- **Reference docs.** Every new command (`idiom <cmd>`) and flag (`--flag`) is in `docs/commands.md`, every new rule id has its `` ### `id` `` heading in `docs/rules.md`, and every new MCP tool (`idiom_*`) is in `docs/mcp.md`.
+- **Hand-written mention.** Every new command, rule and MCP tool (flags excepted) is mentioned at least once in `README.md`, `site/index.html` or a `site/docs/*.md` page, or is listed with a reason in a `release-docs-skip` comment in the changelog section. The comment stays out of the rendered release notes:
+
+  ```md
+  <!-- release-docs-skip
+  - `idiom hook`: plumbing the plugin calls; nobody types it
+  - `row-align`: covered by the rules reference; no headline
+  -->
+  ```
+
+  One `` - `item`: reason `` per line; an entry with no reason, or a line that does not parse, fails. Skips never excuse the reference docs.
+- **Counts.** Every prose count of MCP tools ("thirty tools", "30 MCP tools") or measured checks ("more than 60 measured checks") in `README.md`, `docs/commands.md`, `docs/mcp.md`, `site/index.html` and `site/docs/*.md` agrees with the registered tools and the rules in `docs/rules.md`. This part runs on every release, whatever the changelog says.
+
+After fixing the docs, `bun run release:prepare --check` reruns the check alone on `## [Unreleased]` (or `--check <version>` on a released section, reading the tag before it). It needs no clean worktree and fetches nothing, but the previous release's tag must be local.
 
 The manual reference (what the command does, and what to check by hand) follows. Move the candidate's user-visible changes from `## [Unreleased]` into a new `## [v<version>] - YYYY-MM-DD` section in `CHANGELOG.md`. Choose a semantic version and make these values agree:
 
@@ -37,9 +55,9 @@ The manual reference (what the command does, and what to check by hand) follows.
 - The update-smoke `previous_version` names the immediately older release heading in the newest-first changelog.
 - The update-smoke `interface_version` literal equals `INTERFACE_VERSION` in `src/interface/version.ts`. The smoke runs outside the checkout, so it cannot read the constant.
 - **Interface check.** Run `bun run contract:update`. If `test/contract/interface.json` changed, or `INTERFACE_VERSION` moved since the previous tag, list every change in its diff under an `### Interface` heading in the release's CHANGELOG section, and commit the snapshot. A breaking change names the interface bump and the replacement ([stability](stability.md)). Otherwise the section has no Interface heading.
-- `site/index.html` and the hand-written docs in `site/docs/*.md` (including the two guides) describe exactly this release: the install lines in the landing page, `getting-started.md` and both guides use `npm install -g @mattskilly/idiom`, the `codex mcp add` lines and the guides' "For Idiom" version tags name it, and every user-visible command, rule, default and MCP tool added or changed in its changelog section is reflected, while nothing unreleased is claimed. idiom.build production serves the `release` branch, which only this process moves ([Move idiom.build to the release](#move-idiombuild-to-the-release)); `main` and pull requests deploy as previews. A feature PR may update the site alongside the behaviour it ships, and those changes go live when the release moves `release`. This pass still confirms the site describes exactly this release. The reference pages under idiom.build/docs (commands, rules, configuration, MCP, design comparison) are rendered from `docs/*.md` at build time and need no separate pass. The README (the public GitHub page, carried by the public snapshot) gets the same pass: what Idiom does, how it works and why it helps, accurate to this release.
+- `site/index.html` and the hand-written docs in `site/docs/*.md` (including the two guides) describe exactly this release: the install lines in the landing page, `getting-started.md` and both guides use `npm install -g @mattskilly/idiom`, the `codex mcp add` lines and the guides' "For Idiom" version tags name it, and every user-visible command, rule, default and MCP tool added or changed in its changelog section is reflected, while nothing unreleased is claimed. `release:prepare` fails when a new command, rule or MCP tool has no mention or a tool or check count is wrong (above); changed defaults and wording stay a judgment pass. idiom.build production serves the `release` branch, which only this process moves ([Move idiom.build to the release](#move-idiombuild-to-the-release)); `main` and pull requests deploy as previews. A feature PR may update the site alongside the behaviour it ships, and those changes go live when the release moves `release`. This pass still confirms the site describes exactly this release. The reference pages under idiom.build/docs (commands, rules, configuration, MCP, design comparison) are rendered from `docs/*.md` at build time and need no separate pass. The README (the public GitHub page, carried by the public snapshot) gets the same pass: what Idiom does, how it works and why it helps, accurate to this release.
 
-The current smoke pair is `previous_version="0.27.1"` and `version="0.28.0"`. When preparing the next release, advance both literals — the candidate becomes `version` and the newest released heading becomes `previous_version` — as part of the source commit. The published `v0.6.0` predates embedded provenance and prints a bare version; `v0.7.0` is the first release that prints `<version> (<short source commit>)`.
+The current smoke pair is `previous_version="0.28.0"` and `version="0.29.0"`. When preparing the next release, advance both literals — the candidate becomes `version` and the newest released heading becomes `previous_version` — as part of the source commit. The published `v0.6.0` predates embedded provenance and prints a bare version; `v0.7.0` is the first release that prints `<version> (<short source commit>)`.
 
 Before recording the source, check that `release` carries nothing `main` lacks, so the release push below is a fast-forward:
 
@@ -439,8 +457,8 @@ Every release after the first must also prove replacement in place. Create anoth
   test "$(bun pm cache)" = "$BUN_INSTALL_CACHE_DIR"
   bun pm cache rm
   cd "$smoke_root/work"
-  previous_version="0.27.1"
-  version="0.28.0"
+  previous_version="0.28.0"
+  version="0.29.0"
   interface_version="1"
   expected_display="$version ($(printf '%s' "$build_source_commit" | cut -c1-7)) · interface $interface_version"
   idiom_bin="$BUN_INSTALL/bin/idiom"
@@ -560,7 +578,7 @@ The manual reference, the same checks by hand. Check `https://idiom.build` itsel
 
 ```sh
 (
-  X="0.28.0"
+  X="0.29.0"
   gh release view "v$X" --repo mattskilly/idiom-dev --json tagName --jq .tagName
   gh release list --repo mattskilly/idiom --limit 1
   gh release view "v$X" --repo mattskilly/idiom --json assets --jq '.assets[].name'
@@ -588,4 +606,4 @@ Every count must be at least 1, the public release list must show `vX` as Latest
 idiom.build production serves `release`, so merged site changes wait for the next release, while the README on workshop `main` still runs ahead of it. Keep the gap short:
 
 - Cut a release after each merged wave instead of letting `## [Unreleased]` accumulate.
-- At release time, check that the site and README describe nothing that is missing from the release's changelog section, and nothing in that section is missing from them.
+- At release time, check that the site and README describe nothing that is missing from the release's changelog section. That nothing in that section is missing from them is checked by `release:prepare`; rerun it alone with `bun run release:prepare --check <version>`.

@@ -37,8 +37,14 @@ export function capturePredicateIdentity(project: Project, flow: Flow): string {
       idleWaitMs: undefined,
     },
   };
+  const { componentMarkers, appComponents } = project.design;
   return settingsHash({
     checks,
+    // Absent unless set, so other projects keep their identity.
+    components:
+      componentMarkers === undefined && appComponents === undefined
+        ? undefined
+        : { componentMarkers, appComponents },
     capture,
     invariants: flow.invariants,
     states: flow.states.map((state) =>

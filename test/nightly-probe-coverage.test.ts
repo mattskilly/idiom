@@ -9,6 +9,7 @@ const result = (overrides: Partial<NightlyResult> = {}): NightlyResult => ({
       flow: "checkout",
       status: "checked",
       newFindings: 0,
+      design: { states: 2, compared: 0, without: ["create", "done"] },
       probeCoverage: { reached: 1, candidates: 10, routesProbed: 1, routes: 3 },
     },
     { flow: "settings", status: "checked", newFindings: 2 },
@@ -41,8 +42,9 @@ const result = (overrides: Partial<NightlyResult> = {}): NightlyResult => ({
 
 test("nightly prints each flow's coverage line and a warning for advisory conditions", () => {
   const lines = renderNightly(result()).split("\n");
-  expect(lines.slice(0, 4)).toEqual([
+  expect(lines.slice(0, 5)).toEqual([
     "checkout: 0 new finding(s)",
+    "  design: 2 states, 0 compared with a design; without one: create, done",
     "  warning: probe coverage: 10% of candidates reached (1 of 3 routes probed at least once)",
     "settings: 2 new finding(s)",
     "warning: idiom nightly: probe: checkout: probe coverage: 10% … — fix: re-run on an idle host",

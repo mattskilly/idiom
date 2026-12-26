@@ -576,6 +576,9 @@ export const mcpOutputSchemas = {
       approvals: list.optional(),
       skipped: list.optional(),
       removed: z.union([flag, count, list]).optional(),
+      kept: list.optional(),
+      grouped: list.optional(),
+      retargeted: list.optional(),
       truncated: flag.optional(),
     },
   ),
@@ -635,7 +638,7 @@ export const mcpOutputSchemas = {
   ),
   idiom_doctor: doctorOutput,
   idiom_baseline: output(
-    "show: recorded commits and which applies at HEAD; record: the written baseline; advance: the target tip and, per flow, whether it advanced, was current, superseded, absent or failed",
+    "show: recorded commits and which applies at HEAD; record: the written baseline; advance: the target tip and, per flow, whether it advanced, was current, covered, superseded, absent or failed",
     {
       flow: text.optional(),
       flows: list.optional(),

@@ -15,6 +15,7 @@ import { oversizedControlCheck } from "../src/checks/oversized-control.js";
 import { raggedRowCheck } from "../src/checks/ragged-row.js";
 import { checksConfigFrom } from "../src/checks/registry.js";
 import { rowAlignCheck } from "../src/checks/row-align.js";
+import { siblingAffordanceCheck } from "../src/checks/sibling-affordance.js";
 import { textOcclusionCheck } from "../src/checks/text-occlusion.js";
 import { toolbarLayoutCheck } from "../src/checks/toolbar-layout.js";
 import { typeLegibilityCheck } from "../src/checks/type-legibility.js";
@@ -46,6 +47,7 @@ const checks = [
   toolbarLayoutCheck,
   rowAlignCheck,
   oversizedControlCheck,
+  siblingAffordanceCheck,
 ];
 type Entry = {
   source: string;
@@ -146,6 +148,7 @@ test("legibility and layout precision sweep over the gate and field apps", {
             toolbarLayout: true,
             rowAlign: true,
             oversizedControl: true,
+            siblingAffordance: true,
           },
           textOcclusion: true,
         },
@@ -164,6 +167,7 @@ test("legibility and layout precision sweep over the gate and field apps", {
         observations.toolbarLayouts === undefined ||
         observations.rowAligns === undefined ||
         observations.oversizedControls === undefined ||
+        observations.siblingAffordances === undefined ||
         observations.textOcclusions === undefined
       )
         throw Error("missing legibility scans");
@@ -266,7 +270,7 @@ test("legibility and layout precision sweep over the gate and field apps", {
         `${JSON.stringify(
           {
             description:
-              "Fresh loads of every gate-app state and field-app route at desktop and mobile, light and dark, with reduced motion, through the real in-page scans and the thirteen legibility and layout checks. Every rule stays minor regardless of the result.",
+              "Fresh loads of every gate-app state and field-app route at desktop and mobile, light and dark, with reduced motion, through the real in-page scans and the fourteen legibility and layout checks. Every rule stays minor regardless of the result.",
             review: {
               captures: entries.length,
               captureFailures: entries.filter((e) => e.capture !== "ok").length,

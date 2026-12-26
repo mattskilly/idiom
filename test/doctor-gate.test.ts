@@ -1,6 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { expect, test } from "vitest";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
 import { run } from "../src/cli.js";
 import { gateDoctorProblems, gateDoctorVerdict } from "../src/doctor/gate.js";
 import {
@@ -10,7 +11,10 @@ import {
 } from "../src/doctor/gate-wiring.js";
 import { doctorGateJsonContract } from "../src/interface/contracts.js";
 import { changedFixture } from "./changed-support.js";
+import { nameRulings } from "./ruling-support.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 import { fixtureEvalCommand } from "./support/fixture-server.js";
+import { removeTempDirectory } from "./support/temp-directory.js";
 
 const host = {
   readHost: () => ({
@@ -302,6 +306,8 @@ test("the first failing condition is the verdict; every one stays in problems", 
 test("--start times the configured server, and reports one that does not start", async () => {
   const f = await fixture(wired(CLI));
   try {
+    // Plain doctor fails on an unreadable ruling; it does not stop the server.
+    await nameRulings(f.directory, [1]);
     const started = await json(f.directory, ["--start"]);
     expect(started.status).toBe(0);
     expect(started.report.server).toMatchObject({ ok: true });
@@ -319,3 +325,49 @@ test("--start times the configured server, and reports one that does not start",
     await f.cleanup();
   }
 }, 60_000);
+
+test("on Autobuild 2 the gate is the [verify].commands entry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "idiom-gate-2-"));
+  onTestFinished(() => removeTempDirectory(root));
+  const plan = { error: "unused" };
+  const line = async () => {
+    const wiring = await readGateWiring(root);
+    const problem = gateDoctorProblems({ wiring, plan }).find(
+      ({ kind }) => kind === "not-wired",
+    );
+    return { wiring, problem };
+  };
+  for (const [path, fix] of [
+    [
+      ".autobuild/autobuild.toml",
+      `add "${CLI}" to [verify].commands in .autobuild/autobuild.toml`,
+    ],
+    [
+      "autobuild.toml",
+      `add "${CLI}" to [verify].commands in autobuild.toml, or idiom init --wire`,
+    ],
+  ] as const) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), AUTOBUILD_2_CONFIG);
+    expect((await line()).problem).toMatchObject({
+      line: "gate: not wired (no Idiom gate in [verify].commands and no workflow uses the Idiom Action)",
+      fix,
+    });
+    await writeFile(
+      join(root, path),
+      `[verify]\ncommands = ["npm test", "${CLI}"]\n`,
+    );
+    const wired = await line();
+    expect(wired.problem).toBeUndefined();
+    expect(wired.wiring.sources).toEqual([
+      {
+        source: "autobuild",
+        path,
+        command: CLI,
+        resolves: "idiom-cli",
+        runsGate: true,
+        schema: "2.x",
+      },
+    ]);
+  }
+});

@@ -7,6 +7,8 @@ import type {
 import type { DesignMatches, DesignPair, MatchMethod } from "./types.js";
 
 export const normalizeText = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Text as a reader compares it when capitals and spacing don't count. */
+export const foldText = (text: string) => normalizeText(text).toLowerCase();
 export function contentElements(
   observation: ObservationArtifactV2,
 ): ObservedElementV2[] {
@@ -87,6 +89,33 @@ function nodeConflict(x: ObservedElementV2, y: ObservedElementV2): boolean {
 const kindOf = (e: ObservedElementV2) =>
   e.signals?.role ||
   (["img", "svg", "canvas", "video"].includes(e.tag) ? "graphic" : e.tag);
+/** Widget roles: an element carrying one is a control even when not focusable. */
+export const controlRoles = new Set([
+  "button",
+  "link",
+  "radio",
+  "checkbox",
+  "tab",
+  "switch",
+  "option",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "treeitem",
+  "textbox",
+  "combobox",
+  "slider",
+  "spinbutton",
+  "searchbox",
+]);
+/** Interactive, or a widget role (a roving-tabindex radio is `tabindex="-1"`). */
+export const isControl = (e: ObservedElementV2) =>
+  e.interactive || controlRoles.has(e.signals?.role ?? "");
+/** The primary action as designed or built: an empty form often disables it. */
+export const isPrimary = (e: ObservedElementV2) =>
+  Boolean(e.signals?.paint?.primaryAction || e.signals?.disabledPrimary);
+const controlName = (e: ObservedElementV2) =>
+  normalizeText(e.signals?.name ?? "") || normalizeText(e.directText);
 function compatible(a: ObservedElementV2, d: ObservedElementV2): boolean {
   if (nodeConflict(a, d)) return false;
   const an = a.attributes["data-idiom-name"],
@@ -98,11 +127,47 @@ function compatible(a: ObservedElementV2, d: ObservedElementV2): boolean {
     const other = figma === a ? d : a;
     return !figma.interactive || other.interactive;
   }
+  // Two controls with the same name are the same control built as a
+  // different component; design-drift reports the variant.
+  const name = isControl(a) && isControl(d) ? controlName(a) : "";
+  if (name && foldText(name) === foldText(controlName(d))) return true;
   if (a.interactive !== d.interactive) return false;
   return kindOf(a) === kindOf(d) || (a.tag === d.tag && !a.interactive);
 }
+/** A form field is named by its label, so a box with that text draws the label. */
+const isField = (e: ObservedElementV2) =>
+  ["input", "select", "textarea"].includes(e.tag) &&
+  e.signals?.role !== "button";
+const ownsText = (e: ObservedElementV2) => normalizeText(e.directText) !== "";
+/**
+ * Only a `div` or `span` without a role states nothing: a `p`, `li` or `label`
+ * says it is text, an item or a label, so it is never an unstated control.
+ */
+const boxLike = (e: ObservedElementV2) =>
+  ["div", "span"].includes(e.tag) &&
+  !e.signals?.role &&
+  !isControl(e) &&
+  !isFigma(e);
+/**
+ * A flat board draws a control as a plain box, with its text directly in it or
+ * in one label inside it.
+ */
+export function flatControlPair(
+  a: ObservedElementV2,
+  d: ObservedElementV2,
+): boolean {
+  if (isFigma(a) || isFigma(d) || nodeConflict(a, d)) return false;
+  const an = a.attributes["data-idiom-name"],
+    dn = d.attributes["data-idiom-name"];
+  if (an && dn && an !== dn) return false;
+  if (!boxLike(d)) return false;
+  const name = controlName(d);
+  return (
+    Boolean(name) && isControl(a) && !isField(a) && name === controlName(a)
+  );
+}
 
-type Tree = {
+export type Tree = {
   elements: ObservedElementV2[];
   bySelector: Map<string, ObservedElementV2>;
   order: Map<string, number>;
@@ -114,7 +179,7 @@ type Tree = {
   enter: Map<string, number>;
   exit: Map<string, number>;
 };
-function tree(elements: ObservedElementV2[]): Tree {
+export function tree(elements: ObservedElementV2[]): Tree {
   const bySelector = new Map<string, ObservedElementV2>(),
     byPath = new Map<string, ObservedElementV2>(),
     order = new Map<string, number>(),
@@ -229,8 +294,19 @@ const tierMethods = [
   "data-idiom-name",
   "role-name",
   "text",
+  "role-name-fold",
+  "text-fold",
 ] as const;
 type TierMethod = (typeof tierMethods)[number];
+/** Folded tiers only order the search; a pair records the evidence it met on. */
+const recorded: Record<TierMethod, MatchMethod> = {
+  "data-node-id": "data-node-id",
+  "data-idiom-name": "data-idiom-name",
+  "role-name": "role-name",
+  text: "text",
+  "role-name-fold": "role-name",
+  "text-fold": "text",
+};
 const keyFor = (
   e: ObservedElementV2,
   method: TierMethod,
@@ -250,6 +326,12 @@ const keyFor = (
       : e.signals?.role && normalizeText(e.signals.name)
         ? `${e.signals.role}\0${normalizeText(e.signals.name)}`
         : "";
+  // Figma names are already folded above; its text keeps matching exactly.
+  if (method === "role-name-fold")
+    return !figmaDesign && e.signals?.role && normalizeText(e.signals.name)
+      ? `${e.signals.role}\0${foldText(e.signals.name)}`
+      : "";
+  if (method === "text-fold") return figmaDesign ? "" : foldText(e.directText);
   return normalizeText(e.directText);
 };
 /** Unmatched elements grouped by tier key, kept current as pairs land. */
@@ -402,7 +484,9 @@ export function matchElements(
     method: TierMethod,
   ) =>
     !(method === "data-idiom-name" && nodeConflict(d, a)) &&
-    ((method !== "role-name" && method !== "text") || compatible(a, d));
+    (method === "data-node-id" ||
+      method === "data-idiom-name" ||
+      compatible(a, d));
   const scanScope = (scope: DesignPair, method: TierMethod) => {
     const groups = (
       elements: ObservedElementV2[],
@@ -434,7 +518,7 @@ export function matchElements(
         a = candidates?.[0];
       if (nodes.length !== 1 || candidates?.length !== 1 || !d || !a) continue;
       if (!eligible(d, a, method)) continue;
-      add(d, a, method);
+      add(d, a, recorded[method]);
       added++;
     }
     return added;
@@ -452,7 +536,7 @@ export function matchElements(
       const d = di.members.get(key)?.find((e) => !byDesign.has(e.selector)),
         a = ai.members.get(key)?.find((e) => !byApp.has(e.selector));
       if (!d || !a || !eligible(d, a, method)) continue;
-      add(d, a, method);
+      add(d, a, recorded[method]);
       added++;
     }
     return added;
@@ -492,9 +576,14 @@ export function matchElements(
     }
     return true;
   };
-  const scopeOf = (e: ObservedElementV2) => {
-    for (let p = D.parent.get(e.selector); p; p = D.parent.get(p.selector)) {
-      const pair = byDesign.get(p.selector);
+  /** The nearest matched ancestor's pair, on the design side by default. */
+  const scopeOf = (
+    e: ObservedElementV2,
+    t: Tree = D,
+    index: Map<string, DesignPair> = byDesign,
+  ) => {
+    for (let p = t.parent.get(e.selector); p; p = t.parent.get(p.selector)) {
+      const pair = index.get(p.selector);
       if (pair) return pair;
     }
     return undefined;
@@ -546,6 +635,30 @@ export function matchElements(
     }
     return added;
   };
+
+  // Each primary action, by itself and by the plain boxes wrapped around it.
+  const primaryHolders = (t: Tree) => {
+    const holders = new Map<string, ObservedElementV2[]>();
+    for (const primary of t.elements) {
+      if (!isPrimary(primary)) continue;
+      let e: ObservedElementV2 | undefined = primary;
+      for (let level = 0; e && level < 4; level++) {
+        holders.set(e.selector, [...(holders.get(e.selector) ?? []), primary]);
+        e = t.parent.get(e.selector);
+        if (!e || !["div", "span"].includes(e.tag) || e.signals?.role) break;
+      }
+    }
+    return holders;
+  };
+  const dPrimary = primaryHolders(D),
+    aPrimary = primaryHolders(A);
+  const holdsPrimary = (
+    holders: Map<string, ObservedElementV2[]>,
+    index: Map<string, DesignPair>,
+    e: ObservedElementV2,
+  ) =>
+    !index.has(e.selector) &&
+    Boolean(holders.get(e.selector)?.some((p) => !index.has(p.selector)));
 
   const positional = (parent: DesignPair) => {
     const dRaw = D.children.get(parent.design) ?? [],
@@ -629,6 +742,11 @@ export function matchElements(
       if (list) list.push(a);
       else open.set(key, [a]);
     }
+    // Where both sides still have a primary action to place, it goes with the
+    // other side's: controls inserted before it don't take its slot.
+    const dp = new Set(dc.filter((e) => holdsPrimary(dPrimary, byDesign, e))),
+      ap = new Set(ac.filter((e) => holdsPrimary(aPrimary, byApp, e)));
+    const judgePrimary = dp.size > 0 && ap.size > 0;
     // A new pair splits its interval, so later design nodes may only take app
     // nodes after the previous positional pick.
     const cursor = new Map<string, number>();
@@ -640,12 +758,41 @@ export function matchElements(
       for (let j = cursor.get(key) ?? 0; j < list.length; j++) {
         const a = list[j];
         if (!a || byApp.has(a.selector) || !compatible(a, d)) continue;
+        if (judgePrimary && dp.has(d) !== ap.has(a)) continue;
         if (!consistent(d, a)) continue;
         add(d, a, "parent-position");
         cursor.set(key, j + 1);
         added++;
         break;
       }
+    }
+    // An unkeyed image or svg crosses its anchors when siblings swap; the
+    // only graphic left unmatched on each side is the same graphic.
+    const lone = (
+      list: ObservedElementV2[],
+      index: Map<string, DesignPair>,
+    ) => {
+      const left = list.filter(
+        (e) => !index.has(e.selector) && kindOf(e) === "graphic",
+      );
+      return left.length === 1 ? left[0] : undefined;
+    };
+    const dg = lone(dc, byDesign),
+      ag = lone(ac, byApp);
+    // Two graphics that both say what they are, differently, are different.
+    const label = (e: ObservedElementV2) =>
+      normalizeText(e.attributes.alt ?? "") ||
+      normalizeText(e.signals?.name ?? "");
+    const named = dg && ag && label(dg) && label(ag);
+    if (
+      dg &&
+      ag &&
+      !(named && label(dg) !== label(ag)) &&
+      compatible(ag, dg) &&
+      consistent(dg, ag)
+    ) {
+      add(dg, ag, "parent-position");
+      added++;
     }
     return added;
   };
@@ -666,8 +813,252 @@ export function matchElements(
     return added;
   };
 
-  tiers();
-  while (anchor() + fallback()) tiers();
+  const settle = () => {
+    tiers();
+    while (anchor() + fallback()) tiers();
+  };
+  // Per design element: the only element of its subtree, itself included, that
+  // owns text (null when several do), and whether something beneath it, a
+  // control or text in a `p` or heading, keeps it from being one control.
+  let designText:
+    | {
+        sole: Map<string, ObservedElementV2 | null>;
+        holdsOther: Set<string>;
+      }
+    | undefined;
+  const readDesignText = () => {
+    const sole = new Map<string, ObservedElementV2 | null>(),
+      holdsOther = new Set<string>();
+    for (const e of D.bottomUp) {
+      let owner: ObservedElementV2 | null | undefined = ownsText(e)
+        ? e
+        : undefined;
+      for (const c of D.children.get(e.selector) ?? []) {
+        const inner = sole.get(c.selector);
+        if (inner !== undefined) owner = owner === undefined ? inner : null;
+        if (
+          isControl(c) ||
+          (ownsText(c) && !boxLike(c)) ||
+          holdsOther.has(c.selector)
+        )
+          holdsOther.add(e.selector);
+      }
+      if (owner !== undefined) sole.set(e.selector, owner);
+    }
+    return { sole, holdsOther };
+  };
+  /** Pairs made by `flatControls`, by design selector. */
+  const flat = new Map<string, DesignPair>();
+  /**
+   * Last resort: a roleless design box left over, or a box around one label,
+   * pairs with a left-over app control of the same name. Controls directly under
+   * the same matched ancestor come first, by position among what is matched
+   * there; then a control deeper inside that ancestor when it is the only
+   * candidate. Only a box with no matched ancestor looks across the page.
+   */
+  const flatControls = () => {
+    const group = <T>(map: Map<string, T[]>, key: string, value: T) => {
+      const list = map.get(key);
+      if (list) list.push(value);
+      else map.set(key, [value]);
+    };
+    const controls = new Map<string, ObservedElementV2[]>();
+    for (const a of as)
+      if (!byApp.has(a.selector) && isControl(a) && controlName(a))
+        group(controls, controlName(a), a);
+    if (!controls.size) return 0;
+    designText ??= readDesignText();
+    const { sole, holdsOther } = designText;
+    // Text inside a control, stated or paired as one, is that control's label.
+    const insideControl = (d: ObservedElementV2) => {
+      for (let p = D.parent.get(d.selector); p; p = D.parent.get(p.selector))
+        if (isControl(p) || flat.has(p.selector)) return true;
+      return false;
+    };
+    const boxes = ds.filter(
+      (d) =>
+        !byDesign.has(d.selector) &&
+        boxLike(d) &&
+        controls.get(controlName(d))?.some((a) => flatControlPair(a, d)) &&
+        !insideControl(d),
+    );
+    const labels = new Set<string>(),
+      labelled = new Set<string>(),
+      wrappers = new Set<string>();
+    for (const d of boxes) {
+      const label = sole.get(d.selector);
+      if (holdsOther.has(d.selector)) continue;
+      // Only a span is a label: a div with its own text is itself the simple
+      // box, and the element around it is a wrapper.
+      if (label?.tag === "span" && D.parent.get(label.selector) === d) {
+        labels.add(label.selector);
+        labelled.add(d.selector);
+      }
+      // Named by a graphic or by several labels, a box shares its name with
+      // every wrapper around it; the innermost is the control.
+      if (!label)
+        for (let p = D.parent.get(d.selector); p; p = D.parent.get(p.selector))
+          if (controlName(p) === controlName(d)) wrappers.add(p.selector);
+    }
+    const open = boxes.filter((d) => {
+      if (labels.has(d.selector)) return false;
+      if (ownsText(d) || labelled.has(d.selector)) return true;
+      return (
+        !sole.get(d.selector) &&
+        !holdsOther.has(d.selector) &&
+        !wrappers.has(d.selector)
+      );
+    });
+    if (!open.length) return 0;
+
+    // Scopes and positions are read before any pair lands, so they stay comparable.
+    const scopes = new Map(open.map((d) => [d, scopeOf(d)]));
+    const scopedBoxes = new Map<string, ObservedElementV2[]>(),
+      scopedControls = new Map<string, ObservedElementV2[]>();
+    for (const d of open) {
+      const scope = scopes.get(d);
+      if (scope) group(scopedBoxes, `${scope.id}\0${controlName(d)}`, d);
+    }
+    for (const [name, list] of controls)
+      for (const a of list) {
+        const scope = scopeOf(a, A, byApp);
+        if (scope) group(scopedControls, `${scope.id}\0${name}`, a);
+      }
+    const at = (t: Tree, selector: string) => t.order.get(selector) ?? 0;
+    const members = new Map<string, Array<[number, number]>>();
+    for (const p of pairs) {
+      const d = D.bySelector.get(p.design),
+        scope = d && scopeOf(d);
+      if (scope) group(members, scope.id, [at(D, p.design), at(A, p.app)]);
+    }
+    for (const list of members.values()) list.sort((x, y) => x[1] - y[1]);
+    /**
+     * Per control (in document order), how many matched members of the scope
+     * precede only one of the box and the control. One pass, so a page of
+     * same-named rows stays fast.
+     */
+    const distances = (d: ObservedElementV2, al: ObservedElementV2[]) => {
+      const near = members.get(scopes.get(d)?.id ?? "") ?? [],
+        box = at(D, d.selector),
+        result = new Map<ObservedElementV2, number>();
+      let far = near.filter(([dm]) => dm < box).length,
+        i = 0;
+      for (const a of al) {
+        for (let m = near[i]; m && m[1] < at(A, a.selector); m = near[++i])
+          far += m[0] < box ? -1 : 1;
+        result.set(a, far);
+      }
+      return result;
+    };
+    const fits = (d: ObservedElementV2, a: ObservedElementV2) =>
+      !byDesign.has(d.selector) &&
+      !byApp.has(a.selector) &&
+      flatControlPair(a, d) &&
+      consistent(d, a);
+    type Pick = { d: ObservedElementV2; a: ObservedElementV2; far: number };
+    const nearest = (
+      dl: ObservedElementV2[],
+      al: ObservedElementV2[],
+    ): Pick[] => {
+      const far = new Map(dl.map((d) => [d, distances(d, al)]));
+      const pick = (d: ObservedElementV2, a: ObservedElementV2) => ({
+        d,
+        a,
+        far: far.get(d)?.get(a) ?? 0,
+      });
+      const byOrder = (t: Tree, x: ObservedElementV2, y: ObservedElementV2) =>
+        at(t, x.selector) - at(t, y.selector);
+      const taken = new Set<ObservedElementV2>(),
+        picks: Pick[] = [];
+      for (const c of dl
+        .flatMap((d) => al.filter((a) => fits(d, a)).map((a) => pick(d, a)))
+        .sort(
+          (x, y) =>
+            x.far - y.far || byOrder(D, x.d, y.d) || byOrder(A, x.a, y.a),
+        )) {
+        if (taken.has(c.d) || taken.has(c.a)) continue;
+        taken.add(c.d).add(c.a);
+        picks.push(c);
+      }
+      // Same-named boxes don't cross each other when keeping order costs nothing.
+      const controlsInOrder = picks
+        .map((p) => p.a)
+        .sort((x, y) => byOrder(A, x, y));
+      const straight = picks
+        .map((p) => p.d)
+        .sort((x, y) => byOrder(D, x, y))
+        .flatMap((d, i) => {
+          const a = controlsInOrder[i];
+          return a && fits(d, a) ? [pick(d, a)] : [];
+        });
+      const total = (list: Pick[]) => list.reduce((n, p) => n + p.far, 0);
+      return straight.length === picks.length && total(straight) <= total(picks)
+        ? straight
+        : picks;
+    };
+    let added = 0;
+    const pairUp = (d: ObservedElementV2, a: ObservedElementV2) => {
+      if (!fits(d, a)) return;
+      add(d, a, "text");
+      flat.set(d.selector, byDesign.get(d.selector) as DesignPair);
+      added++;
+    };
+    const chosen = [...scopedBoxes].flatMap(([key, list]) =>
+      nearest(list, scopedControls.get(key) ?? []),
+    );
+    for (const { d, a } of chosen) pairUp(d, a);
+
+    // What is left pairs only when neither side has another candidate.
+    const claims = new Map<ObservedElementV2, ObservedElementV2[]>(),
+      claimants = new Map<string, ObservedElementV2[]>();
+    for (const d of open) {
+      if (byDesign.has(d.selector)) continue;
+      const scope = scopes.get(d);
+      const free = (controls.get(controlName(d)) ?? []).filter(
+        (a) =>
+          !byApp.has(a.selector) &&
+          flatControlPair(a, d) &&
+          (!scope || within(A, a.selector, scope.app)),
+      );
+      claims.set(d, free);
+      for (const a of free) group(claimants, a.selector, d);
+    }
+    for (const [d, [a, ...others]] of claims)
+      if (a && !others.length && claimants.get(a.selector)?.length === 1)
+        pairUp(d, a);
+    return added;
+  };
+
+  settle();
+  while (flatControls()) settle();
+
+  // A flat pair's label is part of the paired control, on either side, so it is
+  // not left over. Text that differs from the control's name still is.
+  const absorbed = { design: new Set<string>(), app: new Set<string>() };
+  for (const pair of flat.values()) {
+    const d = D.bySelector.get(pair.design),
+      a = A.bySelector.get(pair.app);
+    if (!d || !a) continue;
+    for (const [t, root, out] of [
+      [D, d, absorbed.design],
+      [A, a, absorbed.app],
+    ] as const) {
+      if (ownsText(root)) continue;
+      const [label, ...others] = [...subtree(t, root)].filter(ownsText);
+      if (
+        !label ||
+        others.length ||
+        foldText(label.directText) !== foldText(controlName(root))
+      )
+        continue;
+      for (
+        let e: ObservedElementV2 | undefined = label;
+        e && e !== root;
+        e = t.parent.get(e.selector)
+      )
+        if (!isControl(e)) out.add(e.selector);
+    }
+  }
 
   for (const pair of pairs) {
     // Nearest corresponding matched ancestor, even across an unmatched wrapper.
@@ -689,10 +1080,12 @@ export function matchElements(
     version: 1,
     pairs: pairs.sort((x, y) => position(x) - position(y)),
     unmatchedDesign: ds
-      .filter((e) => !byDesign.has(e.selector))
+      .filter(
+        (e) => !byDesign.has(e.selector) && !absorbed.design.has(e.selector),
+      )
       .map((e) => e.selector),
     unmatchedApp: as
-      .filter((e) => !byApp.has(e.selector))
+      .filter((e) => !byApp.has(e.selector) && !absorbed.app.has(e.selector))
       .map((e) => e.selector),
   };
 }

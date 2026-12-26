@@ -1,13 +1,19 @@
 import type { SelectedViewport } from "../capture/types.js";
-import type { DesignDeclaration, DesignLocation } from "../schemas/design.js";
+import type {
+  DesignDeclaration,
+  DesignLocation,
+  DesignView,
+} from "../schemas/design.js";
+import type { WebStep } from "../schemas/web-step.js";
 import { parseFigmaUrl } from "./figma/url.js";
 
-export type ResolvedDesignRef = {
+export type ResolvedDesignRef = DesignView & {
   name: string;
   source: DesignLocation;
   figma: boolean;
   viewport?: string | undefined;
   colorScheme?: "light" | "dark" | undefined;
+  steps?: WebStep[] | undefined;
 };
 
 /** Every declared reference, named: `figma`, `site` or `design` by default, de-duplicated with -2, -3. */
@@ -60,6 +66,9 @@ export function designReferences(state: {
       ...(entry.colorScheme === undefined
         ? {}
         : { colorScheme: entry.colorScheme }),
+      ...(entry.query === undefined ? {} : { query: entry.query }),
+      ...(entry.hash === undefined ? {} : { hash: entry.hash }),
+      ...(entry.steps === undefined ? {} : { steps: entry.steps }),
     };
   });
 }

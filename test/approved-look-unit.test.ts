@@ -17,6 +17,7 @@ import {
   styleProjection,
 } from "../src/approved/compare.js";
 import { groupApprovableControls } from "../src/approved/discover.js";
+import { classifyPreviousAll } from "../src/approved/replace.js";
 import type {
   ApprovedControl,
   ApprovedFile,
@@ -558,6 +559,15 @@ test("groupApprovableControls: clean repeated groups collapse to one; dirty ones
     target: "Tile 1",
     looks: [{ group: { selector: "a.tile", attributes: {}, copies: 12 } }],
   });
+  expect(clean.groups).toEqual([
+    {
+      viewport: "desktop",
+      colorScheme: "light",
+      target: "Tile 1",
+      selector: "a.tile",
+      members: grid.map((control) => control.selector),
+    },
+  ]);
 
   // Groups are per tuple: Tile 1 is restyled on mobile, so there every tile
   // stands alone and the desktop group does not apply.
@@ -676,6 +686,10 @@ test("groupApprovableControls: clean repeated groups collapse to one; dirty ones
     "no unique selector or accessible name under 400 characters",
     ...Array(5).fill("over the 200-control cap"),
   ]);
+  expect(capped.skipped.map((entry) => entry.target)).toEqual([
+    undefined,
+    ...many.slice(200).map((control) => control.target),
+  ]);
 });
 
 test("store: a batch commit that fails on its last crop changes nothing; removing a state keeps the others", async () => {
@@ -732,13 +746,19 @@ test("store: a batch commit that fails on its last crop changes nothing; removin
   await rm(staged, { recursive: true });
   expect(await snapshot(store)).toEqual(before);
 
-  // A new --all set replaces the previous --all set in its state only;
-  // single approvals stay, even when the set re-approves them.
+  // A new --all set removes only the earlier --all approvals in its state
+  // that the caller names; single approvals stay, even when named or when
+  // the set re-approves them.
   const all = (state: string, target: string): ApprovedControl => ({
     ...make(state, target),
     source: "all",
   });
-  const sets = [all("editor", "Bold"), all("editor", "Italic")];
+  const sets = [
+    all("editor", "Bold"),
+    all("editor", "Italic"),
+    all("editor", "Underline"),
+    make("editor", "Cut"),
+  ];
   await commitApprovals(root, "studio", sets, await stage("c", sets));
   const otherState = [all("settings", "Font")];
   await commitApprovals(
@@ -762,7 +782,7 @@ test("store: a batch commit that fails on its last crop changes nothing; removin
           if (index === 1) throw new Error("disk full");
         },
       },
-      { replaceAllIn: "editor" },
+      { removeAll: { state: "editor", targets: ["Italic"] } },
     ),
   ).rejects.toThrow("disk full");
   await rm(failing, { recursive: true });
@@ -773,12 +793,15 @@ test("store: a batch commit that fails on its last crop changes nothing; removin
     again,
     await stage("e", again),
     {},
-    { replaceAllIn: "editor" },
+    { removeAll: { state: "editor", targets: ["Italic", "Cut", "Font"] } },
   );
   expect(replacing.removed.map((entry) => entry.target)).toEqual(["Italic"]);
   await expect(
     readFile(join(store, sets[1]?.looks[0]?.crop ?? "")),
   ).rejects.toThrow();
+  expect(
+    await readFile(join(store, sets[2]?.looks[0]?.crop ?? ""), "utf8"),
+  ).toBe("c");
   expect(
     (await listApprovals(root)).map(({ control: entry }) => [
       entry.state,
@@ -787,7 +810,9 @@ test("store: a batch commit that fails on its last crop changes nothing; removin
     ]),
   ).toEqual([
     ["editor", "Bold", "all"],
+    ["editor", "Cut", undefined],
     ["editor", "Save", undefined],
+    ["editor", "Underline", "all"],
     ["settings", "Font", "all"],
     ["settings", "Theme", undefined],
   ]);
@@ -795,7 +820,7 @@ test("store: a batch commit that fails on its last crop changes nothing; removin
     await rm(join(store, `.staging-${name}`), { recursive: true });
 
   expect(await removeStateApprovals(root, "studio", "editor")).toMatchObject({
-    removed: 2,
+    removed: 4,
   });
   expect(
     (await listApprovals(root)).map((entry) => entry.control.state),
@@ -806,4 +831,292 @@ test("store: a batch commit that fails on its last crop changes nothing; removin
   expect(await removeStateApprovals(root, "studio", "editor")).toMatchObject({
     removed: 0,
   });
+});
+
+test("classifyPreviousAll: removed only when found nowhere; skipped, ambiguous, unmeasured and uncovered kept; covered grouped or retargeted", () => {
+  const desktop = { viewport: "desktop", colorScheme: "light" as const };
+  const mobile = { viewport: "mobile", colorScheme: "light" as const };
+  const found = (
+    target: string,
+    selector: string,
+  ): ApprovedLookObservation => ({
+    target,
+    status: "found",
+    match: "name",
+    selector,
+    name: target,
+    rect: { x: 0, y: 0, width: 10, height: 10 },
+    fingerprint: tile(),
+  });
+  const not = (
+    target: string,
+    status: "missing" | "ambiguous",
+    reason = "no element matches",
+  ): ApprovedLookObservation => ({ target, status, reason });
+  const previous = (target: string): ApprovedControl => ({
+    ...control(),
+    target,
+    source: "all",
+  });
+  const run = (
+    target: string,
+    looks: {
+      desktop?: ApprovedLookObservation | undefined;
+      mobile?: ApprovedLookObservation | undefined | null;
+    },
+    extra: Partial<Parameters<typeof classifyPreviousAll>[0]> = {},
+    truncated = false,
+  ) =>
+    classifyPreviousAll({
+      previous: [previous(target)],
+      tuples: [
+        {
+          ...desktop,
+          approvedLooks: looks.desktop ? [looks.desktop] : [],
+          truncated,
+        },
+        {
+          ...mobile,
+          // null: the tuple recorded no approved-look observations at all.
+          approvedLooks:
+            looks.mobile === null
+              ? undefined
+              : looks.mobile
+                ? [looks.mobile]
+                : [],
+          truncated: false,
+        },
+      ],
+      committed: [
+        {
+          target: "Bold",
+          looks: [
+            {
+              ...desktop,
+              selector: "#bold",
+              group: { selector: "button.tool" },
+            },
+            { ...mobile, selector: "#bold" },
+          ],
+        },
+        { target: "#save", looks: [{ ...desktop, selector: "#save" }] },
+      ],
+      groups: [
+        {
+          ...desktop,
+          target: "Bold",
+          selector: "button.tool",
+          members: ["#bold", "#italic"],
+        },
+        {
+          ...mobile,
+          target: "Bold",
+          selector: "button.tool",
+          members: ["#bold", "#italic"],
+        },
+      ],
+      skipped: [],
+      ...extra,
+    })[0]?.outcome;
+
+  const gone = { desktop: not("X", "missing"), mobile: not("X", "missing") };
+  expect(run("X", gone)).toEqual({ kind: "removed" });
+  // A skip by target wins, even when found.
+  expect(
+    run(
+      "X",
+      { desktop: found("X", "#x") },
+      {
+        skipped: [
+          {
+            selector: "#x",
+            name: "X",
+            reason: "could not crop at desktop/light",
+            target: "X",
+          },
+        ],
+      },
+    ),
+  ).toEqual({ kind: "kept", reason: "could not crop at desktop/light" });
+  expect(
+    run("X", gone, {
+      skipped: [
+        {
+          selector: "#x",
+          name: "X",
+          reason: "over the 200-control cap",
+          target: "X",
+        },
+      ],
+    }),
+  ).toEqual({ kind: "kept", reason: "over the 200-control cap" });
+  expect(
+    run("X", {
+      desktop: not("X", "ambiguous", "2 elements match"),
+      mobile: not("X", "missing"),
+    }),
+  ).toEqual({ kind: "kept", reason: "ambiguous target: 2 elements match" });
+  expect(run("X", { desktop: not("X", "missing"), mobile: null })).toEqual({
+    kind: "kept",
+    reason: "not measured (cap 200)",
+  });
+  expect(run("X", { desktop: not("X", "missing") })).toEqual({
+    kind: "kept",
+    reason: "not measured (cap 200)",
+  });
+
+  // Covered at every found tuple: by a committed group, else by a control.
+  expect(
+    run("Italic", {
+      desktop: found("Italic", "#italic"),
+      mobile: not("Italic", "missing"),
+    }),
+  ).toEqual({
+    kind: "grouped",
+    group: { selector: "button.tool", target: "Bold" },
+  });
+  // At mobile the representative is committed without a group look.
+  expect(
+    run("Italic", {
+      desktop: found("Italic", "#italic"),
+      mobile: found("Italic", "#italic"),
+    }),
+  ).toEqual({
+    kind: "kept",
+    reason: "still on the page, not offered by --all",
+  });
+  expect(
+    run("Save", {
+      desktop: found("Save", "#save"),
+      mobile: not("Save", "missing"),
+    }),
+  ).toEqual({ kind: "retargeted", approvedAs: "#save" });
+  // Found at two tuples, covered at one only.
+  expect(
+    run("Save", {
+      desktop: found("Save", "#save"),
+      mobile: found("Save", "#save"),
+    }),
+  ).toEqual({
+    kind: "kept",
+    reason: "still on the page, not offered by --all",
+  });
+
+  // Uncovered: discovery's own skip by selector, then the discovery cap.
+  expect(
+    run(
+      "X",
+      { desktop: found("X", "#x") },
+      {
+        skipped: [
+          { selector: "#x", name: "X", reason: "outside the captured page" },
+        ],
+      },
+    ),
+  ).toEqual({ kind: "kept", reason: "outside the captured page" });
+  expect(run("X", { desktop: found("X", "#x") }, {}, true)).toEqual({
+    kind: "kept",
+    reason: "past the 600 controls one pass discovers",
+  });
+});
+
+test("approve --all past the cap: approvals beyond it are kept with their crops", async () => {
+  directory = await mkdtemp(join(tmpdir(), "idiom-approved-"));
+  const root = directory;
+  const store = approvedDirectory(root);
+  const rect = { x: 0, y: 0, width: 96, height: 100 };
+  const controls = Array.from({ length: 202 }, (_, i) => ({
+    target: `Control ${i}`,
+    match: "name" as const,
+    selector: `#c${i}`,
+    name: `Control ${i}`,
+    rect,
+    fingerprint: tile(),
+    groupSelector: "",
+    attributes: {},
+    groupMatches: 1,
+  }));
+  const tuple = { viewport: "desktop", colorScheme: "dark" as const };
+  const grouped = groupApprovableControls([
+    { ...tuple, discovery: { controls, truncated: false } },
+  ]);
+  const approval = (target: string): ApprovedControl => {
+    const id = `editor--${target.replace(" ", "-").toLowerCase()}-abc123`;
+    return {
+      ...control(),
+      id,
+      state: "editor",
+      target,
+      source: "all",
+      looks: [
+        {
+          ...tuple,
+          fingerprint: tile(),
+          crop: approvedCropPath("studio", id, "desktop", "dark"),
+        },
+      ],
+    };
+  };
+  const stage = async (name: string, entries: ApprovedControl[]) => {
+    const staged = join(store, `.staging-${name}`);
+    await mkdir(join(staged, "studio"), { recursive: true });
+    for (const entry of entries)
+      for (const look of entry.looks)
+        await writeFile(join(staged, look.crop), name);
+    return staged;
+  };
+  const pastCap = ["Control 200", "Control 201"].map(approval);
+  await commitApprovals(root, "studio", pastCap, await stage("a", pastCap));
+
+  const outcomes = classifyPreviousAll({
+    previous: pastCap,
+    tuples: [
+      {
+        ...tuple,
+        approvedLooks: pastCap.map((entry, i) => ({
+          target: entry.target,
+          status: "found" as const,
+          match: "name" as const,
+          selector: `#c${200 + i}`,
+          name: entry.target,
+          rect,
+          fingerprint: tile(),
+        })),
+        truncated: grouped.truncated,
+      },
+    ],
+    committed: grouped.controls,
+    groups: grouped.groups,
+    skipped: grouped.skipped,
+  });
+  expect(outcomes.map(({ outcome }) => outcome)).toEqual([
+    { kind: "kept", reason: "over the 200-control cap" },
+    { kind: "kept", reason: "over the 200-control cap" },
+  ]);
+  const batch = grouped.controls
+    .slice(0, 1)
+    .map((entry) => approval(entry.target));
+  const stored = await commitApprovals(
+    root,
+    "studio",
+    batch,
+    await stage("b", batch),
+    {},
+    {
+      removeAll: {
+        state: "editor",
+        targets: outcomes
+          .filter(({ outcome }) => outcome.kind !== "kept")
+          .map(({ control: entry }) => entry.target),
+      },
+    },
+  );
+  expect(stored.removed).toEqual([]);
+  for (const entry of pastCap)
+    expect(
+      await readFile(join(store, entry.looks[0]?.crop ?? ""), "utf8"),
+    ).toBe("a");
+  expect(
+    (await listApprovals(root)).map(({ control: entry }) => entry.target),
+  ).toEqual(["Control 0", "Control 200", "Control 201"]);
 });

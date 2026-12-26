@@ -12,7 +12,7 @@ import {
 } from "../schemas/learned.js";
 import type { FlowRecord } from "../validation.js";
 import { candidateFor } from "./candidate.js";
-import { observationEntry } from "./draft.js";
+import { nextLearnedNumber, observationEntry } from "./draft.js";
 import { classifyCorrection } from "./harvest-classify.js";
 import type { HarvestItem, SourceResult } from "./harvest-sources.js";
 import { type Interpretation, interpretObservation } from "./interpret.js";
@@ -217,9 +217,7 @@ export async function harvestCorrections(options: {
       throw error;
     }
   };
-  let nextNumber =
-    (await readLog()).split("\n").filter((line) => line.trim() !== "").length +
-    1;
+  let nextNumber = nextLearnedNumber(await readLog());
   const recorded: HarvestedRecord[] = [];
   for (const { item, from } of items) {
     if (seen.has(item.key)) {

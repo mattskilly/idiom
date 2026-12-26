@@ -163,8 +163,15 @@ export const learnedImportSchema = z
     date: z.string().trim().min(1).optional(),
     /** Who or what the row says found the miss (`source` is the file). */
     rowSource: z.string().trim().min(1).optional(),
-    /** Shipped check ids the row names or its candidate maps to. */
+    /**
+     * Shipped check ids the row names, its candidate maps to, or inferred
+     * from its rule text.
+     */
     checks: z.array(z.string().trim().min(1)),
+    /** Written only as `inferred`; absent means the row named its checks. */
+    checksVia: z.enum(["named", "inferred"]).optional(),
+    /** Weaker rule-text matches, best first: ids to consider naming. */
+    suggestedChecks: z.array(z.string().trim().min(1)).optional(),
     updatedAt: z.string().datetime({ offset: true }).optional(),
   })
   .strict();
@@ -187,6 +194,31 @@ export const learnedFeedbackSchema = z
   })
   .strict();
 export type LearnedFeedback = z.infer<typeof learnedFeedbackSchema>;
+
+const jsonPathSchema = z
+  .array(z.union([z.string().min(1), z.number().int().nonnegative()]))
+  .min(1);
+
+/**
+ * The config edit a learn made, so `learn --undo` can reverse it. Absent on
+ * rulings, observations and records written before this field existed.
+ */
+export const learnedEditSchema = z
+  .object({
+    /** `none`: the config already matched, so nothing was written. */
+    op: z.enum(["none", "append", "set"]),
+    file: z.string().trim().min(1),
+    /** The array appended to or the member set; absent for `none`. */
+    path: jsonPathSchema.optional(),
+    /** The first member of `path` that did not exist before. */
+    created: jsonPathSchema.optional(),
+    /** For `set`: the value written. */
+    value: z.unknown().optional(),
+    /** For `set`: the exact JSON text replaced; absent when there was none. */
+    previous: z.string().optional(),
+  })
+  .strict();
+export type LearnedEdit = z.infer<typeof learnedEditSchema>;
 
 /**
  * One line of `.idiom/learned.jsonl`: a human-found miss and the rule or
@@ -248,6 +280,8 @@ export const learnedEntrySchema = z
     feedback: learnedFeedbackSchema.optional(),
     /** Why the covering rule stayed silent on the capture this miss was recorded against. */
     silence: learnedSilenceSchema.optional(),
+    /** The config edit this learn made (`learn --undo` reverses it). */
+    edit: learnedEditSchema.optional(),
   })
   .strict();
 

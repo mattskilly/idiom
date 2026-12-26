@@ -8,7 +8,7 @@ import {
 } from "../schemas/learned.js";
 import type { FlowRecord } from "../validation.js";
 import { candidateFor } from "./candidate.js";
-import { observationEntry } from "./draft.js";
+import { nextLearnedNumber, observationEntry } from "./draft.js";
 import {
   type LabelResolution,
   resolveFeedbackWords,
@@ -122,9 +122,7 @@ export async function recordFeedbackMisses(options: {
       throw error;
     }
   };
-  let nextNumber =
-    (await readLog()).split("\n").filter((line) => line.trim() !== "").length +
-    1;
+  let nextNumber = nextLearnedNumber(await readLog());
   const reserved = new Set<string>();
   const results: FeedbackLearned[] = [];
   for (const { item, key, confidence, labelled } of options.misses) {

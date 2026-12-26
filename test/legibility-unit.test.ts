@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { observeOptionsFor } from "../src/capture/browser.js";
 import { observationArtifactSchema } from "../src/checks/artifact-schema.js";
 import { crampedPaddingCheck } from "../src/checks/cramped-padding.js";
 import { edgeTextCheck } from "../src/checks/edge-text.js";
@@ -18,6 +19,7 @@ import type {
 } from "../src/checks/types.js";
 import {
   checksConfigSchema,
+  designLegibilityOptions,
   hiddenOkMarks,
   legibilityOptions,
   revealedLegibilityOptions,
@@ -356,8 +358,9 @@ test("legibilityOptions follows the in-page toggles and the negative-spacing sco
     componentContent: false,
     rowAlign: true,
     oversizedControl: true,
+    siblingAffordance: true,
   });
-  // Revealed states record only row-align and oversized-control.
+  // Revealed states record only row-align, oversized-control and sibling-affordance.
   const revealed = revealedLegibilityOptions(
     checksConfigSchema.parse({ oversizedControl: { enabled: false } }),
   );
@@ -365,7 +368,32 @@ test("legibilityOptions follows the in-page toggles and the negative-spacing sco
     Object.entries(revealed)
       .filter(([, on]) => on)
       .map(([key]) => key),
-  ).toEqual(["rowAlign"]);
+  ).toEqual(["rowAlign", "siblingAffordance"]);
+  // HTML design references record only sibling-affordance, and nothing when it is off.
+  const on = (toggles: object | undefined) =>
+    Object.entries(toggles ?? {})
+      .filter(([, value]) => value)
+      .map(([key]) => key);
+  expect(on(designLegibilityOptions(checksConfigSchema.parse({})))).toEqual([
+    "siblingAffordance",
+  ]);
+  expect(
+    designLegibilityOptions(
+      checksConfigSchema.parse({ siblingAffordance: { enabled: false } }),
+    ),
+  ).toBeUndefined();
+  // A design reference's capture records it.
+  const designCapture = observeOptionsFor(
+    {
+      designReference: {},
+      project: { checks: checksConfigSchema.parse({}) },
+    } as unknown as Parameters<typeof observeOptionsFor>[0],
+    false,
+  );
+  expect(designCapture).toMatchObject({
+    designComparison: true,
+    legibility: { siblingAffordance: true, rowAlign: false },
+  });
 });
 
 test("checks.negativeSpacing validates and passes through the display exemption", () => {

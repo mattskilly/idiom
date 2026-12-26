@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { addDesignCommand } from "../src/commands/design.js";
+import { addDesignCommand, readDesignSteps } from "../src/commands/design.js";
 import { initProject } from "../src/commands/init.js";
 import {
   designReferences,
@@ -110,6 +110,48 @@ test("site references join declarations and default to the site name", () => {
   ]);
 });
 
+test("query, hash and steps are accepted where a page can use them", () => {
+  const steps = [{ action: "click", selector: ".tab" }];
+  const view = { query: "start=templates&n=1", hash: "pane", steps };
+  expect(
+    designReferences({
+      design: designDeclarationSchema.parse({ source: "a.html", ...view }),
+    }),
+  ).toEqual([{ name: "design", source: "a.html", figma: false, ...view }]);
+  const page = "https://example.test/board";
+  for (const ok of [
+    { source: page, steps },
+    { site: page, steps },
+  ])
+    expect(designDeclarationSchema.safeParse(ok).success).toBe(true);
+  for (const bad of [
+    { source: page, query: "a=1" },
+    { site: page, hash: "pane" },
+    { source: "a.png", query: "a=1" },
+    { source: FIGMA_URL, hash: "pane" },
+    { source: "a.png", steps },
+    { source: FIGMA_URL, steps },
+    { source: "a.html", query: "a b" },
+    { source: "a.html", query: "a=1#pane" },
+    { source: "a.html", query: "?a=1" },
+    {
+      source: "a.html",
+      steps: [
+        {
+          action: "drag",
+          selector: "a",
+          offset: { x: 1, y: 1 },
+          hold: true,
+        },
+      ],
+    },
+  ])
+    expect(
+      designDeclarationSchema.safeParse(bad).success,
+      JSON.stringify(bad),
+    ).toBe(false);
+});
+
 test("viewport selection: nearest width, earlier on ties, explicit override", () => {
   expect(selectDesignViewport({}, 375, viewports)).toBe("mobile");
   expect(selectDesignViewport({}, 1280, viewports)).toBe("desktop");
@@ -191,6 +233,57 @@ test("validate rejects an unknown design viewport; design add upserts named refe
       source: "c.html",
     });
     expect(await design()).toBe("c.html");
+
+    // Views: one board, driven by its URL and steps.
+    const add = (options: { source?: string; name?: string; query?: string }) =>
+      addDesignCommand({
+        project: directory,
+        cwd: directory,
+        state: "home",
+        source: "c.html",
+        steps,
+        ...options,
+      });
+    const stepsFile = join(directory, "steps.json");
+    await writeFile(stepsFile, '[{"action":"waitFor","selector":".tab"}]');
+    const steps = await readDesignSteps("steps.json", directory);
+    await add({ name: "templates", query: "start=templates" });
+    const views = [
+      { source: "c.html" },
+      { source: "c.html", name: "templates", query: "start=templates", steps },
+    ];
+    expect(await design()).toEqual(views);
+    // As authored: the step's default state is not written into the flow.
+    expect(steps).toEqual([{ action: "waitFor", selector: ".tab" }]);
+    expect(
+      (await add({ name: "templates", query: "start=templates" })).changed,
+    ).toBe(false);
+    await expect(add({ source: "a.png" })).rejects.toThrow(
+      "example.json: states[0].design.steps: steps apply to an HTML design",
+    );
+    expect(await design()).toEqual(views);
+    await writeFile(stepsFile, '[{"action":"click"}]');
+    await expect(readDesignSteps("steps.json", directory)).rejects.toThrow(
+      "steps.json: [0].selector",
+    );
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...raw,
+        states: [
+          {
+            ...raw.states[0],
+            design: [
+              "a.html",
+              { source: "c.html", steps: [{ action: "click" }] },
+            ],
+          },
+        ],
+      }),
+    );
+    await expect(validateProject({ project: directory })).rejects.toThrow(
+      "states[0].design[1].steps[0].selector",
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -90,10 +90,7 @@ import { checkChangedCli } from "./commands/check-cli-changed.js";
 import { checkFlowCli } from "./commands/check-cli-flow.js";
 import { checkGateCli } from "./commands/check-cli-gate.js";
 import { compareCommand } from "./commands/compare.js";
-import {
-  type ContextDependencies,
-  contextCommand,
-} from "./commands/context.js";
+import { type ContextDependencies, contextReport } from "./commands/context.js";
 import {
   coverageCommand,
   renderCoverage,
@@ -106,7 +103,11 @@ import {
   ratifyCommand,
   repeatedChangeCommand,
 } from "./commands/decide.js";
-import { addDesignCommand } from "./commands/design.js";
+import {
+  addDesignCommand,
+  readDesignSteps,
+  showDesignCommand,
+} from "./commands/design.js";
 import {
   renderDoctorReport,
   renderGateDoctor,
@@ -144,6 +145,10 @@ import {
   renderLearnCorrections,
 } from "./commands/learn-corrections.js";
 import {
+  learnDedupeCommand,
+  renderLearnDedupe,
+} from "./commands/learn-dedupe.js";
+import {
   learnFeedbackCommand,
   renderLearnFeedback,
 } from "./commands/learn-feedback.js";
@@ -166,6 +171,7 @@ import {
   learnListCommand,
   renderLearnList,
 } from "./commands/learn-misses.js";
+import { learnUndoCommand, renderLearnUndo } from "./commands/learn-undo.js";
 import { nightlyCommand, renderNightly } from "./commands/nightly.js";
 import { quickCommand } from "./commands/quick.js";
 import { receiptCommand } from "./commands/receipt.js";
@@ -185,6 +191,10 @@ import {
 } from "./commands/report.js";
 import { pageReviewCommand, reviewCommand } from "./commands/review.js";
 import { type RulingDependencies, rulingCommand } from "./commands/ruling.js";
+import {
+  renderRulingImport,
+  rulingImportCommand,
+} from "./commands/ruling-import.js";
 import { scorecardCommand } from "./commands/scorecard.js";
 import { type StartDependencies, startCommand } from "./commands/start.js";
 import { steerCommand } from "./commands/steer.js";
@@ -271,6 +281,8 @@ import { advisoryCount } from "./review/advisory.js";
 import type { PageReviewDependencies } from "./review/page.js";
 import type { ReviewOutcome } from "./review/report.js";
 import type { ReviewDependencies } from "./review/run.js";
+import { RULINGS_FIX, rulingMissingLines } from "./rulings/health.js";
+import { designViewSuffix } from "./schemas/design.js";
 import { type PageFocusArea, pageFocusAreas } from "./schemas/finding.js";
 import { type CritiqueProvider, stressProfiles } from "./schemas/project.js";
 import {
@@ -335,6 +347,8 @@ export type ProgramDependencies = {
       | import("./integrity/vendored.js").VendoredDependencies
       | undefined;
   };
+  /** Test seam for the commit `check` names and `--expect-base` demands. */
+  checkTested?: import("./commands/check-tested.js").TestedDependencies;
   bisect?: import("./attribution/bisect.js").BisectDependencies;
   /** Test seam for baseline advance: the base capture and lock timing. */
   baselineAdvance?: {
@@ -609,6 +623,7 @@ export function createProgram(
     review: reviewDependencies,
     integrity: dependencies.integrity,
     keptRuns: dependencies.keptRuns,
+    tested: dependencies.checkTested,
   };
   /** init and upgrade ask once; a failure here never fails either command. */
   const askReportConsent = async (
@@ -1345,9 +1360,12 @@ export function createProgram(
       },
     );
 
-  program
+  const design = program
     .command("design")
-    .description("Configure intended designs (HTML, images or Figma frames)")
+    .description(
+      "Configure and show intended designs (HTML, images or Figma frames)",
+    );
+  design
     .command("add <state> <source>")
     .description(
       "Attach an intended design (a local HTML file/directory, prototype URL, PNG/JPEG/WebP image, or Figma frame URL) to an authored state",
@@ -1361,26 +1379,85 @@ export function createProgram(
       "--viewport <name>",
       "compare this reference only at this project viewport",
     )
+    .option(
+      "--query <query>",
+      "open a local HTML design with this URL query, such as start=templates",
+    )
+    .option("--hash <hash>", "open a local HTML design at this URL hash")
+    .option(
+      "--steps <file.json>",
+      "run these web steps (a JSON array) on the design page before comparing",
+    )
     .action(
       async (
         state: string,
         source: string,
-        options: { flow?: string; name?: string; viewport?: string },
+        options: {
+          flow?: string;
+          name?: string;
+          viewport?: string;
+          query?: string;
+          hash?: string;
+          steps?: string;
+        },
         command: Command,
       ) => {
         const shared = command.optsWithGlobals<SharedOptions>();
+        const view = {
+          query: options.query?.replace(/^\?/, ""),
+          hash: options.hash?.replace(/^#/, ""),
+        };
+        const steps =
+          options.steps === undefined
+            ? undefined
+            : await readDesignSteps(options.steps, dependencies.cwd);
         const result = await addDesignCommand({
           state,
           source,
           name: options.name,
           viewport: options.viewport,
+          ...view,
+          steps,
           flow: options.flow,
           project: shared.project,
           cwd: dependencies.cwd,
         });
         writeOut(
-          `${result.changed ? "Set" : "Kept"} design for ${state}: ${result.source}`,
+          `${result.changed ? "Set" : "Kept"} design for ${state}: ${result.source}${designViewSuffix(view)}${steps === undefined ? "" : ` (${steps.length} ${steps.length === 1 ? "step" : "steps"})`}`,
         );
+      },
+    );
+
+  design
+    .command("show <state>")
+    .description(
+      "Render a state's intended designs and list the controls each board draws, for whoever builds the state",
+    )
+    .option("--flow <id>", "disambiguate the state across flow manifests")
+    .option("--viewport <name>", "render at this project viewport")
+    .option("--require", "exit 2 when the state has no design attached")
+    .option("--json", "print the references and control facts as JSON")
+    .action(
+      async (
+        state: string,
+        options: {
+          flow?: string;
+          viewport?: string;
+          require?: boolean;
+          json?: boolean;
+        },
+        command: Command,
+      ) => {
+        const shared = command.optsWithGlobals<SharedOptions>();
+        const { result, text } = await showDesignCommand({
+          state,
+          flow: options.flow,
+          viewport: options.viewport,
+          require: options.require,
+          project: shared.project,
+          cwd: dependencies.cwd,
+        });
+        writeOut(options.json ? jsonPayload(result) : text);
       },
     );
 
@@ -2046,6 +2123,10 @@ export function createProgram(
       "--ref <commit-ish>",
       "build and check a fixed commit in a temporary detached worktree",
     )
+    .option(
+      "--expect-base <ref>",
+      "before any capture, exit 2 unless HEAD is at <ref> or has only .idiom/ commits on top of it",
+    )
     .option("--prod", "capture and check a fresh production build")
     .option(
       "--states <ids>",
@@ -2461,7 +2542,7 @@ export function createProgram(
     )
     .option(
       "--answer",
-      "answer each escalation precedent settles through ab answer (default: list only)",
+      "answer each escalation precedent settles through ab answer; on Autobuild 2, post the guidance to the build's channel (default: list only)",
     )
     .option("--history", "list every escalation Idiom answered, newest first")
     .option("--json", "print the result as JSON (experimental)")
@@ -2498,6 +2579,7 @@ export function createProgram(
             ? jsonPayload({
                 escalations: result.pass.items,
                 answered: result.pass.answered,
+                posted: result.pass.posted,
                 warnings: result.warnings,
               })
             : result.text,
@@ -4102,10 +4184,12 @@ export function createProgram(
       },
     );
 
-  program
+  const rulingGroup = program
     .command("ruling")
     .description("record a reviewed design ruling or explicit no-rule outcome")
-    .requiredOption("--decision <id>", "unruled decision id")
+    // Checked in the action: commander would demand a required option of
+    // `ruling import` too.
+    .option("--decision <id>", "unruled decision id")
     .option("--candidate <number>", "one-based candidate ruling number")
     .option("--wording <text>", "record custom ruling wording")
     .option("--no-rule", "record that this decision deliberately needs no rule")
@@ -4124,7 +4208,7 @@ export function createProgram(
     .action(
       async (
         options: {
-          decision: string;
+          decision?: string;
           candidate?: string;
           wording?: string;
           rule?: boolean;
@@ -4134,11 +4218,17 @@ export function createProgram(
         },
         command: Command,
       ) => {
+        const { decision } = options;
+        if (decision === undefined)
+          command.error(
+            "error: required option '--decision <id>' not specified",
+            { code: "commander.missingMandatoryOptionValue" },
+          );
         const shared = command.optsWithGlobals<SharedOptions>();
         const result = await rulingCommand({
           project: shared.project,
           cwd: dependencies.cwd,
-          decision: options.decision,
+          decision,
           candidate: options.candidate,
           wording: options.wording,
           noRule: options.rule === false,
@@ -4150,8 +4240,37 @@ export function createProgram(
         });
         writeOut(
           result.recorded
-            ? `Recorded ${options.decision} — ${result.path}`
-            : `Cancelled ${options.decision}; no files changed.`,
+            ? `Recorded ${decision} — ${result.path}`
+            : `Cancelled ${decision}; no files changed.`,
+        );
+      },
+    );
+  rulingGroup
+    .command("import")
+    .description(
+      "copy a design file's ruling blocks into the decision log, so they travel with .idiom/",
+    )
+    .option(
+      "--from <file>",
+      "design file to read (default: the project's design file)",
+    )
+    .option("--dry-run", "list what would be imported and write nothing")
+    .exitOverride()
+    .action(
+      async (
+        options: { from?: string; dryRun?: boolean },
+        command: Command,
+      ) => {
+        const shared = command.optsWithGlobals<SharedOptions>();
+        writeOut(
+          renderRulingImport(
+            await rulingImportCommand({
+              project: shared.project,
+              cwd: dependencies.cwd,
+              from: options.from,
+              dryRun: options.dryRun,
+            }),
+          ),
         );
       },
     );
@@ -4180,7 +4299,10 @@ export function createProgram(
       (value: string, previous: string[]) => [...previous, value],
       [],
     )
-    .option("--ruling", "record the observation as a design-law ruling")
+    .option(
+      "--ruling",
+      "record the observation as a design-law ruling; without it, words Idiom cannot measure are kept as an observation",
+    )
     .option("--wording <text>", "ruling wording (with --ruling)")
     .addOption(
       new Option(
@@ -4213,7 +4335,7 @@ export function createProgram(
     )
     .option(
       "--dry-run",
-      "show what --harvest or --feedback would record; write nothing",
+      "show what --harvest, --feedback, --dedupe or --undo would do; write nothing",
     )
     .option(
       "--feedback <file|dir>",
@@ -4244,6 +4366,22 @@ export function createProgram(
     .option(
       "--import <file.md|name>",
       "import a Markdown table of misses; with --list, filter to an import",
+    )
+    .option(
+      "--as <name>",
+      "with --import: import under this name instead of the file's, so that import's records are updated",
+    )
+    .option(
+      "--new",
+      "with --import: import as a separate catalog even when its rows already exist under another import",
+    )
+    .option(
+      "--dedupe <import>",
+      "remove later duplicates of the same row in an import, keeping the lowest id",
+    )
+    .option(
+      "--undo <id>",
+      "remove what a learn wrote: its record, and its ruling or config edit",
     )
     .option(
       "--replay <name|file>",
@@ -4278,6 +4416,10 @@ export function createProgram(
         observation: string | undefined,
         options: {
           import?: string;
+          as?: string;
+          new?: boolean;
+          dedupe?: string;
+          undo?: string;
           replay?: string;
           list?: boolean;
           covered?: string;
@@ -4326,13 +4468,15 @@ export function createProgram(
           options.confirm !== undefined,
           importing,
           options.replay !== undefined,
+          options.dedupe !== undefined,
+          options.undo !== undefined,
           options.corrections === true,
           options.acceptCorrection !== undefined,
           options.declineCorrection !== undefined,
         ].filter(Boolean).length;
         if (modes !== 1)
           throw new IdiomError(
-            "choose exactly one learn mode: an observation, --list, --covered <id>, --fixture <id>, --harvest, --feedback <file|dir>, --confirm [ids...], --import <file.md>, --replay <import>, --corrections, --accept-correction <id> or --decline-correction <id>",
+            "choose exactly one learn mode: an observation, --list, --covered <id>, --fixture <id>, --harvest, --feedback <file|dir>, --confirm [ids...], --import <file.md>, --replay <import>, --dedupe <import>, --undo <id>, --corrections, --accept-correction <id> or --decline-correction <id>",
           );
         const answering =
           options.acceptCorrection !== undefined
@@ -4373,8 +4517,24 @@ export function createProgram(
         if (options.since !== undefined && options.harvest !== true)
           throw new IdiomError("--since requires --harvest");
         const feedback = options.feedback !== undefined;
-        if (options.dryRun === true && options.harvest !== true && !feedback)
-          throw new IdiomError("--dry-run requires --harvest or --feedback");
+        const dedupe = options.dedupe !== undefined;
+        const undo = options.undo !== undefined;
+        if (
+          options.dryRun === true &&
+          options.harvest !== true &&
+          !feedback &&
+          !dedupe &&
+          !undo
+        )
+          throw new IdiomError(
+            "--dry-run requires --harvest, --feedback, --dedupe or --undo",
+          );
+        for (const [flag, set] of [
+          ["--as", options.as !== undefined],
+          ["--new", options.new === true],
+        ] as const)
+          if (set && !importing)
+            throw new IdiomError(`${flag} requires --import <file.md>`);
         for (const [flag, set] of [
           ["--file-tickets", options.fileTickets === true],
           ["--model", options.model === true],
@@ -4426,7 +4586,9 @@ export function createProgram(
           importing ||
           options.replay !== undefined ||
           options.list ||
-          feedback
+          feedback ||
+          dedupe ||
+          undo
         ) {
           const conflicting = [
             options.state !== undefined && "--state",
@@ -4438,7 +4600,7 @@ export function createProgram(
           ].filter((flag): flag is string => typeof flag === "string");
           if (conflicting.length > 0)
             throw new IdiomError(
-              `${conflicting.join(", ")} ${conflicting.length === 1 ? "applies" : "apply"} only to an observation, not with ${importing ? "--import" : options.replay !== undefined ? "--replay" : feedback ? "--feedback" : "--list"}`,
+              `${conflicting.join(", ")} ${conflicting.length === 1 ? "applies" : "apply"} only to an observation, not with ${importing ? "--import" : options.replay !== undefined ? "--replay" : feedback ? "--feedback" : dedupe ? "--dedupe" : undo ? "--undo" : "--list"}`,
             );
         }
         const projectOptions = {
@@ -4494,6 +4656,8 @@ export function createProgram(
             ...projectOptions,
             file: options.import,
             flow: options.flow,
+            as: options.as,
+            separate: options.new,
             clock: dependencies.learn?.clock,
           });
           writeOut(
@@ -4501,10 +4665,32 @@ export function createProgram(
           );
           return;
         }
+        if (options.dedupe !== undefined) {
+          const result = await learnDedupeCommand({
+            ...projectOptions,
+            importName: options.dedupe,
+            dryRun: options.dryRun,
+          });
+          writeOut(renderLearnDedupe(result));
+          return;
+        }
+        if (options.undo !== undefined) {
+          writeOut(
+            renderLearnUndo(
+              await learnUndoCommand({
+                ...projectOptions,
+                id: options.undo,
+                dryRun: options.dryRun,
+              }),
+            ),
+          );
+          return;
+        }
         if (options.replay !== undefined) {
           const result = await learnReplayCommand({
             ...projectOptions,
             importName: options.replay,
+            clock: dependencies.learn?.clock,
           });
           writeOut(
             options.json ? jsonPayload(result) : renderLearnReplay(result),
@@ -4581,7 +4767,7 @@ export function createProgram(
         }
         writeOut(
           result.recorded
-            ? `Recorded ${result.id} (${result.kind})${result.proposal === undefined ? "" : ", open, with a draft flow state proposal"} — ${result.paths.join(", ")}\n${result.next}`
+            ? `Recorded ${result.id} (${result.kind})${result.proposal === undefined ? "" : ", open, with a draft flow state proposal"} — ${result.paths.join(", ")}\n${result.next}\nUndo: idiom learn --undo ${result.id}`
             : "Cancelled; no files changed.",
         );
       },
@@ -4701,23 +4887,50 @@ export function createProgram(
       "lower the byte ceiling (6000-12000); the design floor always fits",
       parsePositiveInt,
     )
+    .option("--json", "print the brief and the ruling counts as JSON")
+    .option(
+      "--require-rulings",
+      "exit 2 when a named ruling cannot be read (after printing the brief)",
+    )
     .action(
       async (
         flow: string | undefined,
-        options: { file?: string; maxBytes?: number },
+        options: {
+          file?: string;
+          maxBytes?: number;
+          json?: boolean;
+          requireRulings?: boolean;
+        },
         command: Command,
       ) => {
         const shared = command.optsWithGlobals<SharedOptions>();
+        const report = await contextReport({
+          project: shared.project,
+          flow,
+          file: options.file,
+          maxBytes: options.maxBytes,
+          cwd: dependencies.cwd,
+          dependencies: dependencies.context,
+        });
         writeOut(
-          await contextCommand({
-            project: shared.project,
-            flow,
-            file: options.file,
-            maxBytes: options.maxBytes,
-            cwd: dependencies.cwd,
-            dependencies: dependencies.context,
-          }),
+          options.json === true
+            ? jsonPayload({
+                ...(report.flow === undefined ? {} : { flow: report.flow }),
+                brief: report.brief,
+                rulings: report.rulings,
+              })
+            : report.brief,
         );
+        const unreadable = rulingMissingLines(report.health);
+        if (options.requireRulings === true && unreadable.length > 0) {
+          for (const line of unreadable) writeErr(line);
+          writeErr(`Fix: ${RULINGS_FIX}`);
+          throw new CommanderError(
+            EXIT_CODES["run-failure"],
+            "idiom.rulings-unreadable",
+            unreadable[0] as string,
+          );
+        }
       },
     );
 

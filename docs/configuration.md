@@ -22,7 +22,7 @@ Every top-level area of `.idiom/project.json`, its purpose and the default to kn
 | `coverage` | Routes `idiom coverage` leaves out | None excluded | [Coverage](#coverage) |
 | `brief` | Reference products and brief template | No references | [Briefs](#briefs) |
 | `findingNames` | Whether a worktree consults the primary's names | Shared with the primary checkout | [Finding names](#finding-names) |
-| `buildRuns` | How many check runs from linked worktrees the primary checkout keeps | Newest 30, last 14 days | [Build runs](#build-runs) |
+| `buildRuns` | How many check runs from linked worktrees the primary checkout keeps | Newest 30, last 14 days, 4 GB in total | [Build runs](#build-runs) |
 | `attribution` | Ticket-id pattern for a new finding's likely cause | `[A-Z]+-\d+` or `file-\d+` | [Attribution](#attribution) |
 | `nightly` | What `idiom nightly` files: severity, labels, proposal directory, triage state; the base its checkout must match, and whether a stale checkout is checked | `major`, `["idiom"]`, `.idiom/reports/nightly`; base the remote HEAD; a stale checkout is checked but files nothing | [Nightly](#nightly) |
 | `learn` | Whether `idiom learn --corrections` learns from your edits of verified agent UI changes, and extra agent authors | Off | [Learning from corrections](#learning-from-corrections) |
@@ -59,7 +59,7 @@ The configured `port` is a template, not a pin. Each capture serves the applicat
 
 To capture a dev server that is already running instead (a build loop, an agent session), set `"reuse": true` in `server` or pass `--reuse-server` to `check`. When the ready URL answers 200 within two seconds, capture uses that server at the configured origin and never builds, starts or stops it; the timing line reports `build reused, server start reused`. Otherwise the capture starts its own server as usual. The server at `readyUrl` is captured as-is: make sure it serves this checkout. `idiom check --gate` verifies reuse against `server.production.distDir/BUILD_ID` when it can ([commands.md](commands.md#gate-a-build)). `server.reuse` has no default and is not part of any baseline or capture-settings identity.
 
-Before starting the application, Idiom checks the ready URL: if anything already answers there, the capture stops with `server failed to start: port <port> in use — <readyUrl> already answers`, followed by `cannot start application server: <readyUrl> already answers — port <port> in use by another process`, instead of capturing a server it did not start. Any server that exits or never becomes ready ends the run the same way: a first line `server failed to start: <exit/signal or timeout> — <last stderr lines, redacted>`, the existing detail, a `Fix:` line, and exit code `2` (see [Exit codes and setup failures](commands.md#exit-codes-and-setup-failures)). Run `idiom doctor [flow]` to boot the server once with these settings and see which step fails. Console, DOM and accessibility evidence is recorded against the configured origin, so finding identity, decisions and baselines do not change with the port; each tuple's metadata keeps the origin actually served and records the configured one as `canonicalOrigin`.
+Before starting the application, Idiom checks the ready URL: if anything already answers there, the capture stops with `server failed to start: port <port> in use — <readyUrl> already answers`, followed by `cannot start application server: <readyUrl> already answers — port <port> in use by another process`, instead of capturing a server it did not start. Any server that exits or never becomes ready ends the run the same way: a first line (after `check`'s [`tested:` line](commands.md#which-commit-was-checked)) `server failed to start: <exit/signal or timeout> — <last stderr lines, redacted>`, the existing detail, a `Fix:` line, and exit code `2` (see [Exit codes and setup failures](commands.md#exit-codes-and-setup-failures)). Run `idiom doctor [flow]` to boot the server once with these settings and see which step fails. Console, DOM and accessibility evidence is recorded against the configured origin, so finding identity, decisions and baselines do not change with the port; each tuple's metadata keeps the origin actually served and records the configured one as `canonicalOrigin`.
 
 `viewports` lists the widths every flow is captured at (default: `desktop` 1440×900 and `mobile` 390×844). When they jump from a phone (narrower than 640px) to a desktop (1200px or wider) with nothing in between, `idiom init` and `idiom init --validate` suggest adding a tablet viewport such as `{ "name": "tablet", "width": 768, "height": 1024 }` (or 1024 wide). It is a suggestion only: the defaults do not change and readiness is unaffected.
 
@@ -767,6 +767,7 @@ Besides the original ten checks, `check` and `review` run additional checks buil
 | `ragged-row` | on by default (`checks.raggedRow`): cards in one visual row of a repeated collection whose bottoms differ by more than 8px, once per row |
 | `row-align` | on by default (`checks.rowAlign`; `tolerance` in CSS px, default 1): among at least 3 stacked sibling rows, the same control (the j-th text input, select, switch, checkbox, button or swatch) starting off the edge most rows share, once per row group; or a row whose controls wrap onto a second line |
 | `oversized-control` | on by default (`checks.oversizedControl`; `maxHeight` in CSS px, default 28): a switch, checkbox or radio drawn taller than `maxHeight`, or at least 1.5× the median of the same kind around it, measured by the part it draws, not a touch-padded hit area |
+| `sibling-affordance` | on by default (`checks.siblingAffordance`; `minShare` from 0.5 to 1, default 0.6): among at least 4 sibling sections or rows, the ones missing an action (a link, button or field with the same name once the row's own label is stripped) that at least `minShare` of them carry, once per group; hidden, inert and disabled siblings, inner-row actions, a same-kind substitute action and siblings the state's HTML design also leaves without it are exempt |
 | `approved-look` | opt-in: runs once a control is approved with `idiom approve` (`checks.approvedLook`; `enabled`, and `tolerances` in CSS px for `size`, `fontSize`, `padding`, `gap`, `radius`, `border` and `position`, default 1, plus `fontWeight`, default 0): an approved control whose parts, fonts, spacing, radius, border, fill or size changed, or that can no longer be found; a state that links a design is skipped |
 | `text-occlusion` | on by default (`checks.textOcclusion`): text more than 30% covered, by hit test, by an opaque element painted above it in the same layer |
 | `state-jump` | an element present in two linked states (a `from` state and its source, or toggle combinations of one base) that moves or changes size by more than 1px; a state's `intendedChanges` exempt elements |
@@ -855,6 +856,7 @@ The font, link, focus, typography, image, layout-shift and interaction-shift che
     "raggedRow": { "enabled": true },
     "rowAlign": { "enabled": true, "tolerance": 1 },
     "oversizedControl": { "enabled": true, "maxHeight": 28 },
+    "siblingAffordance": { "enabled": true, "minShare": 0.6 },
     "approvedLook": { "enabled": true, "tolerances": { "size": 1, "fontSize": 1, "padding": 1, "gap": 1, "radius": 1, "border": 1, "position": 1, "fontWeight": 0 } },
     "textOcclusion": { "enabled": true },
     "a11yTree": { "enabled": true, "ignore": [] },
@@ -1257,9 +1259,9 @@ When a director states a measurable law, `idiom learn` (and `idiom ruling --word
 
 Unstated share tolerances default to 1px. Centring tolerances below 1.5px are measured at the 1.5px font-metric floor, and the diff says so. Learned scopes and invariants carry the director's sentence as their `name`, and findings cite it.
 
-The surface comes from a fixed vocabulary, so the same words always give the same configuration: toolbar → `[role="toolbar"]`, menu → `[role="menu"], [role="menubar"]`, field group or fieldset → `fieldset, [role="group"]`, form → `form`, dialog or modal → `dialog, [role="dialog"]`, tab list or tab bar → `[role="tablist"]`, navigation or nav → `nav, [role="navigation"]`. Another surface ("in the inspector") is resolved from `--selector`, then from the state's newest capture; without either it stays a ruling and the diff says why. `idiom ruling` uses the vocabulary only. Share laws on buttons or items must name a surface; menu items, tabs and fields imply menu, tab list and form. One-row and controls-centred laws compile only on a toolbar: the vocabulary's toolbar, or a surface outside it whose name ends in "toolbar" or "bar" ("the selection toolbar", "in the format bar"). Centring sentences about any other surface, or about labels and text, stay with text-centering or a ruling. A one-row sentence about another surface stays a ruling and says why. "Horizontally centred" is never a toolbar law. A content law's component is the sentence's subject ("cards show…", "section cards never show…") or the noun after "no previews in"; it resolves like any other surface, so "cards" needs `--selector .card` or a capture, and `idiom ruling` compiles it only for a vocabulary surface. Kind words: name, title, label, text, heading, caption, description, copy and link are `text` (a link is measured by what it shows); icon and glyph are `icon`; image, picture, photo, thumbnail, preview, screenshot and illustration are `image`; media, video and embed are `media`; button and control are `control`. Only an exclusive statement compiles: "show only A and B", a verb followed by nothing but kinds ("cards show an icon and name"), a ban ("never show", "no previews in") or a hover-only phrase; an item negated after a comma ("buttons show text, not icons") is banned. A ban or hover-only phrase also needs a plain list of kinds, so a limit ("no more than two buttons in the toolbar") stays a ruling. Observations that mention content ("the nav contains too many links", "the modal includes a button that is too small") and words that name no kinds ("the cards feel cramped") stay a ruling, and kinds with no component ("previews only on hover") stay a ruling that says to name it. The surface can be the sentence's subject ("the toolbar is…"); a modified noun outside the vocabulary ("the selection toolbar") is kept whole and resolved like any other unknown surface.
+The surface comes from a fixed vocabulary, so the same words always give the same configuration: toolbar → `[role="toolbar"]`, menu → `[role="menu"], [role="menubar"]`, field group or fieldset → `fieldset, [role="group"]`, form → `form`, dialog or modal → `dialog, [role="dialog"]`, tab list or tab bar → `[role="tablist"]`, navigation or nav → `nav, [role="navigation"]`. Another surface ("in the inspector") is resolved from `--selector`, then from the state's newest capture; without either it does not compile and the diff says why. Words that do not compile stay an observation in `idiom learn` and a ruling in `idiom ruling`. `idiom ruling` uses the vocabulary only. Share laws on buttons or items must name a surface; menu items, tabs and fields imply menu, tab list and form. One-row and controls-centred laws compile only on a toolbar: the vocabulary's toolbar, or a surface outside it whose name ends in "toolbar" or "bar" ("the selection toolbar", "in the format bar"). Centring sentences about any other surface, or about labels and text, stay with text-centering or do not compile. A one-row sentence about another surface does not compile and says why. "Horizontally centred" is never a toolbar law. A content law's component is the sentence's subject ("cards show…", "section cards never show…") or the noun after "no previews in"; it resolves like any other surface, so "cards" needs `--selector .card` or a capture, and `idiom ruling` compiles it only for a vocabulary surface. Kind words: name, title, label, text, heading, caption, description, copy and link are `text` (a link is measured by what it shows); icon and glyph are `icon`; image, picture, photo, thumbnail, preview, screenshot and illustration are `image`; media, video and embed are `media`; button and control are `control`. Only an exclusive statement compiles: "show only A and B", a verb followed by nothing but kinds ("cards show an icon and name"), a ban ("never show", "no previews in") or a hover-only phrase; an item negated after a comma ("buttons show text, not icons") is banned. A ban or hover-only phrase also needs a plain list of kinds, so a limit ("no more than two buttons in the toolbar") does not compile. Observations that mention content ("the nav contains too many links", "the modal includes a button that is too small") and words that name no kinds ("the cards feel cramped") do not compile, nor do kinds with no component ("previews only on hover"), which say to name it. The surface can be the sentence's subject ("the toolbar is…"); a modified noun outside the vocabulary ("the selection toolbar") is kept whole and resolved like any other unknown surface.
 
-Words that state a law but cannot configure it (a 16px minimum gap, a 0px centring tolerance) and every other banned property stay a ruling, in the director's words, with a `Not compiled to a check:` line explaining why. `idiom learn --ruling` always records a ruling. A second law for a surface that already has one is refused; edit the entry in `.idiom/project.json`. Laws are listed under Craft checks in `idiom context`.
+Words that state a law but cannot configure it (a 16px minimum gap, a 0px centring tolerance) and every other banned property are recorded by `idiom learn` as an observation, in the director's words, with a `Not compiled to a check:` line explaining why. `idiom learn --ruling` always records a ruling, and only it does. `idiom learn --undo <id>` reverses a law's edit ([undo a learn](commands.md#undo-a-learn)). A second law for a surface that already has one is refused; edit the entry in `.idiom/project.json`. Laws are listed under Craft checks in `idiom context`.
 
 ### Probe
 
@@ -1425,7 +1427,7 @@ Configure a project-relative or absolute local directory in `.idiom/project.json
 }
 ```
 
-A baseline is recorded only from a clean tree. `check` (when it would record the first baseline) and `baseline record|accept` check this before they start the server. These paths never make the tree dirty, because Idiom writes them during a run:
+A baseline is recorded only from a clean tree. `check` (when it would record the first baseline) and `baseline record|accept` check this before they start the server. These paths never make the tree dirty, because Idiom writes them during a run (`check` itself writes only those Git does not track):
 
 - `.idiom/finding-names.json`
 - `.idiom/finding-renames.jsonl`
@@ -1460,11 +1462,12 @@ To isolate capture from changes or merges in the invoking checkout, use [`captur
 
 - `advanced`: the missing tuples were captured at the target commit and one record there was written to the base cache (and, with `--commit-file`, to `.idiom/baselines/<flow>.json`).
 - `current`: a stored record already speaks for the target by the gate's own rule, so nothing was captured. The rule is the same one the gate uses: a record at the target, or at an ancestor with only non-UI or bookkeeping changes since and the same checks configuration. That rule is how the advance decides which flows a merge affected. A merge that touches no UI captures nothing.
+- `covered`: another advance is already running on this commit or a newer one, so this one stops waiting, captures nothing and exits 0. It applies only when the other advance will leave nothing to do: the same Idiom build and checks configuration, every flow this one would advance, and no `--commit-file` here. If the other advance then fails, the next advance picks the commit up.
 - `superseded`: a stored record is newer than the target, so the older advance writes nothing and exits 0.
 - `absent`: the flow is not on the target yet. This is not a failure.
 - `FAILED`: the capture threw or any tuple failed. **Nothing is written**: the previous baseline stays in place. The command prints `idiom: baseline advance failed for <flow> at <sha>: <reason>; the previous baseline is unchanged` on stderr and exits 2.
 
-The advance captures only what the **target** commit declares (its own flow and project files), so a branch that adds states or viewports never makes the target's advance fail. Advances of one project are serialised by a lock beside the base cache (`advance.lock`). A second advance waits up to `--wait` (default `30m`) and then fails, naming the holder. A lock whose process is gone, or that is over two hours old, is taken over. If an intermediate merge's advance never ran, the next one covers everything since the last stored record.
+The advance captures only what the **target** commit declares (its own flow and project files), so a branch that adds states or viewports never makes the target's advance fail. Advances of one project are serialised by a lock beside the base cache (`advance.lock`). The target is resolved before waiting, and the lock records the commit its holder is advancing. A second advance that is not `covered` waits up to `--wait` (default `30m`) and then fails, naming the holder; once it has the lock it resolves the target again, in case the branch moved. A lock whose process is gone, or that is over two hours old, is taken over. If an intermediate merge's advance never ran, the next one covers everything since the last stored record.
 
 ## Finding names
 
@@ -1476,7 +1479,7 @@ In a linked Git worktree, finding names union `.idiom/finding-names.json` with t
 }
 ```
 
-The `--isolated-registry` flag on `check`, `review` and `baseline record|accept` does the same for one run and overrides the key. An isolated worktree still reads the primary checkout's `.idiom/finding-renames.jsonl`: it only maps names a [kept build run](commands.md#where-gate-runs-are-kept) was renamed from, and never refuses a run.
+The `--isolated-registry` flag on `check`, `review` and `baseline record|accept` does the same for one run and overrides the key. An isolated worktree still reads the primary checkout's finding renames (`.idiom/reports/finding-renames.jsonl`, and a committed `.idiom/finding-renames.jsonl`): they only map names a [kept build run](commands.md#where-gate-runs-are-kept) was renamed from, and never refuse a run.
 
 ## Build runs
 
@@ -1484,14 +1487,15 @@ A finished `idiom check` in a linked Git worktree (an Autobuild build, say) is a
 
 ```json
 {
-  "buildRuns": { "keep": 30, "days": 14 }
+  "buildRuns": { "keep": 30, "days": 14, "maxGB": 4 }
 }
 ```
 
 - `keep`: the newest kept runs to retain (default 30). `0` keeps none: build runs are then seen only through the tickets they file.
 - `days`: kept runs older than this are pruned (default 14, at least 1).
+- `maxGB`: the most disk space kept runs may take in total, in GB of 1024³ bytes (default 4; fractions such as `0.5` work). Past it, the oldest are pruned first until the total is at or under the cap, even if that removes the run just kept.
 
-Pruning happens on each new keep. A run with a decision recorded on its findings is never pruned; remove it by hand from `.idiom/reports/.builds/` when you no longer need it. A full run can be large, so the directory can reach several GB at the default.
+Pruning happens on each new keep. A run with a decision recorded on its findings is never pruned; remove it by hand from `.idiom/reports/.builds/` when you no longer need it. A run open in `idiom report --review` is left until the review ends. Both still count toward `maxGB`, so the directory can stay over the cap when they alone exceed it. Pruning by size prints one line on stderr naming the runs removed and the space freed. [`idiom doctor`](commands.md#doctor) warns when the disk runs low.
 
 ## Attribution
 
@@ -1522,7 +1526,7 @@ Every distinct match is recorded, in order; the first is shown. The default `[A-
 }
 ```
 
-`severity` is `blocker`, `major` (default) or `minor`. `labels` are added to every ticket (default `["idiom"]`), each starting with a letter or digit and using only letters, digits, `:`, `.`, `_` and `-`; the first is the label nightly lists to recover what it filed when `.idiom/filed-tickets.json` is missing, so keep it stable. Each finding's category is added as a label too. `out` is where proposals go without autobuild, relative to the project. `triageState` names the state nightly creates tickets in when the ticket source can't discover states (`ab ticket states` fails); in-progress detection is then skipped. When discovery works, it must be a triage-role state, and nightly files there instead of the first one. `--triage-state` overrides it, and `idiom watch` reads it too. Commit `.idiom/filed-tickets.json` after a run.
+`severity` is `blocker`, `major` (default) or `minor`. `labels` are added to every ticket (default `["idiom"]`), each starting with a letter or digit and using only letters, digits, `:`, `.`, `_` and `-`; the first is the label nightly lists to recover what it filed when `.idiom/filed-tickets.json` is missing, so keep it stable. Each finding's category is added as a label too. `out` is where proposals go without autobuild, relative to the project. `triageState` names the state nightly creates tickets in when the ticket source can't discover states (`ab ticket states` fails); in-progress detection is then skipped. When discovery works, it must be a triage-role state, and nightly files there instead of the first one. On Autobuild 2 the only triage state is `triage`; any other name makes the tracker unusable. `--triage-state` overrides it, and `idiom watch` reads it too. Commit `.idiom/filed-tickets.json` after a run.
 
 `base` is the ref nightly compares the checkout with before it checks anything (default the remote HEAD, `origin/HEAD`); set it when the remote HEAD is not the branch your nightly should match. Nightly fetches it first. When HEAD is behind it, nightly still checks but files nothing unless `--file-stale` is passed, and exits `2`. `requireCurrent: true` (or `--require-current`) checks nothing at all on a stale checkout. See [What was checked](commands.md#nightly).
 
@@ -1536,7 +1540,7 @@ Every distinct match is recorded, in order; the first is shown. The default `[A-
 }
 ```
 
-`watch` is off by default. Run `idiom escalations` by hand first to see what it would answer.
+`watch` is off by default. Run `idiom escalations` by hand first to see what it would answer. On Autobuild 2 the pass posts guidance to the build's channel instead of answering; the build stays blocked until its lead decides.
 
 ## Learning from corrections
 
@@ -1650,14 +1654,67 @@ A glob starting with `/` matches the route; any other matches the project-relati
 
 ## Autobuild
 
-**Supported Autobuild versions.** Idiom's wiring works on Autobuild 1.0.x and on 1.1 through 1.11.1, the newest release it is tested with. Each wiring run (`idiom init --wire`, `idiom upgrade`, `idiom doctor`) reads the installed version once: from `node_modules/@defrex/autobuild` (in the project or a parent), then an exact or `^`/`~` pin in `package.json`, then `ab --version` when `ab` is on `PATH`. What changes by version:
+**Supported Autobuild versions.** Idiom's wiring works on Autobuild 1.0.x, 1.1 through 1.11.1, and 2.x through 2.1.1, the newest release it is tested with. Autobuild 2 has its own configuration, so it gets its own form of the gate.
+
+### Autobuild 2
+
+The gate is one entry in `[verify].commands`, the list of shell commands Autobuild runs in order for every build:
+
+```toml
+[commands]
+setup = "npm ci"
+
+[verify]
+commands = [
+  "npm test",
+  "idiom check --gate --fail-on major --deferred warn",
+]
+```
+
+`idiom init --wire --yes` and `idiom upgrade --yes` write it to the shared `autobuild.toml`, printing the diff; without `--yes` they show the diff at a prompt first. They change two keys at most:
+
+- **`[verify].commands`** gets the gate as its last entry. Your existing commands, their order and your comments are kept, and a second run changes nothing. An entry that already passes `check --gate` to Idiom (`npx idiom check --gate …`, or a wrapper with those words) counts as the gate. A script that runs the gate without saying so on its command line is not recognised, so leave wiring off with `--skip-wiring autobuild-gate`.
+- **`[commands].setup`** is written only when you have none, so a fresh build worktree has `idiom` installed. It is the install command your lockfile and `packageManager` call for (such as `npm ci`), the same one the GitHub workflow uses. An existing `setup` is never rewritten. When no `package.json` is found it is left unset, and the plan says so.
+
+Autobuild runs the entry with `sh`, so `idiom` must be on the `PATH` of the machine that runs builds. If it is only a project dependency, write the entry as `npx --no-install idiom check --gate --fail-on major --deferred warn`; wiring leaves it as you wrote it.
+
+If the config uses the single `[verify].command` form, or a shape that cannot be edited safely, nothing is written and the output names the change to make.
+
+**Personal setups** (`.autobuild/autobuild.toml`) are not wired yet. Idiom reports the gate as `unavailable` and writes nothing; add `"idiom check --gate --fail-on major --deferred warn"` to `[verify].commands` there by hand. `idiom doctor` reads either file.
+
+**Record the first baseline** on a clean main, as on Autobuild 1.x ([below](#autobuild-1x)), and commit it with the wiring.
+
+**Autobuild 2 role skills.** Autobuild 2 replaces the 1.x phase skills with role skills, so `idiom init --wire` offers four rows for a shared setup (`.agents/skills/`), on the same terms as the [three 1.x rows](#autobuild-1x):
+
+| Row | File | What the section asks for on UI work |
+| --- | --- | --- |
+| `autobuild-planner` | `.agents/skills/ab-planner/SKILL.md` | Name the flows and states the ticket touches, the design each must match, and the gate |
+| `autobuild-coder` | `.agents/skills/ab-coder/SKILL.md` | Read the context and design before editing; run the gate and fix its findings before finishing |
+| `autobuild-tester` | `.agents/skills/ab-tester/SKILL.md` | Run the gate, compare each changed state with its design, and report every mismatch |
+| `autobuild-code-reviewer` | `.agents/skills/ab-code-reviewer/SKILL.md` | Compare the change with the design and rules, and confirm the gate passed on the current head |
+
+Each section names `idiom context <flow>`, `idiom design show <state>` and the gate, `idiom check --gate --fail-on major`. It is a marked `### Idiom` block under the skill's `## Repository Customizations` heading, the part of a role skill Autobuild keeps for your policy; a rerun replaces only that block. `ab skills upgrade` keeps it, and Idiom never edits `.agents/skills/.ab-pristine/`. A skill without that heading is left alone; run `ab init` to restore the heading, then rerun `idiom init --wire`.
+
+To remove a section, delete its `<!-- idiom:wiring:autobuild-planner:begin -->` / `<!-- idiom:wiring:autobuild-planner:end -->` pair, everything between, and the blank line before it (substitute the row's id for the other roles). A file that had no final newline keeps the one Idiom added. `idiom doctor` reports the four rows with the same statuses as the 1.x ones.
+
+A personal Autobuild 2 setup (`.autobuild/skills/`) is not supported yet: the wiring plan lists these rows as `unavailable`, doctor reports them as `not-applicable`, and nothing is written. If the config and the installed Autobuild disagree on the major version, the rows are `unavailable` with that reason.
+
+The fix step, baseline finalize step, finding verifier, design-review merge rule and `ab-plan`, `ab-implement` and `ab-code-review` skill sections have no Autobuild 2 form. `idiom init` and `idiom upgrade` list each as `unavailable`, and `idiom doctor` names them on one line. To keep the baseline current, use the GitHub job from `idiom init --wire --advance-baseline`, or run `idiom baseline advance` yourself after merges.
+
+If the config and the installed Autobuild disagree (a config that has not been migrated under an Autobuild 2 binary, for example), nothing is written and the reason names both.
+
+### Autobuild 1.x
+
+On Autobuild 1.x the gate is a named step, `[verify.idiom-check]`, that runs `[commands].idiom-check`. The rest of this section applies to 1.x only.
+
+Each wiring run (`idiom init --wire`, `idiom upgrade`, `idiom doctor`) reads the installed version once: from `node_modules/@defrex/autobuild` (in the project or a parent), then an exact or `^`/`~` pin in `package.json`, then `ab --version` when `ab` is on `PATH`. What changes by version:
 
 - **Build inputs.** Autobuild 1.1 moved hydrated inputs (`spec.md`, `context.json`, `guidance.json`, `assets/`) from `.ab/` to a per-session directory named by `$AB_CONTEXT_DIR`. Everything Idiom writes reads `${AB_CONTEXT_DIR:-.ab}/<file>`, which is correct on every version. Idiom's own output stays under `.ab/` (`.ab/idiom`, `.ab/idiom-compare`, `.ab/idiom-decisions`).
 - **Merge rules.** On 1.1 or later the design-review rule is written as `[[merge]]`; older versions, or no detectable version, get `[[landing]]`. On 1.8 or later it is scoped to the project's `agent.uiGlobs` with `paths`.
 - **Verify stages.** On 1.1 or later `[verify].steps` may group steps into parallel stages (`steps = ["typecheck", ["test", "lint"]]`). Idiom appends `"idiom-check"` as its own stage after the others and leaves a gate you placed inside a stage where it is. `failFast` on the gate step is kept.
 - **Verify base.** On 1.10 or later Autobuild gives check steps `AB_VERIFY_BASE`; `idiom check --gate` uses it as its base when no `--changed <base>` is given.
 
-On an Autobuild older than 1.11.1, `idiom doctor` prints one line naming the gap and the upgrade command. After moving a project to Autobuild 1.1 or later, run `idiom upgrade`: it rewrites the finding verifier's command, re-vendors the step skills, and moves an Idiom-written `[[landing]]` rule to `[[merge]]`.
+On an Autobuild older than the newest tested release of its own major (1.11.1 or 2.1.1), `idiom doctor` prints one line naming the gap and how to upgrade; it never tells a 1.x project to move to 2.x. After moving a project to Autobuild 1.1 or later, run `idiom upgrade`: it rewrites the finding verifier's command, re-vendors the step skills, and moves an Idiom-written `[[landing]]` rule to `[[merge]]`.
 
 For the implementing caller after a failed check: Fix the top three findings in rank order (function before appearance), re-run, and stop after three rounds, reporting what remains. One round is one repair batch followed by one check; the initial check is not a repair round. Stop earlier when nothing remains. Repair only within the caller's authorization; remaining blocking findings still withhold completion and do not permit suppressions. The verify agent runs once and deposits its verdict; this does not change the pipeline retry policy.
 
@@ -1898,7 +1955,9 @@ An object has either `source` (any string form above) or `site`, plus the option
 fields. `name` is a lowercase slug (default `figma` for Figma URLs, `site` for a live
 site, otherwise `design`, de-duplicated as `-2`, `-3`); explicit names must be unique. `viewport` must name a
 project viewport, and `colorScheme` (`light`/`dark`) limits a reference to one
-scheme. With one reference the run layout is unchanged (`design/` beside the
+scheme. `query` and `hash` (local HTML only) and `steps` (the same [steps](#steps)
+flow states use; not for images or Figma) pick the view a board shows; see
+[one board file in several views](design-compare.md#compare-one-board-file-in-several-views). With one reference the run layout is unchanged (`design/` beside the
 tuple); with several, each reference is saved under `design/<name>/`. Where two
 element references disagree on a matched element, the check reports a design decision for
 a person to settle with `idiom decide --choose` instead of drift against either;
@@ -1916,7 +1975,8 @@ captured declarations. Example:
       "tolerance": { "ratio": 0.15, "px": 1, "mode": "tighter" },
       "gap": { "px": 2 },
       "fontWeight": 100,
-      "color": 2
+      "color": 2,
+      "allowConsole": ["analytics.js"]
     }
   }
 }
@@ -1941,6 +2001,34 @@ ignores whitespace runs. Families, border styles and text compare discretely.
 `normal` line height and unknown color forms remain literal rather than becoming
 zero/black. `enabled: false` skips comparison and prevents verification of existing
 design findings.
+
+`allowConsole` (default `[]`) lists substrings of known-harmless board errors. A
+design reference whose script or stylesheet failed to load, or that threw an
+uncaught error, is reported as one major `design-drift` finding and not compared;
+an error whose text or URL contains an entry is ignored. A reference whose own
+`steps` failed is reported the same way and cannot be exempted. See
+[When a design reference does not render](design-compare.md#when-a-design-reference-does-not-render).
+
+`design.appComponents` and `design.componentMarkers` are optional and sit under
+`design`, not `checks.designDrift`. `appComponents` maps a component an HTML board
+names to how the app marks it: exactly one of `attribute` (a `data-*` attribute,
+optionally `=value`), `classPrefix` or `selector`, plus the app attributes holding
+its `variant` and `size`. `componentMarkers` sets how a board's source names
+components: `attributes` (default `["component-from-global-scope"]`), `tags`
+(patterns with one `*`, default none), and the source attributes kept as `variant`
+and `size` (defaults `"variant"` and `"size"`). Setting either changes what a
+capture records, so recapture and record affected baselines again. See
+[Check design-system components](design-compare.md#check-design-system-components).
+
+```json
+{
+  "design": {
+    "appComponents": {
+      "Button": { "attribute": "data-slot=button", "variant": "data-variant", "size": "data-size" }
+    }
+  }
+}
+```
 
 Measured drift is minor unless an explicitly declared scale step is crossed.
 For `checks.scales.radius.card: [4, 8, 12, 16]`, a marked card changing from 8 to

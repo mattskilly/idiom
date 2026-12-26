@@ -30,8 +30,18 @@ import {
   validateProjectConfiguration,
 } from "../validation.js";
 import { IDIOM_VERSION } from "../version.js";
+import { detectDependencySetup } from "../wiring/detect.js";
 import { landingWriter } from "../wiring/landing.js";
 import { markers, sectionSpan } from "../wiring/sections.js";
+import {
+  type Autobuild1Surface,
+  type AutobuildClassification,
+  autobuildRefusal,
+  classifyAutobuild,
+  isAutobuild2Shared,
+  PERSONAL_CONFIG,
+  SHARED_CONFIG,
+} from "./schema.js";
 import { type AutobuildFeatures, autobuildFeatures } from "./version.js";
 import {
   baselineFinalizeAddition,
@@ -45,6 +55,7 @@ import {
   renameVerifierReferences,
   verifierCommand,
 } from "./wiring.js";
+import { autobuild2GateAddition, planAutobuild2Gate } from "./wiring-2.js";
 
 export type AutobuildSetupOutcome =
   | {
@@ -58,7 +69,9 @@ export type AutobuildSetupOutcome =
       diff?: string;
       migration?: string;
     }
-  | { kind: "manual"; reason: string; addition: string };
+  | { kind: "manual"; reason: string; addition: string }
+  /** Nothing to write here, for a named reason; not a failure. */
+  | { kind: "unavailable"; reason: string };
 export type SetupOptions = {
   projectDirectory: string;
   interactive?: boolean | undefined;
@@ -74,6 +87,8 @@ export type SetupOptions = {
   apply?: ApplyDependencies | undefined;
   /** The installed Autobuild, detected once per run by the caller. */
   autobuildVersion?: string | undefined;
+  /** The project's Autobuild schema, classified once per run by the caller. */
+  autobuildSchema?: AutobuildClassification | undefined;
 };
 export type PreparedAutobuild = {
   legacyMigration?: boolean;
@@ -87,6 +102,43 @@ export type PreparedAutobuild = {
     dependencies?: ApplyDependencies,
   ) => Promise<void>;
 };
+/** Read both Autobuild configs and classify them; unreadable counts as present. */
+export async function readAutobuildSchema(
+  root: string,
+  version?: string,
+): Promise<AutobuildClassification> {
+  const read = async (path: string): Promise<string | undefined> => {
+    try {
+      const entry = await inspect(root, path);
+      if (entry.kind === "absent") return undefined;
+      return entry.kind === "file" ? entry.content : "";
+    } catch {
+      return "";
+    }
+  };
+  return classifyAutobuild({
+    shared: await read(SHARED_CONFIG),
+    personal: await read(PERSONAL_CONFIG),
+    version,
+  });
+}
+
+/** The refusal for a surface on this project, before anything is prepared. */
+async function refusedSurface(
+  options: SetupOptions,
+  surface: Autobuild1Surface,
+): Promise<{ kind: "unavailable"; reason: string } | undefined> {
+  const refusal = autobuildRefusal(
+    options.autobuildSchema ??
+      (await readAutobuildSchema(
+        options.projectDirectory,
+        options.autobuildVersion,
+      )),
+    surface,
+  );
+  return refusal && { kind: "unavailable", reason: refusal.reason };
+}
+
 /** The project's configured UI globs; none when its configuration is invalid. */
 export async function projectUiGlobs(root: string): Promise<string[]> {
   try {
@@ -151,13 +203,48 @@ export async function prepareAutobuild(
         : {}),
   };
 }
+
+/** The Autobuild 2 form: one config edit, with no skill to install. */
+async function prepareAutobuild2(
+  root: string,
+): Promise<PreparedAutobuild | undefined> {
+  const snapshots = new Map<string, string>();
+  const config = await inspect(root, SHARED_CONFIG, snapshots);
+  if (config.kind === "absent") return undefined;
+  if (config.kind !== "file")
+    throw new Error(`${SHARED_CONFIG} is not a regular file`);
+  const { setup } = await detectDependencySetup(root);
+  const plan = planAutobuild2Gate(config.content, { setup: setup?.command });
+  if (plan.kind === "manual") throw new Error(plan.reason);
+  return {
+    candidate: plan.candidate,
+    preview: createAutobuildDiff(config.content, plan.candidate),
+    extra: "",
+    snapshots,
+  };
+}
+
 export async function setupAutobuild(
   options: SetupOptions,
 ): Promise<AutobuildSetupOutcome> {
   if (options.skip) return { kind: "skipped" };
-  const addition = await readAutobuildTemplate();
+  const autobuildSchema =
+    options.autobuildSchema ??
+    (await readAutobuildSchema(
+      options.projectDirectory,
+      options.autobuildVersion,
+    ));
+  const refused = await refusedSurface(
+    { ...options, autobuildSchema },
+    "autobuild-gate",
+  );
+  if (refused) return refused;
+  const two = isAutobuild2Shared(autobuildSchema);
+  const addition = two ? autobuild2GateAddition : await readAutobuildTemplate();
   try {
-    const prepared = await prepareAutobuild(options.projectDirectory);
+    const prepared = await (two ? prepareAutobuild2 : prepareAutobuild)(
+      options.projectDirectory,
+    );
     if (!prepared) return { kind: "not-detected" };
     if (!prepared.preview) return { kind: "already-wired" };
     const preview = { diff: prepared.preview };
@@ -185,8 +272,9 @@ export async function setupAutobuild(
       !(await confirm({
         kind: "offer-autobuild-wiring",
         path: "autobuild.toml",
-        prompt:
-          "Autobuild is detected. Wire the Idiom UI gate and migrate any legacy verifier? [y/N] ",
+        prompt: two
+          ? "Autobuild 2 is detected. Add the Idiom gate to [verify].commands? [y/N] "
+          : "Autobuild is detected. Wire the Idiom UI gate and migrate any legacy verifier? [y/N] ",
       }))
     )
       return { kind: "declined" };
@@ -196,7 +284,9 @@ export async function setupAutobuild(
         kind: "apply-autobuild-config",
         path: "autobuild.toml",
         diff: prepared.preview,
-        prompt: "Apply the configuration and file changes shown above? [y/N] ",
+        prompt: two
+          ? "Apply the configuration change shown above? [y/N] "
+          : "Apply the configuration and file changes shown above? [y/N] ",
       }))
     )
       return { kind: "declined" };
@@ -214,6 +304,8 @@ export async function setupBaselineAdvance(
   options: SetupOptions,
 ): Promise<AutobuildSetupOutcome> {
   if (options.skip) return { kind: "skipped" };
+  const refused = await refusedSurface(options, "autobuild-baseline");
+  if (refused) return refused;
   try {
     const snapshots = new Map<string, string>();
     const config = await inspect(
@@ -284,6 +376,8 @@ export async function setupMergeRule(
   options: SetupOptions,
 ): Promise<AutobuildSetupOutcome> {
   if (options.skip) return { kind: "skipped" };
+  const refused = await refusedSurface(options, "autobuild-landing");
+  if (refused) return refused;
   const addition = mergeRuleAddition(
     autobuildFeatures(options.autobuildVersion),
   );
@@ -395,6 +489,8 @@ export async function setupFixStep(
   options: SetupOptions,
 ): Promise<AutobuildSetupOutcome> {
   if (options.skip) return { kind: "skipped" };
+  const refused = await refusedSurface(options, "autobuild-fix");
+  if (refused) return refused;
   try {
     const prepared = await prepareFixStep(options.projectDirectory);
     if (!prepared) return { kind: "not-detected" };
@@ -483,6 +579,13 @@ export async function prepareOptionalVerifier(
     !(options.interactive ?? (options.confirm !== undefined || stdin.isTTY))
   )
     return;
+  const refused = await refusedSurface(options, "autobuild-verifier");
+  if (refused) {
+    (options.write ?? ((message: string) => stdout.write(message)))(
+      `${refused.reason}\n`,
+    );
+    return;
+  }
   const root = options.projectDirectory;
   const snapshots = new Map<string, string>();
   const config = await inspect(root, "autobuild.toml", snapshots);

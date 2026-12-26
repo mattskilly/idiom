@@ -1,6 +1,6 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   bindProjectToPort,
@@ -45,7 +45,16 @@ import {
   recoverOrphanedLiveRuns,
 } from "../playwright/recover.js";
 import { validateForRun } from "../preflight.js";
+import { directoryBytes, formatGB, GB } from "../report/directory-size.js";
+import { keptRunsRoot } from "../report/kept-runs.js";
 import { preflightFindingNameRegistry } from "../review/names.js";
+import {
+  nameList,
+  RULINGS_FIX,
+  rulingHeadingsLine,
+  rulingHealth,
+  rulingMissingLines,
+} from "../rulings/health.js";
 import { isWebFlow } from "../schemas/flow.js";
 import type { Project } from "../schemas/project.js";
 import {
@@ -64,7 +73,9 @@ export type DoctorStepId =
   | "node"
   | "config"
   | "registry"
+  | "rulings"
   | "tree"
+  | "disk"
   | "port"
   | "setup"
   | "build"
@@ -148,6 +159,8 @@ export type DoctorDependencies = {
   surfaces?: SurfaceDependencies | undefined;
   /** The Figma API for the token drift check; tests record it. */
   figma?: FigmaDependencies | undefined;
+  /** The disk step's readers of free space and directory size, in bytes. */
+  disk?: Partial<DiskReaders> | undefined;
   /** The integrity check's seams (agent hints, plugin location). */
   integrity?:
     | {
@@ -157,11 +170,22 @@ export type DoctorDependencies = {
     | undefined;
 };
 
+type DiskReaders = {
+  /** Free bytes on the volume holding a directory. */
+  freeBytes: (directory: string) => Promise<number>;
+  directoryBytes: (directory: string) => Promise<number>;
+};
+
+const DISK_WARN_BYTES = 5 * GB;
+const DISK_FAIL_BYTES = 1 * GB;
+
 const STEP_ORDER: DoctorStepId[] = [
   "node",
   "config",
   "registry",
+  "rulings",
   "tree",
+  "disk",
   "port",
   "setup",
   "build",
@@ -173,6 +197,37 @@ const READY_TIMEOUT_MS = 5_000;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+async function volumeFreeBytes(directory: string): Promise<number> {
+  const { bavail, bsize } = await statfs(directory);
+  return bavail * bsize;
+}
+
+/**
+ * Whether the volume holding `.idiom/` has room for more runs. The kept build
+ * runs are measured only when space is low.
+ */
+export async function diskCheck(
+  options: { idiomDirectory: string; keptRunsRoot: string } & DiskReaders,
+): Promise<Pick<DoctorStep, "status" | "hint"> & { detail: string }> {
+  let free: number;
+  try {
+    free = await options.freeBytes(options.idiomDirectory);
+  } catch (error) {
+    return {
+      status: "skip",
+      detail: `free space could not be read: ${errorText(error)}`,
+    };
+  }
+  const room = `${formatGB(free)} free on the volume holding .idiom/`;
+  if (free >= DISK_WARN_BYTES) return { status: "pass", detail: room };
+  const size = await options.directoryBytes(options.keptRunsRoot);
+  return {
+    status: free < DISK_FAIL_BYTES ? "fail" : "warn",
+    detail: `${room}; kept build runs (.idiom/reports/.builds) use ${formatGB(size)}`,
+    hint: `free disk space: remove old runs from ${options.keptRunsRoot}, or lower buildRuns.maxGB in .idiom/project.json`,
+  };
 }
 
 /**
@@ -363,6 +418,58 @@ export async function runDoctor(options: {
       detail: "finding-name registry readable",
     });
 
+  // rulings: a named ruling this checkout cannot read is lost law.
+  const designFile = validated.project.design.designFile;
+  const rulings = await timed(() =>
+    rulingHealth({
+      projectDirectory:
+        validated.stateProjectDirectory ?? validated.projectDirectory,
+      designFile,
+    }),
+  );
+  if ("error" in rulings) {
+    if (!(rulings.error instanceof IdiomError)) throw rulings.error;
+    fail(
+      { id: "rulings", status: "fail", ms: rulings.ms },
+      new RunFailure({
+        stage: "preflight",
+        cause: "rulings-unreadable",
+        headline: rulings.error.message,
+        hint: `fix the ruling blocks in ${designFile} or run idiom validate`,
+      }),
+    );
+  } else {
+    const health = rulings.value;
+    const step = { id: "rulings" as const, ms: rulings.ms };
+    const missing = rulingMissingLines(health);
+    if (missing.length > 0)
+      fail(
+        { ...step, status: "fail" },
+        new RunFailure({
+          stage: "preflight",
+          cause: "rulings-unreadable",
+          headline: missing.join("; "),
+          hint: RULINGS_FIX,
+        }),
+      );
+    if (health.unconfirmed.length > 0)
+      steps.push({
+        ...step,
+        status: "warn",
+        detail: `${health.unconfirmed.length} named ruling question(s) unconfirmed: ${nameList(health.unconfirmed)}`,
+        hint: "answer each with idiom ruling --decision <name>, or run idiom ruling import where the ruling blocks are",
+      });
+    const headings = rulingHeadingsLine(health);
+    if (headings !== undefined)
+      steps.push({ ...step, status: "warn", detail: headings });
+    if (!steps.some((entry) => entry.id === "rulings"))
+      steps.push({
+        ...step,
+        status: "pass",
+        detail: `${health.named === 0 ? "no rulings named" : `${health.read} named ruling(s) readable`}${health.open.length === 0 ? "" : `; ${health.open.length} open question(s)`}`,
+      });
+  }
+
   // tree: a warning only; doctor never records a baseline.
   const tree = await timed(() =>
     sourceStatus(validated.projectDirectory, {
@@ -393,6 +500,31 @@ export async function runDoctor(options: {
       ms: tree.ms,
       detail: `clean at ${tree.value.commit.slice(0, 12)}`,
     });
+
+  // disk: the volume the kept build runs (the primary checkout's) are on.
+  const diskStarted = performance.now();
+  const keptRoot = await keptRunsRoot(
+    validated.stateProjectDirectory ?? validated.projectDirectory,
+  );
+  const { status, detail, hint } = await diskCheck({
+    idiomDirectory: dirname(dirname(keptRoot)),
+    keptRunsRoot: keptRoot,
+    freeBytes: options.dependencies?.disk?.freeBytes ?? volumeFreeBytes,
+    directoryBytes:
+      options.dependencies?.disk?.directoryBytes ?? directoryBytes,
+  });
+  const disk = { id: "disk" as const, status, ms: elapsed(diskStarted) };
+  if (status === "fail")
+    fail(
+      disk,
+      new RunFailure({
+        stage: "preflight",
+        cause: "disk-low",
+        headline: detail,
+        hint: hint ?? "free disk space",
+      }),
+    );
+  else steps.push({ ...disk, detail, hint });
 
   const flow =
     options.flow === undefined ? undefined : validated.flows[0]?.flow;

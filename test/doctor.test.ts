@@ -8,9 +8,10 @@ import { serversDirectory } from "../src/capture/server-registry.js";
 import { run } from "../src/cli.js";
 import { renderDoctorReport, runDoctor } from "../src/commands/doctor.js";
 import type { FigmaVariables } from "../src/design/figma/types.js";
-import type { DoctorReport } from "../src/doctor/run.js";
+import { type DoctorReport, diskCheck } from "../src/doctor/run.js";
 import { RUN_FAILURE_EXIT_CODE } from "../src/errors.js";
 import { openRun } from "../src/playwright/run.js";
+import { GB } from "../src/report/directory-size.js";
 import {
   figmaTokenDigest,
   figmaVariableTokens,
@@ -18,6 +19,7 @@ import {
 import { neverReadyProject, passingProject } from "./doctor-support.js";
 import { driftedFigma, figmaFixture, throwingFigma } from "./figma-support.js";
 import { mcpClient, toolData } from "./mcp-support.js";
+import { askingRun, nameRulings } from "./ruling-support.js";
 
 // Doctor boots a real fixture server once. Each test proves the port is
 // released afterwards, so doctor never leaks a process.
@@ -181,7 +183,9 @@ test("an invalid project fails config and skips the rest", async () => {
     report.steps.filter((step) => step.status === "skip").map((s) => s.id),
   ).toEqual([
     "registry",
+    "rulings",
     "tree",
+    "disk",
     "port",
     "setup",
     "build",
@@ -189,6 +193,63 @@ test("an invalid project fails config and skips the rest", async () => {
     "ready",
     "shutdown",
   ]);
+});
+
+test("the disk step warns under 5 GB free, fails under 1 GB, and names the kept build runs' size", async () => {
+  const check = (freeBytes: () => Promise<number>) =>
+    diskCheck({
+      idiomDirectory: "/p/.idiom",
+      keptRunsRoot: "/p/.idiom/reports/.builds",
+      freeBytes,
+      directoryBytes: async () => 9.5 * GB,
+    });
+  expect(await check(async () => 5 * GB)).toEqual({
+    status: "pass",
+    detail: "5.0 GB free on the volume holding .idiom/",
+  });
+  expect(await check(async () => 3 * GB)).toEqual({
+    status: "warn",
+    detail:
+      "3.0 GB free on the volume holding .idiom/; kept build runs (.idiom/reports/.builds) use 9.5 GB",
+    hint: "free disk space: remove old runs from /p/.idiom/reports/.builds, or lower buildRuns.maxGB in .idiom/project.json",
+  });
+  expect((await check(async () => GB)).status).toBe("warn");
+  expect((await check(async () => 0.5 * GB)).status).toBe("fail");
+  expect(
+    await check(async () => {
+      throw new Error("not supported");
+    }),
+  ).toEqual({
+    status: "skip",
+    detail: "free space could not be read: not supported",
+  });
+});
+
+test("doctor fails on a nearly full disk but still runs the server steps", async () => {
+  const { directory } = await passing();
+  const report = await runDoctor({
+    cwd: directory,
+    surfaces: false,
+    dependencies: {
+      disk: {
+        freeBytes: async () => 0.5 * GB,
+        directoryBytes: async () => 9.5 * GB,
+      },
+    },
+  });
+  expect(report.ok).toBe(false);
+  expect(report.failure).toMatchObject({
+    stage: "preflight",
+    cause: "disk-low",
+  });
+  expect(report.steps.find((step) => step.id === "disk")).toMatchObject({
+    status: "fail",
+    detail: expect.stringContaining("(.idiom/reports/.builds) use 9.5 GB"),
+  });
+  expect(report.steps.find((step) => step.id === "shutdown")?.status).toBe(
+    "pass",
+  );
+  expect(renderDoctorReport(report)).toContain("fix: free disk space:");
 });
 
 test("with no project, doctor still reports where Idiom runs and why nothing fires", async () => {
@@ -241,7 +302,7 @@ test("the CLI exits 0 on a passing app and 2 on a failing one; --json parses", a
   const json = JSON.parse(stdout.join("")) as DoctorReport;
   expect(json.ok).toBe(true);
   expect(json.surfaces?.initialized).toBe(true);
-  expect(json.surfaces?.entries).toHaveLength(18);
+  expect(json.surfaces?.entries).toHaveLength(22);
   for (const id of [
     "autobuild-plan",
     "autobuild-implement",
@@ -352,4 +413,49 @@ test("doctor stops a leftover server first and reports it in JSON, text and stde
   expect(JSON.parse(stdout.join("")).leftovers).toHaveLength(1);
   expect(stdout.join("")).not.toContain("Stopped a leftover");
   expect(stderr.join("")).toContain(message);
+});
+
+test("doctor fails on a missing ruling, and only warns about unconfirmed ones and headings without markers", async () => {
+  const { directory } = await passing();
+  await nameRulings(directory, [1]);
+  await askingRun(directory, "2026-08-01-a", "home", [1]);
+  await askingRun(directory, "2026-08-02-a", "home", []);
+  await writeFile(
+    join(directory, "DESIGN.md"),
+    "# Law\n\n## Recorded ruling: ruling-1\n\nFilled chips.\n",
+  );
+  const rulings = (report: DoctorReport) =>
+    report.steps
+      .filter((step) => step.id === "rulings")
+      .map(({ status, detail }) => ({ status, detail }));
+  const warned = await runDoctor({ cwd: directory, surfaces: false });
+  expect(warned.ok).toBe(true);
+  const warnings = [
+    {
+      status: "warn",
+      detail: "1 named ruling question(s) unconfirmed: ruling-1",
+    },
+    {
+      status: "warn",
+      detail:
+        "1 ruling heading without markers in DESIGN.md: the block markers were removed; restore them or run idiom ruling import --from <file>",
+    },
+  ];
+  expect(rulings(warned)).toEqual(warnings);
+
+  await nameRulings(directory, [1, 2]);
+  const failed = await runDoctor({ cwd: directory, surfaces: false });
+  expect(failed.ok).toBe(false);
+  expect(failed.failure).toMatchObject({
+    cause: "rulings-unreadable",
+    hint: expect.stringContaining("idiom ruling import"),
+  });
+  expect(rulings(failed)).toEqual([
+    {
+      status: "fail",
+      detail:
+        "1 ruling is named in .idiom/ruling-names.json, 0 could be read (design file: DESIGN.md, decision log: 0); Missing: ruling-2",
+    },
+    ...warnings,
+  ]);
 });

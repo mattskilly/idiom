@@ -16,6 +16,7 @@ import {
   SIGNAL_PATHS,
   wiringFacts,
 } from "../src/wiring/detect.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -211,4 +212,21 @@ test("canonical phase skills are detected independently of config and missing ro
   expect(wiringFacts(await detectWiring(root, isolated)).found).toEqual(
     AUTOBUILD_SKILLS.map((target) => target.path),
   );
+});
+
+test("a personal Autobuild 2 config is a signal and is classified with the version", async () => {
+  const root = await temporary();
+  await mkdir(join(root, ".autobuild"));
+  await writeFile(join(root, ".autobuild/autobuild.toml"), AUTOBUILD_2_CONFIG);
+  const detection = await detectWiring(root, {
+    ...isolated,
+    autobuildVersion: async () => ({ version: "2.1.1", source: "ab" }),
+  });
+  expect(wiringFacts(detection).found).toEqual([".autobuild/autobuild.toml"]);
+  expect(detection.autobuildSchema).toMatchObject({
+    kind: "schema",
+    schema: "2.x",
+    path: ".autobuild/autobuild.toml",
+    version: "2.1.1",
+  });
 });

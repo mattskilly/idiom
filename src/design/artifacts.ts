@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { PNG } from "pngjs";
+import type { ConsoleRecord } from "../capture/types.js";
 import { observationArtifactSchema } from "../checks/artifact-schema.js";
 import type { CheckTuple, ObservationArtifact } from "../checks/types.js";
 import { compareDesignImage } from "./image-diff.js";
 import { matchElements } from "./match.js";
+import { designRenderProblems } from "./render.js";
 import {
   type CapturedDesign,
   type DesignDescriptor,
@@ -90,6 +92,7 @@ export async function writeDesignArtifacts(options: {
         ? "captured"
         : "failed",
     ...(failure ? { failure } : {}),
+    ...(design.notes?.length ? { notes: design.notes } : {}),
     artifacts,
   };
   if (descriptor.status === "failed" && !descriptor.failure)
@@ -142,6 +145,19 @@ export async function writeDesignArtifacts(options: {
     json(descriptor),
   );
   return descriptor;
+}
+/** The saved console, skipping a line that is not a record. */
+function consoleRecords(jsonl: string): ConsoleRecord[] {
+  return jsonl.split("\n").flatMap((line) => {
+    try {
+      const record = JSON.parse(line) as ConsoleRecord | null;
+      return typeof record?.type === "string" && typeof record.text === "string"
+        ? [record]
+        : [];
+    } catch {
+      return [];
+    }
+  });
 }
 export async function loadDesignArtifacts(
   runDirectory: string,
@@ -198,6 +214,13 @@ export async function loadDesignArtifacts(
     );
     if (JSON.stringify(source) !== JSON.stringify(descriptor))
       throw new Error("design source descriptor disagrees with metadata");
+    if (artifacts.console) {
+      const problems = designRenderProblems(
+        consoleRecords((await read(artifacts.console)).toString("utf8")),
+        descriptor.resolved?.kind,
+      );
+      if (problems.length) loaded.renderProblems = problems;
+    }
     if (descriptor.resolved?.kind === "image") {
       if (!artifacts.image || !artifacts.regions)
         throw new Error("image design artifacts are incomplete");

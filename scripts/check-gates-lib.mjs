@@ -6,7 +6,7 @@
 //
 // Gates 1-4 read a dogfood project. Its path, name, flows, states, run ids
 // and import name never reach a result: only counts, rates, dates and the
-// generic source labels below do. Gates 2-4 can also read the maintainer
+// generic source labels below do. Gates 1-4 can also read the maintainer
 // reports a dogfood sends, from a local clone of the inbox repository; those
 // results name report files by their path inside the inbox, whose names carry
 // only the random consent id, never the inbox's own path.
@@ -354,7 +354,7 @@ export function loadReplay(projectDir, importName, runIdiom) {
 
 // ---------------------------------------------------------------- inbox
 //
-// Gates 2-4 can also read the maintainer reports a dogfood sends, from a
+// Gates 1-4 can also read the maintainer reports a dogfood sends, from a
 // local clone of the inbox repository (`reports/<day>/<project-id>-<stamp>.json`).
 // Only that directory is read; nothing here touches the network. The project
 // id is the random consent id; results name report files relative to the
@@ -525,6 +525,35 @@ export function inboxRuns(inbox) {
     quiet: snapshot ? (snapshot.report.conditions?.length ?? 0) : null,
     date: newest?.iso ?? null,
     file: newest?.file ?? inbox.reports[inbox.reports.length - 1]?.file,
+  };
+}
+
+/**
+ * Gate 1's input: the newest report carrying a `learn --replay` summary and,
+ * inside it, the import with the most rows (tie: the newest run), shaped as
+ * `evaluateGate1` reads a local replay. Dated by the replay's own run.
+ */
+export function inboxReplay(inbox) {
+  const entry = [...inbox.reports]
+    .reverse()
+    .find(
+      ({ report }) => Array.isArray(report.replay) && report.replay.length > 0,
+    );
+  if (!entry) return { reason: "no replay in maintainer reports" };
+  const chosen = [...entry.report.replay].sort(
+    (left, right) =>
+      right.total - left.total || Date.parse(right.at) - Date.parse(left.at),
+  )[0];
+  return {
+    replay: {
+      caught: chosen.caught,
+      measured: chosen.captured,
+      unmeasured: chosen.needsCapability,
+      catchRate: chosen.captured === 0 ? null : chosen.caught / chosen.captured,
+    },
+    date: chosen.at,
+    file: entry.file,
+    label: `${entry.file} (replay, Idiom ${chosen.idiomVersion})`,
   };
 }
 
@@ -1006,7 +1035,7 @@ export function evaluateAll(options) {
   const inboxNote = inbox.reports
     ? `maintainer reports: ${inbox.reports.length} for the chosen project, ${inbox.invalid} invalid file(s) skipped`
     : null;
-  // Gates 2-4: the project result, else (or if newer) the reports' result.
+  // Gates 1-4: the project result, else (or if newer) the reports' result.
   // `shape()` returns the evaluator's evidence plus the report file it names.
   const fromInbox = (gate, project, evaluator, shape) => {
     if (!inboxUsed) return project;
@@ -1051,10 +1080,21 @@ export function evaluateAll(options) {
       ctx,
     );
   });
+  // Gate 1 reads the reports only once one carries a replay summary.
+  let replayShape = null;
+  if (inboxUsed && !inbox.reason) {
+    try {
+      replayShape = inboxReplay(inbox);
+    } catch (error) {
+      replayShape = { reason: safeReason(error) };
+    }
+  }
   const results = [
-    inboxUsed
-      ? withSource(gate1, `${gate1.evidence.source} (${NOT_IN_REPORTS})`)
-      : gate1,
+    !inboxUsed
+      ? gate1
+      : replayShape === null || replayShape.reason
+        ? withSource(gate1, `${gate1.evidence.source} (${NOT_IN_REPORTS})`)
+        : fromInbox(1, gate1, evaluateGate1, () => replayShape),
     fromInbox(
       2,
       dogfood(2, (blocked) => {

@@ -580,6 +580,140 @@
       },
       "passed": true,
       "failure": null
+    },
+    {
+      "measuredAt": "2026-12-19T21:43:49.928Z",
+      "idiomVersion": "0.28.0",
+      "source": {
+        "kind": "npm",
+        "spec": "@mattskilly/idiom@0.28.0"
+      },
+      "docsCommit": "88195ee19f55bcfaddcda12e177bfc0611690693",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0",
+        "npm": "11.4.2"
+      },
+      "docsCommands": [
+        "npx @mattskilly/idiom quick http://localhost:3000"
+      ],
+      "steps": [
+        {
+          "id": "first-finding",
+          "docLine": "npx @mattskilly/idiom quick http://localhost:3000",
+          "command": "npx @mattskilly/idiom quick http://localhost:3000 → npx -y @mattskilly/idiom@0.28.0 quick http://127.0.0.1:49650/",
+          "substitutions": [
+            "package pinned to 0.28.0",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder",
+            "NODE_OPTIONS preload marks Idiom's process start (output only)"
+          ],
+          "ms": 43928,
+          "phases": [
+            {
+              "id": "package-fetch",
+              "ms": 2550
+            },
+            {
+              "id": "browser-install",
+              "ms": 12755
+            },
+            {
+              "id": "review",
+              "ms": 28623
+            }
+          ],
+          "ok": true
+        }
+      ],
+      "totalMs": 43928,
+      "budgetMs": 120000,
+      "notCounted": [
+        "sample server start"
+      ],
+      "firstFinding": {
+        "count": 5,
+        "ruleId": "idiom:missing-color-scheme",
+        "title": "The declared dark color scheme rendered identically to light across every captured state and viewport."
+      },
+      "isolation": {
+        "browserCacheInsideHome": true,
+        "selfInstalled": true
+      },
+      "passed": true,
+      "failure": null
+    },
+    {
+      "measuredAt": "2026-12-19T21:51:59.222Z",
+      "idiomVersion": "0.28.0",
+      "source": {
+        "kind": "npm",
+        "spec": "@mattskilly/idiom@0.28.0"
+      },
+      "docsCommit": "88195ee19f55bcfaddcda12e177bfc0611690693",
+      "machine": {
+        "platform": "darwin",
+        "release": "25.5.0",
+        "arch": "arm64",
+        "cpuModel": "Apple M3 Pro",
+        "cpuCount": 11,
+        "memoryGb": 36,
+        "node": "v24.4.0",
+        "npm": "11.4.2"
+      },
+      "docsCommands": [
+        "npx @mattskilly/idiom quick http://localhost:3000"
+      ],
+      "steps": [
+        {
+          "id": "first-finding",
+          "docLine": "npx @mattskilly/idiom quick http://localhost:3000",
+          "command": "npx @mattskilly/idiom quick http://localhost:3000 → npx -y @mattskilly/idiom@0.28.0 quick http://127.0.0.1:53529/",
+          "substitutions": [
+            "package pinned to 0.28.0",
+            "-y (npx's non-interactive default)",
+            "sample URL for the localhost placeholder",
+            "NODE_OPTIONS preload marks Idiom's process start (output only)"
+          ],
+          "ms": 47070,
+          "phases": [
+            {
+              "id": "package-fetch",
+              "ms": 2529
+            },
+            {
+              "id": "browser-install",
+              "ms": 14236
+            },
+            {
+              "id": "review",
+              "ms": 30305
+            }
+          ],
+          "ok": true
+        }
+      ],
+      "totalMs": 47070,
+      "budgetMs": 120000,
+      "notCounted": [
+        "sample server start"
+      ],
+      "firstFinding": {
+        "count": 5,
+        "ruleId": "idiom:missing-color-scheme",
+        "title": "The declared dark color scheme rendered identically to light across every captured state and viewport."
+      },
+      "isolation": {
+        "browserCacheInsideHome": true,
+        "selfInstalled": true
+      },
+      "passed": true,
+      "failure": null
     }
   ]
 }

@@ -30,6 +30,14 @@ export type CheckRecording = {
   paths: string[];
 };
 
+const hinted = new Set<string>();
+
+function hintOnce(line: string): void {
+  if (hinted.has(line)) return;
+  hinted.add(line);
+  process.stderr.write(`idiom: hint: ${line}\n`);
+}
+
 /** Best effort bookkeeping; never changes check results or protocol output. */
 export async function beginCheckRecording(options: {
   project?: string | undefined;
@@ -109,7 +117,7 @@ export async function completeCheckRecording(
       { ...recording.metadata, open: outcome?.open },
       budget,
       signal,
-      { waitForLock: true },
+      { waitForLock: true, leaveTracked: true, onHint: hintOnce },
     );
   } catch {
     // A check can succeed even when hook state cannot be saved.

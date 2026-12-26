@@ -1,7 +1,9 @@
 import { tupleCoordinate, tupleCoordinateKey } from "../baseline/coordinate.js";
 import { runDeterministicChecks } from "../checks/registry.js";
 import type { ChecksConfig, CheckTuple } from "../checks/types.js";
+import { tupleDesigns } from "../design/evidence.js";
 import { designIdentity } from "../design/identity.js";
+import { unexemptedRenderProblem } from "../design/render.js";
 import { IdiomError } from "../errors.js";
 import { findingFingerprintIdentity } from "../review/fingerprint.js";
 import { compareOccurrences } from "../review/occurrences.js";
@@ -427,7 +429,24 @@ export function evaluateVerification(options: {
           );
           return tuple ? designIdentity(tuple) : undefined;
         });
+        // A board that did not render yields no drift, which is not a repair.
+        const notRendered =
+          finding.verification.params?.notRendered === undefined &&
+          [options.currentA, options.currentB].some((tuples) =>
+            tuples.some(
+              (tuple) =>
+                `${tuple.state}\0${tuple.viewport}\0${tuple.colorScheme ?? legacyColorScheme}` ===
+                  coordinate &&
+                tupleDesigns(tuple).some((design) =>
+                  unexemptedRenderProblem(
+                    design,
+                    options.checksConfig?.designDrift?.allowConsole,
+                  ),
+                ),
+            ),
+          );
         if (
+          notRendered ||
           options.checksConfig?.designDrift?.enabled === false ||
           identities.some((id) => id === undefined) ||
           new Set(identities).size !== 1

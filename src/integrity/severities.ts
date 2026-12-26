@@ -113,4 +113,5 @@ export const categoryMaxSeverity: Record<string, FindingSeverity> = {
   "row-align": "minor",
   "oversized-control": "minor",
   "approved-look": "major",
+  "sibling-affordance": "minor",
 };

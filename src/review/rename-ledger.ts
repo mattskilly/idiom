@@ -1,13 +1,16 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { IdiomError } from "../errors.js";
 
 /**
- * The finding-rename ledger: `.idiom/finding-renames.jsonl`, one rename of a
- * kept build run's finding name per line. Tracked and append-only, so the
- * mapping outlives the kept run it came from. A leaf module: name loading and
- * kept runs both import it.
+ * The finding-rename ledger: one rename of a kept build run's finding name
+ * per line, append-only, so the mapping outlives the kept run it came from.
+ * New records go to the gitignored `.idiom/reports/finding-renames.jsonl`:
+ * every linked-worktree check can append one, and a check leaves tracked files
+ * alone. The `.idiom/finding-renames.jsonl` earlier releases committed is
+ * still read, first, and never written. A leaf module: name loading and kept
+ * runs both import it.
  */
 export const RENAME_LEDGER_FILE = "finding-renames.jsonl";
 
@@ -28,8 +31,14 @@ export const renameRecordSchema = z.looseObject({
   runId: z.string().optional(),
 });
 
-export function renameLedgerPath(projectDirectory: string): string {
+/** The ledger earlier releases committed: read, never written. */
+export function trackedRenameLedgerPath(projectDirectory: string): string {
   return join(projectDirectory, ".idiom", RENAME_LEDGER_FILE);
+}
+
+/** The gitignored ledger new records are appended to. */
+export function renameLedgerPath(projectDirectory: string): string {
+  return join(projectDirectory, ".idiom", "reports", RENAME_LEDGER_FILE);
 }
 
 async function ledgerText(path: string): Promise<string> {
@@ -68,11 +77,14 @@ function parseLedger(text: string): RenameRecord[] {
   return records;
 }
 
-/** The ledger's records in file order; empty when there is no ledger. */
+/** The tracked ledger's records, then the local one's, each in file order. */
 export async function readRenameLedger(
   projectDirectory: string,
 ): Promise<RenameRecord[]> {
-  return parseLedger(await ledgerText(renameLedgerPath(projectDirectory)));
+  return [
+    ...parseLedger(await ledgerText(trackedRenameLedgerPath(projectDirectory))),
+    ...parseLedger(await ledgerText(renameLedgerPath(projectDirectory))),
+  ];
 }
 
 const lineKey = (record: RenameRecord) =>
@@ -83,7 +95,7 @@ const lineKey = (record: RenameRecord) =>
 const warnedLedgers = new Set<string>();
 
 /**
- * The ledger's records, or none when it cannot be read: a read error (a
+ * The records of each ledger file that can be read: a read error (a
  * directory, no permission) warns once per path per process and never
  * refuses a load.
  */
@@ -93,22 +105,26 @@ export async function readRenameLedgerSoftly(
     process.stderr.write(`${line}\n`);
   },
 ): Promise<RenameRecord[]> {
-  try {
-    return await readRenameLedger(projectDirectory);
-  } catch (error) {
-    if (!(error instanceof IdiomError)) throw error;
-    const path = resolve(renameLedgerPath(projectDirectory));
-    if (!warnedLedgers.has(path)) {
+  const records: RenameRecord[] = [];
+  for (const file of [
+    trackedRenameLedgerPath(projectDirectory),
+    renameLedgerPath(projectDirectory),
+  ])
+    try {
+      records.push(...parseLedger(await ledgerText(file)));
+    } catch (error) {
+      if (!(error instanceof IdiomError)) throw error;
+      const path = resolve(file);
+      if (warnedLedgers.has(path)) continue;
       warnedLedgers.add(path);
       warn(`idiom: warning: ${error.message}; finding names read without it`);
     }
-    return [];
-  }
+  return records;
 }
 
 /**
  * The rename records a checkout reads: its own ledger, then the primary
- * checkout's (when it is a linked worktree), in file order. Both are copies
+ * checkout's (when it is a linked worktree), in file order. Both hold copies
  * of one tracked file, so a primary line this checkout's ledger already has
  * is the same rename and is dropped: replaying it would undo a later one.
  */
@@ -178,7 +194,10 @@ export async function appendRenameLedger(
   if (records.length === 0) return;
   const path = renameLedgerPath(projectDirectory);
   const text = await ledgerText(path);
-  const known = parseLedger(text);
+  const known = [
+    ...parseLedger(await ledgerText(trackedRenameLedgerPath(projectDirectory))),
+    ...parseLedger(text),
+  ];
   const added: RenameRecord[] = [];
   const lines = new Set(
     options.restore === true ? known.map(lineKey) : undefined,
@@ -206,7 +225,7 @@ export async function appendRenameLedger(
     )
     .join("\n");
   try {
-    await mkdir(join(projectDirectory, ".idiom"), { recursive: true });
+    await mkdir(dirname(path), { recursive: true });
     await appendFile(
       path,
       `${text === "" || text.endsWith("\n") ? "" : "\n"}${written}\n`,

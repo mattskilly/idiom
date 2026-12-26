@@ -6,6 +6,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { runReleaseDocsCheck, summaryLine } from "./release-docs-lib.mjs";
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -475,6 +476,21 @@ export async function prepareRelease({
   }
   if (changelog?.includes("## [Unreleased]"))
     interfaceNotes = hasInterfaceSection(changelog);
+  // The release docs check: what the notes add is documented, counts agree.
+  let docs;
+  const notes = changelog?.includes("## [Unreleased]")
+    ? unreleasedSection(changelog).body.join("\n")
+    : "";
+  if (notes !== "") {
+    const check = await runReleaseDocsCheck({
+      root,
+      section: { label: "## [Unreleased]", body: notes, previous: O },
+      texts: next,
+      run: exec,
+    });
+    messages.push(...check.messages);
+    docs = check.items;
+  }
   if (messages.length > 0)
     fail(
       `release:prepare ${N}: nothing written; fix these first:\n${messages
@@ -571,8 +587,9 @@ export async function prepareRelease({
     `  interface: ${interfaceChanged ? `changed since v${O}, ### Interface notes present` : `unchanged since v${O}`}`,
   );
   log(
-    "  passed: ancestor check, contract:update, shrinkwrap, skill history, generated skills, check:plugins",
+    "  passed: release docs, ancestor check, contract:update, shrinkwrap, skill history, generated skills, check:plugins",
   );
+  if (docs) log(`  ${summaryLine(docs)}`);
   log("  files changed:");
   for (const file of written) log(`    ${file}`);
   log("Nothing committed. Review the diff, then commit the source commit.");

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brand settings</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 32px; color: #1a1a1a; }
+  .panel { width: 480px; display: grid; gap: 16px; }
+  section, .row, .tier { border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; }
+  h3 { margin: 0 0 8px; font-size: 15px; }
+  label { display: block; margin: 4px 0; }
+  input, select { font: inherit; }
+  a { color: #1d4ed8; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Brand settings</h1>
+  <details><summary>Brand sections</summary><div class="panel" aria-label="Brand sections">
+    <section><h3>Fonts</h3><label>Fonts value <input type="text" value="1"></label><a href="#advanced">Advanced settings</a></section>
+    <section><h3>Buttons</h3><label>Buttons value <input type="text" value="1"></label><a href="#advanced">Advanced settings</a></section>
+    <section><h3>Form field</h3><label>Form field value <input type="text" value="1"></label><a href="#advanced">Advanced settings</a></section>
+    <section><h3>Shadows</h3><label>Shadows value <input type="text" value="1"></label><a href="#advanced">Advanced settings</a></section>
+    <section><h3>Spacing</h3><label>Spacing value <input type="text" value="1"></label><label>Scale <input type="number" value="4"></label></section>
+    <section><h3>Corner radius</h3><label>Corner radius value <input type="text" value="1"></label><label>Scale <input type="number" value="4"></label></section>
+  </div></details>
+</main>
+</body>
+</html>

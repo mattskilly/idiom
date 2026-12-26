@@ -2,10 +2,11 @@ import {
   BRIEF_BYTE_CEILING,
   BRIEF_MIN_CEILING,
   type ContextDependencies,
-  designBrief,
+  designBriefReport,
 } from "../context/brief.js";
 import { flowForFile } from "../context/file-flow.js";
 import { IdiomError } from "../errors.js";
+import { type RulingHealth, rulingsJson } from "../rulings/health.js";
 
 export type { ContextDependencies };
 
@@ -17,7 +18,11 @@ export type { ContextDependencies };
  * and, with `file`, the repository root) — whose failure degrades rather than
  * fails.
  */
-export async function contextCommand(options: {
+export async function contextCommand(options: ContextOptions): Promise<string> {
+  return (await contextReport(options)).brief;
+}
+
+export type ContextOptions = {
   project?: string | undefined;
   cwd?: string | undefined;
   flow?: string | undefined;
@@ -26,7 +31,15 @@ export async function contextCommand(options: {
   /** A lower byte ceiling, between 6,000 and 12,000. */
   maxBytes?: number | undefined;
   dependencies?: ContextDependencies | undefined;
-}): Promise<string> {
+};
+
+/** The brief with the counts behind `--json` and `--require-rulings`. */
+export async function contextReport(options: ContextOptions): Promise<{
+  flow: string | undefined;
+  brief: string;
+  rulings: ReturnType<typeof rulingsJson>;
+  health: RulingHealth;
+}> {
   if (
     options.maxBytes !== undefined &&
     (!Number.isInteger(options.maxBytes) ||
@@ -44,10 +57,16 @@ export async function contextCommand(options: {
     if (mapped.flow !== undefined)
       mappedFrom = { path: mapped.path, states: mapped.states };
   }
-  return await designBrief({
+  const { text, rulingHealth } = await designBriefReport({
     ...options,
     flow,
     ceiling: options.maxBytes,
     mappedFrom,
   });
+  return {
+    flow,
+    brief: text,
+    rulings: rulingsJson(rulingHealth),
+    health: rulingHealth,
+  };
 }

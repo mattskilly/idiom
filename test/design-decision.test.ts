@@ -170,14 +170,17 @@ test("disagreeing references yield a design decision, never drift against either
       candidates.filter((c) => c.designDrift?.property === property),
       property,
     ).toHaveLength(1);
-  // Unmatched content is per reference: each names what it lacks.
+  // Unmatched content is per reference: Figma names the layer, the HTML
+  // prototype lists it in the region's text inventory.
   const missing = candidates.filter(
     (c) => c.designDrift?.property === "missing",
   );
-  expect(missing.map((c) => c.designDrift?.reference)).toEqual([
-    undefined,
-    "prototype",
-  ]);
+  expect(missing.map((c) => c.designDrift?.reference)).toEqual([undefined]);
+  expect(
+    candidates
+      .filter((c) => c.designDrift?.property === "text-inventory")
+      .map((c) => c.designDrift?.reference),
+  ).toEqual(["prototype"]);
 });
 
 test("a recorded choice applies inside the check", () => {

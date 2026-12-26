@@ -20,6 +20,17 @@ const DATE = "2030-01-02";
 const BODY = "- one\n- two\n\n### Interface\n\n- the interface moved";
 const UPGRADE = "- act on this";
 
+const SNAPSHOT = "test/contract/interface.json";
+// What the release docs check reads beyond the version-edited files.
+const DOCS_CHECKED = [
+  "README.md",
+  "docs/commands.md",
+  "docs/rules.md",
+  "docs/mcp.md",
+  "site/index.html",
+  SNAPSHOT,
+];
+
 type Call = { cmd: string; args: string[] };
 type Edit = { file: string };
 
@@ -48,7 +59,16 @@ function withUnreleased(changelog: string, body: string) {
 function fixture({ body = BODY } = {}) {
   const root = mkdtempSync(join(tmpdir(), "idiom-release-prepare-"));
   roots.push(root);
-  for (const file of [...listed, "CHANGELOG.md", "docs/upgrading.md"]) {
+  const siteDocs = readdirSync(join(repositoryRoot, "site/docs"))
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => `site/docs/${name}`);
+  for (const file of new Set([
+    ...listed,
+    ...siteDocs,
+    ...DOCS_CHECKED,
+    "CHANGELOG.md",
+    "docs/upgrading.md",
+  ])) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     cpSync(join(repositoryRoot, file), join(root, file));
   }
@@ -81,10 +101,23 @@ function tree(root: string) {
   return files;
 }
 
-function stub(root: string, { interfaceDiff = 0 } = {}) {
+function stub(
+  root: string,
+  {
+    interfaceDiff = 0,
+    previousSnapshot = undefined as string | undefined,
+  } = {},
+) {
   const calls: Call[] = [];
   const run = (cmd: string, args: string[]) => {
     calls.push({ cmd, args });
+    // The previous release's snapshot: the fixture's own unless given, so
+    // nothing is new by default.
+    if (cmd === "git" && args[0] === "show")
+      return {
+        status: 0,
+        stdout: previousSnapshot ?? readFileSync(join(root, SNAPSHOT), "utf8"),
+      };
     if (cmd === "git" && args[0] === "diff") return { status: interfaceDiff };
     if (cmd === "git" && args[0] === "status") return { status: 0, stdout: "" };
     if (args.join(" ") === "scripts/generate-skill-history.mjs") {
@@ -156,7 +189,10 @@ describe("release:prepare", () => {
     expect(
       calls
         .map(({ cmd, args }) => [cmd, ...args].join(" "))
-        .filter((line) => !line.startsWith("git status")),
+        .filter(
+          (line) =>
+            !line.startsWith("git status") && !line.startsWith("git show"),
+        ),
     ).toEqual([
       "git fetch origin release",
       "git merge-base --is-ancestor origin/release HEAD",
@@ -181,7 +217,9 @@ describe("release:prepare", () => {
       /site\/docs\/update-and-roll-back\.md: no exact-version pin/,
     );
     expect(tree(root)).toEqual(before);
-    expect(calls.every(({ args }) => args[0] === "status")).toBe(true);
+    expect(
+      calls.every(({ args }) => args[0] === "status" || args[0] === "show"),
+    ).toBe(true);
   });
 
   test("a changed interface needs ### Interface notes", async () => {
@@ -219,6 +257,33 @@ describe("release:prepare", () => {
           args.includes("contract:update") || args[0]?.startsWith("scripts/"),
       ),
     ).toBe(false);
+  });
+  test("a new command missing from docs/commands.md fails and writes nothing", async () => {
+    const snapshot = JSON.parse(
+      readFileSync(join(repositoryRoot, SNAPSHOT), "utf8"),
+    );
+    snapshot.commands = snapshot.commands.filter(
+      (command: { path: string }) => command.path !== "approve",
+    );
+    const root = fixture({ body: "- `idiom approve` locks a look." });
+    const commands = join(root, "docs/commands.md");
+    writeFileSync(
+      commands,
+      readFileSync(commands, "utf8").replace(
+        /idiom approve(?![\w-])/g,
+        "idiom",
+      ),
+    );
+    const before = tree(root);
+    for (const dryRun of [false, true]) {
+      const { run } = stub(root, {
+        previousSnapshot: JSON.stringify(snapshot),
+      });
+      await expect(prepare(root, run, { dryRun })).rejects.toThrow(
+        /nothing written[\s\S]*docs\/commands\.md: missing `idiom approve`/,
+      );
+      expect(tree(root)).toEqual(before);
+    }
   });
 });
 
@@ -267,6 +332,8 @@ describe("release docs", () => {
     );
     expect(releases).toContain("bun run release:prepare <version>");
     expect(releases).toContain("bun run release:verify <version>");
+    expect(releases).toContain("bun run release:prepare --check");
+    expect(releases).toContain("release-docs-skip");
     for (const file of listed.filter((name) => name !== "docs/releases.md"))
       expect(releases, file).toContain(file);
     const scripts = JSON.parse(

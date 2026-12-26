@@ -30,6 +30,7 @@ import { type Finding, findingSchema } from "../src/schemas/finding.js";
 import { checksConfigSchema } from "../src/schemas/project.js";
 import { ticketId } from "../src/tickets/render.js";
 import type { GitTopology } from "../src/verify/baseline.js";
+import { askingRun, nameRulings } from "./ruling-support.js";
 
 const SECTIONS = [
   "Recorded rulings",
@@ -239,7 +240,9 @@ function section(brief: string, title: (typeof SECTIONS)[number]): string {
   const start = brief.indexOf(marker);
   expect(start).toBeGreaterThanOrEqual(0);
   const body = brief.slice(start + marker.length);
-  const next = SECTIONS.map((candidate) => body.indexOf(`\n## ${candidate}\n`))
+  // A flow brief also carries the conditional designs section.
+  const next = [...SECTIONS, "Intended designs"]
+    .map((candidate) => body.indexOf(`\n## ${candidate}\n`))
     .filter((index) => index >= 0)
     .sort((left, right) => left - right)[0];
   return next === undefined ? body : body.slice(0, next + 1);
@@ -1168,6 +1171,51 @@ test("the brief tells builders what idiom check will reject, with the project's 
   expect(entries).toContain("- Spell in en-US.");
 });
 
+test("a flow brief lists each state's design, or that none is attached", async () => {
+  const directory = await project();
+  const state = (id: string, design?: unknown) => ({
+    id,
+    description: id,
+    url: "/",
+    expect: {},
+    ...(design === undefined ? {} : { design }),
+  });
+  await writeFile(
+    join(directory, ".idiom", "flows", "studio.json"),
+    JSON.stringify({
+      id: "studio",
+      title: "Studio",
+      intent: [],
+      setup: [],
+      states: [
+        state("panel", { source: "designs/panel.html", query: "view=open" }),
+        state("page", [
+          { source: "designs/page.html", name: "board" },
+          { site: "https://example.com/page", name: "live" },
+        ]),
+        state("bare"),
+      ],
+    }),
+  );
+  const context = (flow?: string) =>
+    contextCommand({
+      project: directory,
+      flow,
+      dependencies: { gitTopology: topology(undefined) },
+    });
+  const brief = await context("studio");
+  expect(brief).toContain(`## Intended designs
+
+Board and control facts: idiom design show <state> --flow studio
+- panel: designs/panel.html?view=open
+- page: designs/page.html; https://example.com/page
+- bare: no design attached
+
+## Craft checks`);
+  expect(await context("studio")).toBe(brief);
+  expect(await context()).not.toContain("## Intended designs");
+});
+
 test("Craft checks carry only configured values; generic craft lives in the floor", async () => {
   // A project that configures no checks gets no craft lines at all.
   expect(craft({})).toEqual([]);
@@ -1645,6 +1693,24 @@ test("a long design law still leaves the whole floor within the ceiling", async 
   expect(Buffer.byteLength(lowest)).toBeLessThanOrEqual(BRIEF_MIN_CEILING);
   expect(lowest).toContain("- The console stays free of errors.");
   expect(lowest.trimEnd().endsWith("Full brief: `idiom context`")).toBe(true);
+
+  // It still holds with every ruling line at its longest.
+  const range = (from: number) =>
+    Array.from({ length: 12 }, (_, index) => from + index);
+  await nameRulings(directory, [...range(101), ...range(201), ...range(301)]);
+  await askingRun(directory, "2026-08-01-a", "booking", range(201));
+  await askingRun(directory, "2026-08-02-a", "booking", range(301));
+  const noticed = await contextCommand({
+    project: directory,
+    maxBytes: BRIEF_MIN_CEILING,
+    dependencies: { gitTopology: topology(undefined) },
+  });
+  expect(noticed).toMatch(
+    /^12 rulings are named in .+\nMissing: .+\nWarning: /,
+  );
+  expect(noticed).toContain("\nOpen ruling questions: 12 (");
+  expect(noticed).toContain("- The console stays free of errors.");
+  expect(Buffer.byteLength(noticed)).toBeLessThanOrEqual(BRIEF_MIN_CEILING);
 });
 
 test.each([5999, 12001, 7000.5])(

@@ -25,8 +25,8 @@ export type EscalationsResult =
 /**
  * `idiom escalations`: list the repository's open autobuild escalations,
  * find the precedent that settles each design question, and with `--answer`
- * answer the settled ones through `ab answer`. `--history` lists what Idiom
- * answered.
+ * answer the settled ones through `ab answer`, or on Autobuild 2 post the
+ * guidance to the build's channel. `--history` lists what Idiom sent.
  */
 export async function escalationsCommand(options: {
   project?: string | undefined;

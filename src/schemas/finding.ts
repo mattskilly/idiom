@@ -302,6 +302,7 @@ export const findingCategories = [
   "row-align",
   "oversized-control",
   "approved-look",
+  "sibling-affordance",
 ] as const;
 
 /** Critique focus areas a page review can request (`idiom review --page --focus`). */

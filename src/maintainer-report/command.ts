@@ -50,6 +50,7 @@ export async function showReport(
     entries: on ? await readQueue(queueDirectory) : [],
     state: await readQueueState(queueDirectory),
     now: (options.now ?? Date.now)(),
+    queueDirectory,
   });
   const stderr: string[] = [];
   if (!on) {

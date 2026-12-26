@@ -42,6 +42,7 @@ export async function checkGateCli(run: CheckRun): Promise<void> {
   const result = await withFailureJson(options.json, flow, writeOut, () =>
     checkGate({
       ...options,
+      tested: run.tested,
       stress: undefined,
       salvageInterrupted: true,
       flow,
@@ -83,7 +84,10 @@ export async function checkGateCli(run: CheckRun): Promise<void> {
       options.json
         ? jsonPayload(
             await withUpdate({
-              ...gateSkipJson(result, { failOn: options.failOn }),
+              ...gateSkipJson(result, {
+                failOn: options.failOn,
+                tested: run.tested,
+              }),
               ...(handoff === undefined ? {} : { handoff: handoff.json }),
             }),
           )
@@ -134,6 +138,7 @@ export async function checkGateCli(run: CheckRun): Promise<void> {
     failOn: options.failOn,
     failOnJudged: options.failOnJudged,
     base: context.cwd ?? process.cwd(),
+    tested: run.tested,
   });
   // Flows the verdict leaves unjudged never gate: not their findings,
   // not their questions (still listed in the JSON), not the handoff.

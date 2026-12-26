@@ -1,4 +1,7 @@
 import { parse, type TomlTable, type TomlValue } from "smol-toml";
+import { autobuildKeySchema, gateCommand, noAutobuild2Form } from "./schema.js";
+
+export { gateCommand } from "./schema.js";
 
 type SourceTable = {
   name: string;
@@ -26,7 +29,6 @@ export type AutobuildWiringPlan =
       reason: string;
     };
 
-export const gateCommand = "idiom check --gate --fail-on major --deferred warn";
 const verifierFlow = "([A-Za-z0-9][A-Za-z0-9._-]*)";
 /** The hydrated spec, from the build's context directory on every Autobuild. */
 export const contextSpec = "${AB_CONTEXT_DIR:-.ab}/spec.md";
@@ -128,11 +130,11 @@ export function migrateVerifierCommand(source: string): string {
   }
 }
 
-function newlineOf(source: string): "\r\n" | "\n" {
+export function newlineOf(source: string): "\r\n" | "\n" {
   return source.includes("\r\n") ? "\r\n" : "\n";
 }
 
-function endsWithNewline(source: string): boolean {
+export function endsWithNewline(source: string): boolean {
   return source.endsWith("\n");
 }
 
@@ -254,7 +256,10 @@ function analyzeTables(source: string): {
   return { mask, tables };
 }
 
-function uniqueTable(source: string, name: string): SourceTable | undefined {
+export function uniqueTable(
+  source: string,
+  name: string,
+): SourceTable | undefined {
   const matches = analyzeTables(source).tables.filter(
     (table) => table.name === name,
   );
@@ -263,7 +268,7 @@ function uniqueTable(source: string, name: string): SourceTable | undefined {
   return matches[0];
 }
 
-function assignmentValueSpan(
+export function assignmentValueSpan(
   source: string,
   tableName: string,
   key: string,
@@ -306,7 +311,11 @@ function assignmentValueSpan(
   return matches[0];
 }
 
-function addTableAtEnd(source: string, header: string, body: string[]): string {
+export function addTableAtEnd(
+  source: string,
+  header: string,
+  body: string[],
+): string {
   const newline = newlineOf(source);
   const finalNewline = endsWithNewline(source);
   const block = [`[${header}]`, ...body].join(newline);
@@ -315,7 +324,7 @@ function addTableAtEnd(source: string, header: string, body: string[]): string {
   return `${withoutFinal}${newline}${newline}${block}${finalNewline ? newline : ""}`;
 }
 
-function addAssignmentToTable(
+export function addAssignmentToTable(
   source: string,
   tableName: string,
   assignment: string,
@@ -352,7 +361,7 @@ function insertVerifyParent(source: string, stepName: string): string {
   return `${source.slice(0, child.headerStart)}[verify]${newline}steps = [${selected.map((name) => JSON.stringify(name)).join(", ")}]${newline}${newline}${source.slice(child.headerStart)}`;
 }
 
-function appendIdiomToArray(
+export function appendIdiomToArray(
   source: string,
   span: { start: number; end: number },
   stepName: string,
@@ -502,6 +511,16 @@ export function planAutobuildWiring(
   original: string,
   manualAddition: string,
 ): AutobuildWiringPlan {
+  if (autobuildKeySchema(original) === "2.x")
+    return manualPlan(
+      original,
+      manualAddition,
+      noAutobuild2Form(
+        /^\[verify\.idiom-check\]/m.test(manualAddition)
+          ? "autobuild-gate"
+          : "autobuild-verifier",
+      ),
+    );
   try {
     const document = parse(original);
     const template = parse(manualAddition);
@@ -819,6 +838,8 @@ function addTableAfterFamily(
 export function planBaselineFinalize(original: string): {
   candidate: string;
 } {
+  if (autobuildKeySchema(original) === "2.x")
+    throw new Error(noAutobuild2Form("autobuild-baseline"));
   const document = parse(original);
   const commands = document.commands;
   const finalize = document.finalize;
@@ -925,6 +946,8 @@ export function planFixStep(
   gateTemplate: string,
 ): AutobuildWiringPlan {
   const addition = fixStepAddition(gateTemplate);
+  if (autobuildKeySchema(original) === "2.x")
+    return manualPlan(original, addition, noAutobuild2Form("autobuild-fix"));
   let existing: TomlValue | undefined;
   try {
     const verify = parse(original).verify;

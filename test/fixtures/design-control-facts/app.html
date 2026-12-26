@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Layout panel</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; font: 14px/20px Arial; background: white; color: rgb(20, 20, 20) }
+main { padding: 20px }
+main > * { display: block; margin-bottom: 8px }
+button { width: 160px; height: 32px; padding: 0 }
+#a button { width: 32px }
+</style>
+</head>
+<body>
+<main>
+<div id="a"><button aria-label="Align left"><svg width="16" height="16" aria-hidden="true"><rect width="16" height="16"></rect></svg></button></div>
+<button aria-label="Direction"><svg data-icon="arrow-down" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button>
+<button title="Distribute items">Justify</button>
+<button >Wrap</button>
+<button aria-label="Reverse">Reverse</button>
+<button ><svg data-icon="row" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg> Add row</button>
+<div role="toolbar" aria-label="History"><button aria-label="Undo">Undo</button></div>
+<button title="Clear every value">Reset</button>
+<button data-idiom-name="sides" aria-label="Padding individual sides"><svg data-icon="sides" width="14" height="14" aria-hidden="true"><rect width="14" height="14"></rect></svg></button>
+<button aria-label="Store layout">Save</button>
+<h2 id="gap" data-idiom-name="gap">Row spacing</h2>
+<div data-idiom-name="gaps" role="radiogroup" aria-labelledby="gap"><button role="radio" aria-checked="true">Small</button></div>
+<input type="checkbox" checked aria-label="Clip content" style="width:16px;height:16px;margin:0 0 8px">
+</main>
+</body>
+</html>

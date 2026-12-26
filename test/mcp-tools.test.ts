@@ -344,7 +344,7 @@ test("idiom_learn records a catch as learn --yes does and a repeated call does n
     recorded: true,
     repeated: false,
     id: "learned-1",
-    kind: "ruling",
+    kind: "observation",
     flow: "studio-lab",
     state: "editor",
     placement: { via: "state" },

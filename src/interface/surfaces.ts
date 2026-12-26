@@ -35,6 +35,7 @@ import { findingSeveritySchema, rulesSchema } from "../schemas/rules.js";
 import { surfaceKindSchema } from "../schemas/surface-kind.js";
 import {
   changedSelectionContract,
+  contextJsonContract,
   designVerdictContract,
   doctorGateJsonContract,
   doctorJsonContract,
@@ -62,6 +63,7 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   "reference remove": "stable",
   design: "stable",
   "design add": "stable",
+  "design show": "experimental",
   approve: "experimental",
   baseline: "stable",
   "baseline record": "stable",
@@ -101,6 +103,7 @@ export const commandStatus: Record<string, SurfaceStatus> = {
   "brief list": "experimental",
   "brief show": "experimental",
   ruling: "stable",
+  "ruling import": "stable",
   learn: "experimental",
   instruction: "experimental",
   tickets: "experimental",
@@ -169,8 +172,44 @@ const probeReachContract = z.looseObject({
   slowdown: z.number().min(1).max(4).optional(),
 });
 
+/** The commit a check tested and its distance from the base branch. */
+const testedContract = z.looseObject({
+  commit: z.string().nullable(),
+  short: z.string().nullable(),
+  base: z.string().nullable(),
+  baseCommit: z.string().optional(),
+  ahead: z.number().int().nonnegative().nullable(),
+  behind: z.number().int().nonnegative().nullable(),
+  /** Why the commit, the base or the counts are missing. */
+  note: z.string().optional(),
+});
+/** How many of the checked states were compared with a design. */
+const designCoverageContract = z.looseObject({
+  states: z.number().int().nonnegative(),
+  compared: z.number().int().nonnegative(),
+  /** States with no design reference; `<flow>/<state>` across flows. */
+  without: z.array(z.string()),
+  /** States whose declared design was not compared, and why. */
+  notCompared: z
+    .array(z.looseObject({ state: z.string(), reason: z.string() }))
+    .optional(),
+  /** States whose board names components `design.appComponents` leaves out. */
+  components: z
+    .array(z.looseObject({ state: z.string(), unmapped: z.array(z.string()) }))
+    .optional(),
+  /** The command that attaches a design, when only some states have one. */
+  hint: z.string().optional(),
+});
+const runContract = z
+  .looseObject({
+    tested: testedContract,
+    design: designCoverageContract.optional(),
+  })
+  .optional();
+
 /** A full run's check summary: `idiom check --json` without interfaceVersion. */
 export const checkSummaryContract = z.looseObject({
+  run: runContract,
   flow: z.string(),
   runDirectory: z.string(),
   reportPath: z.string(),
@@ -375,6 +414,7 @@ const changedChecksContract = {
 /** `idiom check --changed --json`. */
 export const checkChangedJsonContract = z.looseObject({
   interfaceVersion: z.literal(INTERFACE_VERSION),
+  run: runContract,
   ...deferralContract,
   ...changedChecksContract,
   budget: changedBudgetContract.optional(),
@@ -419,6 +459,7 @@ const gateIntegrityContract = z.looseObject({
 export const checkGateJsonContract = z.union([
   z.looseObject({
     interfaceVersion: z.literal(INTERFACE_VERSION),
+    run: runContract,
     gate: z.looseObject({
       skipped: z.literal(true),
       reason: z.string(),
@@ -445,6 +486,7 @@ export const checkGateJsonContract = z.union([
   }),
   z.looseObject({
     interfaceVersion: z.literal(INTERFACE_VERSION),
+    run: runContract,
     gate: z.looseObject({
       estimateMs: z.number(),
       budgetMs: z.number(),
@@ -650,6 +692,14 @@ export const jsonOutputs: JsonOutput[] = [
     contract: checkJsonContract,
   },
   {
+    id: "context",
+    command: "context",
+    description:
+      "the design brief and how many named rulings could be read, with the missing ones",
+    status: "stable-additive",
+    contract: contextJsonContract,
+  },
+  {
     id: "quick",
     command: "quick",
     description:
@@ -724,7 +774,7 @@ export const jsonOutputs: JsonOutput[] = [
     id: "baseline advance",
     command: "baseline advance",
     description:
-      "the target branch tip and, per flow, whether its baseline advanced, was current, superseded, absent or failed",
+      "the target branch tip and, per flow, whether its baseline advanced, was current, covered, superseded, absent or failed",
     status: "experimental",
   },
   {
@@ -737,6 +787,13 @@ export const jsonOutputs: JsonOutput[] = [
     id: "review --page",
     command: "review",
     description: "a page review result",
+    status: "experimental",
+  },
+  {
+    id: "design show",
+    command: "design show",
+    description:
+      "each design reference of a state: its rendered board image and control facts",
     status: "experimental",
   },
   {
@@ -780,7 +837,7 @@ export const jsonOutputs: JsonOutput[] = [
     id: "learn import",
     command: "learn",
     description:
-      "an imported table of misses: created, updated, skipped (--import)",
+      "an imported table of misses: created, updated, skipped, duplicates (--import)",
     status: "experimental",
   },
   {
@@ -1088,7 +1145,8 @@ export const mcpOutputs: Record<string, McpOutput> = {
   },
   idiom_context: {
     status: "experimental",
-    reason: "context has no --json payload to mirror",
+    reason:
+      "It returns the brief text only; the rulings block of context --json is not mirrored",
   },
   idiom_flows: {
     status: "experimental",

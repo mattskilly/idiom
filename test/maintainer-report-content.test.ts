@@ -16,6 +16,7 @@ import {
   readQueue,
   readQueueState,
 } from "../src/maintainer-report/queue.js";
+import { recordReplaySummary } from "../src/maintainer-report/replay.js";
 import { sanitizeStack } from "../src/maintainer-report/stack.js";
 import {
   MAINTAINER_REPORT_MAX_BYTES,
@@ -43,7 +44,15 @@ const MARKERS = [
   "MARKER_FLOW_7f3",
   "MARKER_STATE_7f3",
   "MARKER_VP_7f3",
+  "MARKER_IMPORT_7f3",
 ];
+const REPLAY_COUNTS = {
+  total: 12,
+  captured: 9,
+  caught: 6,
+  missed: 3,
+  needsCapability: 3,
+};
 const RUN_START = "2026-11-28T10:00:00.000Z";
 
 async function writeJson(path: string, value: unknown) {
@@ -212,6 +221,12 @@ async function markedProject() {
     hostLoad: 0.42,
   });
   await enqueue(queue, { kind: "run", run: collected });
+  await recordReplaySummary(queue, {
+    name: "MARKER_IMPORT_7f3",
+    at: "2026-11-28T11:00:00.000Z",
+    idiomVersion: "0.0.0-test",
+    ...REPLAY_COUNTS,
+  });
   return { root, queue, collected };
 }
 
@@ -260,13 +275,22 @@ test("the report carries counts and rule ids, never project text, URLs, selector
     entries: await readQueue(queue),
     state: {},
     now: Date.parse("2026-11-28T12:00:00.000Z"),
+    queueDirectory: queue,
   });
   const document = documents[0]?.report;
   expect(document).toBeDefined();
+  // Replay counts and dates only: never the import's name.
+  expect(document?.replay).toEqual([
+    {
+      at: "2026-11-28T11:00:00.000Z",
+      idiomVersion: "0.0.0-test",
+      ...REPLAY_COUNTS,
+    },
+  ]);
   expect(document?.decisions).toEqual([
     { rule: "idiom:contrast", accepted: 1, rejected: 0 },
   ]);
-  expect(document?.version).toBe(2);
+  expect(document?.version).toBe(3);
   // Rating totals only: non-slug rules merge into other, rule-less into critique.
   expect(document?.ratings).toEqual([
     { rule: "critique", real: 0, wrong: 1, unsure: 0 },
@@ -304,6 +328,7 @@ test("the report carries counts and rule ids, never project text, URLs, selector
   const shown = JSON.parse(stdout);
   expect(shown.runs).toHaveLength(1);
   expect(shown.ratings).toEqual(document?.ratings);
+  expect(shown.replay).toEqual(document?.replay);
   for (const secret of ["fp-1", "2026-11-28T10-00-00-000Z"])
     expect(JSON.stringify(shown.ratings)).not.toContain(secret);
   for (const text of [stdout, JSON.stringify(document)])
@@ -338,9 +363,30 @@ test("--show with reports off prints the placeholder id, no runs, and why", asyn
   const shown = JSON.parse(stdout);
   expect(shown.project.id).toBe(PLACEHOLDER_REPORT_ID);
   expect(shown.runs).toEqual([]);
+  expect(shown).not.toHaveProperty("replay");
   expect(stderr).toContain(
     "Reports to the maintainers are off (not asked); nothing is sent. Turn on: idiom report --on",
   );
+
+  // A recorded replay shows even while reports are off.
+  const at = "2026-11-28T11:00:00.000Z";
+  await recordReplaySummary(join(root, "q"), {
+    name: "catalog",
+    at,
+    idiomVersion: "0.0.0-test",
+    ...REPLAY_COUNTS,
+  });
+  stdout = "";
+  await run(["node", "idiom", "report", "--show", "--project", root], {
+    stdout: (message) => {
+      stdout += message;
+    },
+    stderr: () => {},
+    maintainerReport: { env: {}, queueDirectory: join(root, "q") },
+  });
+  expect(JSON.parse(stdout).replay).toEqual([
+    { at, idiomVersion: "0.0.0-test", ...REPLAY_COUNTS },
+  ]);
 });
 
 test("unknown keys never survive the schema", () => {

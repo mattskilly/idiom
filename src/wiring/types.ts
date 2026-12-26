@@ -1,3 +1,4 @@
+import type { AutobuildClassification } from "../autobuild/schema.js";
 import type { GitRead } from "../changed/git.js";
 import type { Confirmation } from "../confirmation.js";
 import type { ApplyDependencies, Entry, Write } from "../skills/paths.js";
@@ -18,6 +19,10 @@ export const WIRING_SURFACES = [
   "autobuild-plan",
   "autobuild-implement",
   "autobuild-code-review",
+  "autobuild-planner",
+  "autobuild-coder",
+  "autobuild-tester",
+  "autobuild-code-reviewer",
 ] as const;
 export type WiringSurface = (typeof WIRING_SURFACES)[number];
 export type WiringOptions = {
@@ -46,11 +51,13 @@ export type WiringDetection = {
     command: string;
   };
   setupReason?: string;
-  /** The installed Autobuild, when `autobuild.toml` exists and it is found. */
+  /** The installed Autobuild, when an Autobuild config exists and it is found. */
   autobuild?: {
     version: string;
     source: "node_modules" | "package.json" | "ab";
   };
+  /** Which Autobuild schema applies; set when either Autobuild config exists. */
+  autobuildSchema?: AutobuildClassification;
 };
 export type DetectionDependencies = {
   git?: GitRead;
@@ -75,6 +82,11 @@ export type Proposal = {
   path: string;
   disposition: Disposition;
   reason: string;
+  /**
+   * Unavailable for a reported reason: listed in the plan and summary, unlike
+   * a surface whose signal is absent.
+   */
+  blocked?: "autobuild-2" | "autobuild-conflict" | "autobuild-personal";
   preview?: string;
 };
 export type Writer = {

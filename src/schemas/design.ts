@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isFigmaHost, parseFigmaUrl } from "../design/figma/url.js";
+import { holdsPointer, webStepSchema } from "./web-step.js";
 
 const figmaHost = (source: string) => {
   try {
@@ -84,6 +85,42 @@ export function designSourceLabel(location: DesignLocation): string {
   return typeof location === "string" ? location : location.site;
 }
 
+/** The board view a local HTML design is opened at. */
+export type DesignView = {
+  query?: string | undefined;
+  hash?: string | undefined;
+};
+/** `?query#hash`, or an empty string for a board's default view. */
+export function designViewSuffix(view: DesignView | undefined): string {
+  return `${view?.query === undefined ? "" : `?${view.query}`}${view?.hash === undefined ? "" : `#${view.hash}`}`;
+}
+/** The value must reach the board's scripts exactly as it is written. */
+const urlPartSchema = (part: "search" | "hash", prefix: "?" | "#") =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        !value.startsWith(prefix) &&
+        new URL(`http://design/${prefix}${value}`)[part] ===
+          `${prefix}${value}`,
+      `must be URL-encoded and written without the leading "${prefix}"`,
+    );
+/** Steps that drive a design page to the intended view. */
+export const designStepsSchema = z
+  .array(webStepSchema)
+  .min(1)
+  .superRefine((steps, context) => {
+    for (const [index, step] of steps.entries())
+      if (holdsPointer(step))
+        context.addIssue({
+          code: "custom",
+          path: [index, "hold"],
+          message: "a design reference cannot hold a drag",
+        });
+  });
+
 const referenceOptions = {
   name: z
     .string()
@@ -92,11 +129,56 @@ const referenceOptions = {
   /** A project viewport name; for Figma, otherwise the nearest frame width. */
   viewport: z.string().trim().min(1).optional(),
   colorScheme: z.enum(["light", "dark"]).optional(),
+  /** Appended to a local HTML design's URL, so its scripts can read it. */
+  query: urlPartSchema("search", "?").optional(),
+  hash: urlPartSchema("hash", "#").optional(),
+  /** Run on the design page after it loads and before it is observed. */
+  steps: designStepsSchema.optional(),
 };
+function viewIssues(
+  reference: DesignView & {
+    source?: string | undefined;
+    steps?: unknown;
+  },
+  context: z.RefinementCtx,
+): void {
+  const { source } = reference;
+  const still =
+    source === undefined
+      ? undefined
+      : figmaHost(source)
+        ? "a Figma frame"
+        : imageDesignExtension(source) === undefined
+          ? undefined
+          : "an image";
+  const local = source !== undefined && !/^https?:/i.test(source);
+  for (const part of ["query", "hash"] as const)
+    if (reference[part] !== undefined && (still !== undefined || !local))
+      context.addIssue({
+        code: "custom",
+        path: [part],
+        message:
+          still === undefined
+            ? `${part} applies to a local HTML design; put it in the URL`
+            : `${part} applies to a local HTML design, not to ${still}`,
+      });
+  if (reference.steps !== undefined && still !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["steps"],
+      message: `steps apply to an HTML design or a live site, not to ${still}`,
+    });
+}
 /** One named design reference on a state: a source or a live site. */
 export const designReferenceSchema = z.union([
-  z.object({ source: designSourceSchema, ...referenceOptions }).strict(),
-  z.object({ site: designSiteUrlSchema, ...referenceOptions }).strict(),
+  z
+    .object({ source: designSourceSchema, ...referenceOptions })
+    .strict()
+    .superRefine(viewIssues),
+  z
+    .object({ site: designSiteUrlSchema, ...referenceOptions })
+    .strict()
+    .superRefine(viewIssues),
 ]);
 export type DesignReference = z.infer<typeof designReferenceSchema>;
 const designEntrySchema = z.union([designSourceSchema, designReferenceSchema]);
@@ -145,6 +227,68 @@ export const designDriftConfigSchema = z
     lineHeight: toleranceOverride.optional(),
     fontWeight: z.number().finite().nonnegative().default(0),
     color: z.number().finite().nonnegative().default(0),
+    /** Substrings of board console errors that do not mean it failed to render. */
+    allowConsole: z.array(z.string().min(1)).default([]),
   })
   .strict();
 export type DesignDriftConfig = z.infer<typeof designDriftConfigSchema>;
+
+const attributeName = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/i, "must be an attribute name");
+/**
+ * How an HTML board's source names components. Defaults live in
+ * design/markers.ts, not here: a zod default would change every project's
+ * capture identity.
+ */
+export const componentMarkersSchema = z
+  .object({
+    /** An element with one of these attributes is that component. */
+    attributes: z.array(attributeName).optional(),
+    /** One `*` stands for the name: `ds-*` reads `<ds-button>` as "button". */
+    tags: z
+      .array(
+        z
+          .string()
+          .regex(
+            /^(?:[a-z][a-z0-9-]*\*[a-z0-9-]*|\*-[a-z0-9-]+)$/i,
+            'must be a tag name with one "*" for the component name, such as "ds-*"',
+          ),
+      )
+      .optional(),
+    /** Source attributes kept as the variant and the size. */
+    variant: attributeName.optional(),
+    size: attributeName.optional(),
+  })
+  .strict();
+export type ComponentMarkersConfig = z.infer<typeof componentMarkersSchema>;
+
+const appComponentSchema = z
+  .object({
+    attribute: z
+      .string()
+      .regex(
+        /^data-[a-z0-9-]+(?:=.+)?$/,
+        'must be a data attribute, "data-button" or "data-slot=button"',
+      )
+      .optional(),
+    classPrefix: z.string().regex(/^\S+$/).optional(),
+    selector: z.string().trim().min(1).optional(),
+    /** App attributes that hold the variant and the size. */
+    variant: attributeName.optional(),
+    size: attributeName.optional(),
+  })
+  .strict()
+  .refine(
+    ({ attribute, classPrefix, selector }) =>
+      [attribute, classPrefix, selector].filter((mark) => mark !== undefined)
+        .length === 1,
+    "needs exactly one of attribute, classPrefix or selector",
+  );
+export type AppComponent = z.infer<typeof appComponentSchema>;
+/** Component name (`Button`, or scoped `Kit.Button`) to how the app marks it. */
+export const appComponentsSchema = z.record(
+  z.string().trim().min(1),
+  appComponentSchema,
+);
+export type AppComponents = z.infer<typeof appComponentsSchema>;

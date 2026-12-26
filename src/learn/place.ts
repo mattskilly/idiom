@@ -94,6 +94,8 @@ export type ProposedPlacement = {
   flowId: string;
   flow?: FlowRecord | undefined;
   stateId: string;
+  /** The state id before it was made unique: what rows sharing a draft share. */
+  base: string;
   proposal: StateProposal;
   placement: LearnedPlacement;
   message: string;
@@ -230,9 +232,42 @@ function slug(tokens: string[]): string {
     .replace(/^-|-$/g, "");
 }
 
+/** Where a draft state's id comes from. */
+export type DraftName = {
+  from: "state" | "surface" | "observation";
+  text: string;
+};
+
+/**
+ * The draft state id a name gives before it is made unique: a surface keeps
+ * its own first four words, a description or observation its first four
+ * content words. Empty when the text has no letters or digits to use.
+ */
+export function draftStateBase(name: DraftName): string {
+  if (name.from !== "surface") return slug(contentTokens(name.text));
+  return name.text
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== "")
+    .slice(0, 4)
+    .join("-");
+}
+
+/** Drafts one pass may join, keyed by `sharedDraftKey`. */
+export type SharedDrafts = ReadonlyMap<
+  string,
+  { stateId: string; displayPath: string }
+>;
+
+export const sharedDraftKey = (flowId: string, base: string): string =>
+  `${flowId}\n${base}`;
+
+/** Draft state ids on disk; with `fileNames`, the file names are taken too. */
 async function proposedStateIds(
   directory: string,
-  ownProposal?: string | undefined,
+  ownProposal: string | undefined,
+  fileNames: boolean,
 ): Promise<Set<string>> {
   const ids = new Set<string>();
   let names: string[];
@@ -243,42 +278,104 @@ async function proposedStateIds(
   }
   for (const name of names.filter(
     (name) => name.endsWith(".json") && name !== `${ownProposal}.json`,
-  ))
+  )) {
+    if (fileNames) ids.add(name.slice(0, -".json".length));
     try {
       const value = JSON.parse(await readFile(join(directory, name), "utf8"));
       if (typeof value?.state?.id === "string") ids.add(value.state.id);
     } catch {
-      /* An unreadable proposal reserves nothing. */
+      /* An unreadable proposal reserves no state id. */
     }
+  }
   return ids;
 }
 
 /**
- * The draft state id: the observation's first content words, unique against
- * the flow's declared states and earlier proposals, else the learned id.
+ * The draft state id: the base, unique against the flow's declared states and
+ * earlier proposals.
  */
-export async function proposalSlug(options: {
-  observation: string;
-  learnedId: string;
+async function uniqueStateId(options: {
+  base: string;
   declared: ReadonlySet<string>;
   proposalsDirectory: string;
   /** State ids proposed earlier in the same pass, not yet on disk. */
   reserved?: ReadonlySet<string> | undefined;
   /** The learned id whose own proposal file does not reserve its id. */
   ownProposal?: string | undefined;
+  /** The draft file is named after the state, so file names are taken too. */
+  namesFile: boolean;
 }): Promise<string> {
+  const { base } = options;
   const taken = new Set([
     ...options.declared,
     ...(options.reserved ?? []),
     ...(await proposedStateIds(
       options.proposalsDirectory,
       options.ownProposal,
+      options.namesFile,
     )),
   ]);
-  const base = slug(contentTokens(options.observation)) || options.learnedId;
   if (!taken.has(base)) return base;
   for (let suffix = 2; ; suffix += 1)
     if (!taken.has(`${base}-${suffix}`)) return `${base}-${suffix}`;
+}
+
+/** A draft state file's bytes. */
+export function draftProposalContent(options: {
+  projectDirectory: string;
+  flow: FlowRecord | undefined;
+  flowId: string;
+  stateId: string;
+  description: string;
+  learnedId: string;
+  observation: string;
+  nearest?: ScoredCandidate<Candidate> | undefined;
+  /** Every record a shared draft serves (`learn --import`). */
+  rows?:
+    | Array<{ learned: string; row: string; observation: string }>
+    | undefined;
+}): string {
+  const { flow, flowId, nearest } = options;
+  const state = draftState({
+    flow,
+    stateId: options.stateId,
+    description: options.description,
+    nearest:
+      nearest !== undefined && nearest.candidate.flow === flowId
+        ? nearest.candidate.state
+        : undefined,
+  });
+  const surfaceKind = draftSurfaceKind(flow, state);
+  const flowFile =
+    flow === undefined
+      ? undefined
+      : relative(options.projectDirectory, flow.file);
+  return `${JSON.stringify(
+    {
+      version: 1,
+      learned: options.learnedId,
+      flow: flowId,
+      ...(flowFile === undefined ? {} : { file: flowFile }),
+      observation: options.observation,
+      ...(options.rows === undefined ? {} : { rows: options.rows }),
+      ...(nearest === undefined
+        ? {}
+        : {
+            nearest: {
+              flow: nearest.candidate.flow,
+              state: nearest.candidate.state,
+              viewport: nearest.candidate.viewport,
+              runId: nearest.candidate.runId,
+              similarity: Math.round(nearest.similarity * 1000) / 1000,
+            },
+          }),
+      surfaceKind,
+      state,
+      next: `Add \`state\` to ${flowFile === undefined ? "a flow's states" : `the states in ${flowFile}`}, keep its id, fill in the steps that reach it, check its surface kind (${surfaceKind.kind}: ${surfaceKind.reason}), then idiom capture ${flow === undefined ? "<flow>" : flowId}.`,
+    },
+    null,
+    2,
+  )}\n`;
 }
 
 /**
@@ -306,6 +403,13 @@ export async function placeObservation(options: {
    * matching and draft this state.
    */
   proposeState?: string | undefined;
+  /** What names a draft state; default `proposeState`, else `observation`. */
+  name?: DraftName | undefined;
+  /**
+   * Drafts this pass may join instead of making its own. A new draft's file
+   * is then named after its state, and the caller writes it.
+   */
+  shared?: SharedDrafts | undefined;
   /**
    * `false`: never place from the words; the caller places from the words
    * itself (`learn --feedback`). Default `true`.
@@ -493,53 +597,42 @@ export async function placeObservation(options: {
     "proposals",
     "states",
   );
-  const stateId = await proposalSlug({
-    observation: explicit ?? options.observation,
-    learnedId: options.learnedId,
-    declared: declared.get(flowId) ?? new Set(),
-    proposalsDirectory,
-    reserved: options.reserved,
-    ownProposal: options.ownProposal,
-  });
-  const path = join(proposalsDirectory, `${options.learnedId}.json`);
+  const base =
+    draftStateBase(
+      options.name ?? {
+        from: "observation",
+        text: explicit ?? options.observation,
+      },
+    ) || options.learnedId;
+  const joined = options.shared?.get(sharedDraftKey(flowId, base));
+  const stateId =
+    joined?.stateId ??
+    (await uniqueStateId({
+      base,
+      declared: declared.get(flowId) ?? new Set(),
+      proposalsDirectory,
+      reserved: options.reserved,
+      ownProposal: options.ownProposal,
+      namesFile: options.shared !== undefined,
+    }));
+  const path =
+    joined === undefined
+      ? join(
+          proposalsDirectory,
+          `${options.shared === undefined ? options.learnedId : stateId}.json`,
+        )
+      : join(projectDirectory, joined.displayPath);
   const displayPath = relative(projectDirectory, path);
-  const state = draftState({
+  const content = draftProposalContent({
+    projectDirectory,
     flow,
+    flowId,
     stateId,
     description: explicit ?? options.text ?? options.observation,
-    nearest:
-      nearest !== undefined && nearest.candidate.flow === flowId
-        ? nearest.candidate.state
-        : undefined,
+    learnedId: options.learnedId,
+    observation: options.text ?? options.observation,
+    nearest,
   });
-  const surfaceKind = draftSurfaceKind(flow, state);
-  const flowFile =
-    flow === undefined ? undefined : relative(projectDirectory, flow.file);
-  const content = `${JSON.stringify(
-    {
-      version: 1,
-      learned: options.learnedId,
-      flow: flowId,
-      ...(flowFile === undefined ? {} : { file: flowFile }),
-      observation: options.text ?? options.observation,
-      ...(nearest === undefined
-        ? {}
-        : {
-            nearest: {
-              flow: nearest.candidate.flow,
-              state: nearest.candidate.state,
-              viewport: nearest.candidate.viewport,
-              runId: nearest.candidate.runId,
-              similarity: Math.round(nearest.similarity * 1000) / 1000,
-            },
-          }),
-      surfaceKind,
-      state,
-      next: `Add \`state\` to ${flowFile === undefined ? "a flow's states" : `the states in ${flowFile}`}, keep its id, fill in the steps that reach it, check its surface kind (${surfaceKind.kind}: ${surfaceKind.reason}), then idiom capture ${flow === undefined ? "<flow>" : flowId}.`,
-    },
-    null,
-    2,
-  )}\n`;
   const why =
     explicit !== undefined
       ? "The state cell asks for a new state"
@@ -553,6 +646,7 @@ export async function placeObservation(options: {
       flowId,
       flow,
       stateId,
+      base,
       proposal: { path, displayPath, content },
       placement: { via: "proposed", proposal: displayPath },
       message: `${why}; recording the miss as open against a draft state ${flowId}/${stateId} — ${displayPath}.`,

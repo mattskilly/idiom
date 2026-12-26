@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
+import { gateCommand, personalGateReason } from "../src/autobuild/schema.js";
 import { run } from "../src/cli.js";
 import {
   type InitConfirmationRequest,
@@ -22,16 +23,22 @@ import {
 } from "../src/commands/init.js";
 import { CLAUDE_HOOK_COMMAND } from "../src/wiring/claude-hook.js";
 import { DESIGN_QA_BODY } from "../src/wiring/instructions.js";
-import { planWiring, validateWiringOptions } from "../src/wiring/plan.js";
+import {
+  defaultSelection,
+  planWiring,
+  validateWiringOptions,
+} from "../src/wiring/plan.js";
 import {
   renderWiringPlan,
   runWiring,
   validateHookChoice,
+  wiringSummaryLines,
 } from "../src/wiring/run.js";
 import type {
   WiringDependencies,
   WiringDetection,
 } from "../src/wiring/types.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -106,6 +113,10 @@ test("the plan lists every surface with its default and reason", async () => {
     ["autobuild-plan", false, "unavailable"],
     ["autobuild-implement", false, "unavailable"],
     ["autobuild-code-review", false, "unavailable"],
+    ["autobuild-planner", false, "unavailable"],
+    ["autobuild-coder", false, "unavailable"],
+    ["autobuild-tester", false, "unavailable"],
+    ["autobuild-code-reviewer", false, "unavailable"],
   ]);
   const text = renderWiringPlan(plan);
   expect(text).toContain(
@@ -574,4 +585,118 @@ test("a symlinked .claude/settings.json is protected and the other rows still ap
   expect(await readFile(join(root, "AGENTS.md"), "utf8")).toContain(
     DESIGN_QA_BODY,
   );
+});
+
+const autobuildRows = [
+  ["autobuild-gate", "The Idiom gate step"],
+  ["autobuild-fix", "The Idiom fix step"],
+  ["autobuild-baseline", "The baseline finalize step"],
+  ["autobuild-verifier", "The finding verifier step"],
+  ["autobuild-landing", "The design-review merge rule"],
+  ["autobuild-plan", "The Idiom section in the ab-plan skill"],
+  ["autobuild-implement", "The Idiom section in the ab-implement skill"],
+  ["autobuild-code-review", "The Idiom section in the ab-code-review skill"],
+] as const;
+const everyAutobuildRow = {
+  selected: autobuildRows.map(([surface]) => surface),
+  nightly: false,
+};
+const installed = (version: string): WiringDependencies => ({
+  ...seams,
+  autobuildVersion: async () => ({ version, source: "ab" }),
+});
+
+test.each(["autobuild.toml", ".autobuild/autobuild.toml"])(
+  "only the gate can be wired on an Autobuild 2 config at %s",
+  async (path) => {
+    const root = await temporary();
+    await mkdir(join(root, ".autobuild"));
+    await writeFile(join(root, path), AUTOBUILD_2_CONFIG);
+    await writeFile(join(root, "package.json"), "{}");
+    await writeFile(join(root, "package-lock.json"), "{}");
+    await mkdir(join(root, ".agents/skills/ab-plan"), { recursive: true });
+    await writeFile(
+      join(root, ".agents/skills/ab-plan/SKILL.md"),
+      "---\nname: ab-plan\ndescription: plan\n---\n# Plan\n",
+    );
+    const plan = await planWiring(
+      root,
+      { designReview: true, offerGate: true, offerAutobuildSkills: true },
+      installed("2.1.1"),
+      everyAutobuildRow,
+    );
+    const shared = path === "autobuild.toml";
+    const gate = plan.proposals.find((row) => row.surface === "autobuild-gate");
+    if (shared) {
+      expect(gate).toMatchObject({
+        selected: true,
+        disposition: "update",
+        reason:
+          'Add the Idiom gate to [verify].commands and [commands].setup = "npm ci".',
+        preview: expect.stringContaining(`+commands = ["${gateCommand}"]`),
+      });
+      expect(plan.writes.map((write) => write.path)).toEqual([path]);
+    } else {
+      expect(gate).toMatchObject({
+        selected: false,
+        disposition: "unavailable",
+        blocked: "autobuild-2",
+        path,
+        reason: personalGateReason,
+      });
+      expect(plan.writes).toEqual([]);
+    }
+    for (const [surface, name] of autobuildRows) {
+      if (surface === "autobuild-gate") continue;
+      const row = plan.proposals.find((entry) => entry.surface === surface);
+      expect(row).toMatchObject({
+        selected: false,
+        disposition: "unavailable",
+        blocked: "autobuild-2",
+        reason: `${name} has no Autobuild 2 form (${path} uses the Autobuild 2 schema); nothing was written.`,
+      });
+      if (!/plan|implement|review/.test(surface)) expect(row?.path).toBe(path);
+    }
+    // No verifier skill is installed for the 2.x gate.
+    expect(plan.apply).toBeUndefined();
+    // Listed for the person, unlike a surface whose signal is absent.
+    const text = renderWiringPlan(plan);
+    expect(text).toContain(`[ ] autobuild-fix: unavailable ${path} — The`);
+    expect(text).not.toContain("lefthook");
+    const summary = wiringSummaryLines({ ...plan, mode: "applied" }).join("\n");
+    expect(summary).toContain(
+      "autobuild-fix: unavailable — The Idiom fix step",
+    );
+    expect(summary).not.toContain("lefthook");
+    // Not among the defaults an interactive prompt would keep.
+    expect(
+      defaultSelection(plan.detection, {
+        designReview: true,
+        offerGate: true,
+        offerAutobuildSkills: true,
+      }).selected.filter((id) => id.startsWith("autobuild-")),
+    ).toEqual(shared ? ["autobuild-gate"] : []);
+  },
+);
+
+test("a config the installed Autobuild cannot read is a named conflict", async () => {
+  const root = await project();
+  const plan = await planWiring(
+    root,
+    {},
+    installed("2.1.1"),
+    everyAutobuildRow,
+  );
+  expect(
+    plan.proposals.find((row) => row.surface === "autobuild-gate"),
+  ).toMatchObject({
+    disposition: "unavailable",
+    blocked: "autobuild-conflict",
+    reason:
+      "The Idiom gate step was left unchanged: autobuild.toml uses the Autobuild 1.x schema ([[landing]]) but the installed Autobuild is 2.1.1, which reads the 2.x schema.",
+  });
+  expect(plan.writes).toEqual([]);
+  expect(plan.apply).toBeUndefined();
+  const matching = await planWiring(root, {}, installed("1.11.1"));
+  expect(matching.proposals.some((row) => row.blocked)).toBe(false);
 });

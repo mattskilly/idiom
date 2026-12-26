@@ -37,6 +37,21 @@ for (const base of ["skills/idiom", "plugins/claude/skills/idiom"] as const)
       : `references/${name}`,
   );
 
+test("every layout tells agents to show a state's design and cite its facts", async () => {
+  for (const base of Object.keys(layouts)) {
+    const build = await readFile(
+      join(root, base, "references/build.md"),
+      "utf8",
+    );
+    for (const text of [
+      "idiom design show <state>",
+      "Cite the board's control facts in the plan and in the pull request",
+      "idiom check <flow> --states <state>",
+    ])
+      expect(build, base).toContain(text);
+  }
+});
+
 test("every shipped router is a short entry with model-invocable front matter", async () => {
   expect([...idiomSkillFileNames]).toEqual(idiomSkillTemplateFiles);
   for (const base of Object.keys(layouts)) {
@@ -264,6 +279,8 @@ test("automatic invocation withholds completion for blockers without expanding r
     "idiom_sweep",
     "idiom_coverage",
     "idiom_baseline",
+    "idiom_approve",
+    "idiom_approved",
   ])
     expect(common).toContain(`\`${tool}\``);
   expect(await reference("decisions")).toContain("Never edit product code");
@@ -534,5 +551,29 @@ test("all shipped routers send new projects through the start interview before U
       ".idiom/decisions.jsonl",
     ])
       expect(guide).toContain(text);
+  }
+});
+
+test("the skill tells agents when to approve a look and that approval needs the person's words", async () => {
+  for (const base of Object.keys(layouts)) {
+    const common = await readFile(
+      join(root, base, "references/common.md"),
+      "utf8",
+    );
+    expect(common, base).toMatch(/^- `idiom_approve` /m);
+    expect(common, base).toMatch(/^- `idiom_approved` /m);
+    for (const rule of [
+      '"keep this"',
+      "their words verbatim as `reason`",
+      "at least 12 characters",
+      "Never approve on your own judgment",
+      "An `approved-look` finding",
+      "restoring the approved look",
+      "Re-approve only when the person asks",
+    ])
+      expect(common, base).toContain(rule);
+    const fix = await readFile(join(root, base, "references/fix.md"), "utf8");
+    expect(fix, base).toContain("`approved-look`");
+    expect(fix, base).toContain("restoring the approved look");
   }
 });

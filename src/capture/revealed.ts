@@ -11,8 +11,9 @@ import { DEFAULT_MAX_REVEALED, type ProbeOptions } from "./probe.js";
 /**
  * The probe's revealed-state observer: a lean observation of the page as the
  * disclosure left it. Only what the revealed-state checks read is recorded
- * (geometry, gaps, overlaps, native controls, and the row-align and
- * oversized-control scans when `legibility` turns them on); liveness, design
+ * (geometry, gaps, overlaps, native controls, and the row-align,
+ * oversized-control and sibling-affordance scans when `legibility` turns them
+ * on); liveness, design
  * comparison, images, links and declared regions stay with the state's own
  * observation.
  */

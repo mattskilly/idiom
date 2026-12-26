@@ -309,6 +309,7 @@ export async function learnConfirmCommand(options: {
           : { placement: entry.placement }),
         observation: entry.observation,
         interpretation,
+        ruling: candidate.kind === "ruling",
         capture,
         ...(candidate.kind === "ruling" ? { wording: candidate.rule } : {}),
         recordedAt: clock().toISOString(),

@@ -16,6 +16,7 @@ import {
   autobuildTemplatePath,
   readAutobuildVerifierSkillTemplate,
 } from "../src/templates.js";
+import { AUTOBUILD_2_CONFIG } from "./support/autobuild-2-config.js";
 
 const template = await readFile(autobuildTemplatePath(), "utf8");
 
@@ -294,4 +295,29 @@ test("a gate someone placed inside a stage, with failFast, is left alone", () =>
   const plan = ready(source);
   expect(plan.candidate).toBe(source);
   expect(plan.complete).toBe(true);
+});
+
+test("the gate, verifier and fix writers refuse an Autobuild 2 config", () => {
+  const verifier =
+    '[commands]\nidiom-verify = "x"\n[verify.idiom]\nkind = "agent"\n';
+  for (const [plan, reason] of [
+    [
+      planAutobuildWiring(AUTOBUILD_2_CONFIG, template),
+      "The Idiom gate step has no Autobuild 2 form",
+    ],
+    [
+      planAutobuildWiring(AUTOBUILD_2_CONFIG, verifier),
+      "The finding verifier step has no Autobuild 2 form",
+    ],
+    [
+      planFixStep(AUTOBUILD_2_CONFIG, template),
+      "The Idiom fix step has no Autobuild 2 form",
+    ],
+  ] as const)
+    expect(plan).toMatchObject({
+      kind: "manual",
+      candidate: AUTOBUILD_2_CONFIG,
+      diff: "",
+      reason,
+    });
 });

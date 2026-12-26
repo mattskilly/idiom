@@ -13,8 +13,9 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { expect, test } from "vitest";
 import { createBrowserLauncher } from "../src/capture/browser.js";
+import type { FlowState } from "../src/capture/types.js";
 import { checksConfigFrom } from "../src/checks/registry.js";
-import { captureDesign } from "../src/design/capture.js";
+import { captureDesign, captureDesigns } from "../src/design/capture.js";
 import { navigateDesign, resolveDesignSource } from "../src/design/source.js";
 import { designDescriptorSchema } from "../src/design/types.js";
 import { createQuickConfiguration } from "../src/quick/config.js";
@@ -258,6 +259,54 @@ test("reference capture ignores app steps, focus and probes, and aborts cleanly"
       expect(captured.result.observations.probe).toBeUndefined();
       expect(captured.result.observations.invariants).toEqual([]);
     }
+  } finally {
+    await browser.close();
+  }
+}, 30000);
+
+test("one board file is captured at each state's query, hash and steps", async () => {
+  const board = join(import.meta.dirname, "fixtures/design-views/board.html");
+  const { flow, project } = createQuickConfiguration(["http://localhost/"], {
+    checks: undefined,
+  });
+  const browser = await createBrowserLauncher()();
+  try {
+    const capture = async (view: object) => {
+      const { designs } = await captureDesigns({
+        state: {
+          ...flow.states[0],
+          design: { source: board, ...view },
+        } as FlowState,
+        directory: ".",
+        project,
+        viewport: project.viewports[0] as (typeof project.viewports)[0],
+        colorScheme: "light",
+        browser: async () => browser,
+        figma: () => Promise.reject(new Error("no Figma reference")),
+      });
+      const design = designs?.[0];
+      const observations = design?.result?.observations;
+      if (observations?.version !== 2) throw new Error(design?.failure);
+      return {
+        source: design?.source,
+        text: observations.elements
+          .filter((e) => e.rect.height > 0)
+          .map((e) => e.directText)
+          .join("|"),
+      };
+    };
+    const typing = await capture({ query: "start=typing", hash: "pane" });
+    expect(typing.source).toBe(`${board}?start=typing#pane`);
+    expect(typing.text).toContain("View: typing");
+    expect(typing.text).toContain("Pane: pane");
+    expect(typing.text).not.toContain("Pick a template");
+    const templates = await capture({
+      query: "start=templates",
+      steps: [{ action: "click", selector: "button" }],
+    });
+    expect(templates.source).toBe(`${board}?start=templates`);
+    expect(templates.text).toContain("View: templates");
+    expect(templates.text).toContain("Pick a template");
   } finally {
     await browser.close();
   }
